@@ -318,31 +318,34 @@ enum Ended {
     Protected,
 }
 
-/// Whether an end is an operator correction of a block that started at `start` (ms): a lift in
-/// the first half of the lifted block's duration (or of a permanent one), or a release because
-/// the target became protected.
-fn corrects(how: Ended, when: u64, start: u64) -> bool {
-    match how {
-        Ended::OperatorLift(ttl) => {
-            ttl.is_none_or(|ttl| when.saturating_sub(start).saturating_mul(2) < ttl)
-        }
-        Ended::Protected => true,
-        Ended::Expired | Ended::SourceRetraction => false,
-    }
+/// Whether an end is an operator correction, for the gate: any operator lift (early or late:
+/// the lifted block's duration is not known from the log when several sources claim the
+/// target) or a release because the target became protected.
+fn corrects(how: Ended) -> bool {
+    matches!(how, Ended::OperatorLift(_) | Ended::Protected)
 }
+
+/// Flushes remembered for the gate (see `regret`); the oldest go first.
+const MAX_FLUSHES: usize = 4096;
 
 /// Ends remembered per target before their outcomes (see `regret`).
 const MAX_ENDS: usize = 16;
 
 type Ends = HashMap<String, std::collections::VecDeque<(Ended, u64)>>;
 
+/// Appends to a queue kept at most `max` long, the oldest dropped first.
+fn push_bounded<T>(queue: &mut std::collections::VecDeque<T>, item: T, max: usize) {
+    while queue.len() >= max {
+        if queue.pop_front().is_none() {
+            break;
+        }
+    }
+    queue.push_back(item);
+}
+
 /// Records how a target's block ended, keeping at most MAX_ENDS per target (the oldest dropped).
 fn push_end(ended: &mut Ends, ip: String, how: Ended, at: u64) {
-    let ends = ended.entry(ip).or_default();
-    if ends.len() >= MAX_ENDS {
-        ends.pop_front();
-    }
-    ends.push_back((how, at));
+    push_bounded(ended.entry(ip).or_default(), (how, at), MAX_ENDS);
 }
 
 /// A flush names no targets. An outcome is taken for a flush's only when it follows it within
@@ -388,7 +391,9 @@ struct Regret {
     /// Ended otherwise (quorum, envelope, protected set, a newer decision, a restart).
     other: u64,
     /// Disjoint 3-way partition of `blocks` for `common::shadow::evaluate`:
-    /// operator-corrected (`lifted_early`, `flushed`, `protected`) or `Dropped:0`.
+    /// operator-corrected or `Dropped:0`. Corrected, for the gate, means the operator acted on
+    /// the block within its lifetime: any lift of its target, a flush of its kind, or a release
+    /// of its target as protected (`corrects`), whichever end the columns above attribute.
     shadow_regret: u64,
     /// Uncorrected blocks with `Dropped:unknown`.
     shadow_unknown: u64,
@@ -409,6 +414,9 @@ fn regret<'a>(records: impl Iterator<Item = (u64, &'a str)>) -> Vec<(String, Reg
     let mut lifted: HashMap<String, (u64, String)> = HashMap::new();
     // The last flush: when, and whether it was FLUSH_ALL.
     let mut flushed_at: Option<(u64, bool)> = None;
+    // Every flush, for the gate: a later flush must not hide an earlier one (finding
+    // f56c9d01ffef). At most MAX_FLUSHES.
+    let mut flushes: std::collections::VecDeque<(u64, bool)> = std::collections::VecDeque::new();
     for (at, text) in records {
         // One reading of the record (common::audit_record): its fields never come out of the
         // free-text reason, which a detector writes.
@@ -452,6 +460,11 @@ fn regret<'a>(records: impl Iterator<Item = (u64, &'a str)>) -> Vec<(String, Reg
                 if record.field("Released").is_some_and(|n| n != "0") =>
             {
                 flushed_at = Some((at, kind == Kind::OperatorFlushAll));
+                push_bounded(
+                    &mut flushes,
+                    (at, kind == Kind::OperatorFlushAll),
+                    MAX_FLUSHES,
+                );
             }
             (Some(Kind::BlockOutcome), Some(ip)) => {
                 let Some((dropped, seconds, cause)) = parse_outcome(text) else {
@@ -467,23 +480,21 @@ fn regret<'a>(records: impl Iterator<Item = (u64, &'a str)>) -> Vec<(String, Reg
                     None => s.unknown += 1,
                 }
                 let mut corrected = false;
-                // For the gate a correction is not attributed, it is seen: an operator lift in
-                // the first half of the block's duration, a flush that releases its kind, or a
-                // release because the target became protected, anywhere within this block's
-                // lifetime (the three corrections of `shadow_regret`) makes the outcome
+                // For the gate a correction is not attributed, it is seen: any operator lift of
+                // the target, any flush that releases its kind, or a release because the target
+                // became protected, anywhere within this block's lifetime makes the outcome
                 // regret, whichever end the table below gives it. Which record ended which
                 // block is a guess from the log (findings 28661d98a486, ed2a909e6dd0 and
                 // 7148739ee469 on #86 were three forms of it); the gate must not depend on it.
-                let start = at.saturating_sub(seconds.saturating_mul(1000));
                 // A flush names no target: one that releases blocks of this cause, within the
                 // block's lifetime, released it (finding 69564aa822c5).
-                let flush_seen = flushed_at
-                    .is_some_and(|(f, all)| f >= since && f <= at && flush_releases(all, &cause));
+                let flush_seen = flushes
+                    .iter()
+                    .any(|&(f, all)| f >= since && f <= at && flush_releases(all, &cause));
                 let correction_seen = flush_seen
                     || ended.get(&ip).is_some_and(|ends| {
-                        ends.iter().any(|(how, when)| {
-                            *when >= since && *when <= at && corrects(*how, *when, start)
-                        })
+                        ends.iter()
+                            .any(|(how, when)| *when >= since && *when <= at && corrects(*how))
                     });
                 let own = ended.get_mut(&ip).and_then(|ends| {
                     // Ends before this block's start belonged to blocks whose outcome is not in
@@ -1016,16 +1027,13 @@ mod tests {
             counts(vec![initial, peer, retract, lift, outcome]).regret_blocks,
             1
         );
-        // A lift past the first half of the block's duration is a cleanup, not a correction,
-        // also when a retraction came first.
+        // For the gate a late lift is a correction too: the lifted block's duration is not
+        // known from the log when several sources claim the target (finding 922c249a6b31).
         let late = counts(vec![initial, peer, retract, late_lift, late_outcome]);
-        assert_eq!((late.regret_blocks, late.useful_blocks), (0, 1));
-        assert!(corrects(Ended::Protected, 0, 0));
-        assert!(!corrects(Ended::Expired, 0, 0) && !corrects(Ended::SourceRetraction, 0, 0));
-        assert!(corrects(Ended::OperatorLift(None), 10, 0));
-        assert!(corrects(Ended::OperatorLift(Some(21)), 10, 0));
-        assert!(!corrects(Ended::OperatorLift(Some(20)), 10, 0));
-        assert!(corrects(Ended::OperatorLift(Some(21)), 15, 5));
+        assert_eq!((late.regret_blocks, late.useful_blocks), (1, 0));
+        assert!(corrects(Ended::Protected));
+        assert!(corrects(Ended::OperatorLift(None)) && corrects(Ended::OperatorLift(Some(1))));
+        assert!(!corrects(Ended::Expired) && !corrects(Ended::SourceRetraction));
     }
 
     /// A retraction of the local claim does not hide a later operator flush from the gate
@@ -1087,6 +1095,52 @@ mod tests {
             .into_iter(),
         );
         assert_eq!(op[0].1.shadow_counts().regret_blocks, 0);
+    }
+
+    /// Another source's shorter claim on the target does not hide an operator lift
+    /// (finding 922c249a6b31, case F7); a later flush does not hide an earlier FLUSH_ALL of an
+    /// operator block (finding f56c9d01ffef, case F6); flushes are kept up to MAX_FLUSHES.
+    #[test]
+    fn neither_a_shorter_claim_nor_a_later_flush_hides_a_correction_from_the_gate() {
+        let suricata = |v: Vec<(u64, &str)>| {
+            regret(v.into_iter())
+                .into_iter()
+                .find(|(s, _)| s == "suricata")
+                .unwrap()
+                .1
+                .shadow_counts()
+        };
+        let initial = (0, "DYNAMIC_BLOCK_V4|IP:198.51.100.1|TTL:600s|Reason:suricata: scan|Enforced|Claim:new|At:0|Event:suricata/1");
+        let later = (90_000, "DYNAMIC_BLOCK_V4|IP:198.51.100.1|TTL:1s|Reason:crowdsec: scan|Enforced|Claim:new|At:90000|Event:crowdsec/1");
+        let lift = (
+            100_000,
+            "OPERATOR_UNBAN_V4|IP:198.51.100.1|Claims:1|At:100000",
+        );
+        let outcome = (
+            100_500,
+            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:10|Seconds:100|Cause:detector: suricata: scan",
+        );
+        assert_eq!(
+            suricata(vec![initial, later, lift, outcome]).regret_blocks,
+            1
+        );
+        let all = (100_000, "OPERATOR_FLUSH_ALL|Released:1|At:100000");
+        let dynamic = (100_100, "DYNAMIC_BLOCK_V4|IP:198.51.100.2|TTL:600s|Reason:suricata: scan|Enforced|Claim:new|At:100100|Event:suricata/2");
+        let normal = (100_200, "OPERATOR_FLUSH|Released:1|At:100200");
+        let op_outcome = (
+            100_500,
+            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:10|Seconds:100|Cause:operator: operator",
+        );
+        let op = regret(vec![all, dynamic, normal, op_outcome].into_iter());
+        let op = &op.iter().find(|(s, _)| s == "operator").unwrap().1;
+        assert_eq!(op.shadow_counts().regret_blocks, 1);
+        let mut queue = std::collections::VecDeque::new();
+        for i in 0..=MAX_FLUSHES {
+            push_bounded(&mut queue, i, MAX_FLUSHES);
+        }
+        assert_eq!((queue.len(), queue.front()), (MAX_FLUSHES, Some(&1)));
+        push_bounded(&mut queue, 0, 0);
+        assert_eq!(queue.len(), 1, "a zero bound keeps the newest only");
     }
 
     /// At most MAX_ENDS ends wait per target; the oldest go first, and an end older than the
