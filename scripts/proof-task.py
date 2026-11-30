@@ -25,7 +25,9 @@ MAX_CHECKS = 8192
 MAX_RESULT_BYTES = 2_097_152
 TOTAL_TIMEOUT = 1800
 CATALOG = 'scripts/proof-challenges.json'
-RECIPE = ['cargo', 'kani', '-p', 'common', '--force-build', '-Z', 'unstable-options']
+# Terse: results come from --export-json; Kani's per-check listing on stdout grew past
+# MAX_RESULT_BYTES with 23 harnesses (2.0 MB without the timestamp proofs, 150 KB each).
+RECIPE = ['cargo', 'kani', '-p', 'common', '--force-build', '-Z', 'unstable-options', '--output-format', 'terse']
 
 
 def catalog(root):
