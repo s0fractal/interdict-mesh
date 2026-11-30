@@ -33,8 +33,6 @@ const IPPROTO_DSTOPTS: u8 = 60;
 const IP_MF: u16 = 0x2000;
 const IP_OFFSET_MASK: u16 = 0x1FFF;
 
-const TRAP_PORT: u16 = 44333;
-
 #[repr(C, packed)]
 #[derive(Clone, Copy)]
 pub struct EthHdr {
@@ -137,6 +135,11 @@ static STATS: PerCpuArray<PacketStats> = PerCpuArray::with_max_entries(1, 0);
 #[map]
 static CONFIG: Array<u32> = Array::with_max_entries(1, 0);
 
+/// Index 0: the TCP port whose connection attempts are recorded as trap hits, written by the
+/// orchestrator before attach (`--xdp-trap-port`); 0: none.
+#[map]
+static TRAP_PORT: Array<u32> = Array::with_max_entries(1, 0);
+
 #[map]
 static EVENTS: RingBuf = RingBuf::with_byte_size(EVENTS_RING_BYTES, 0);
 
@@ -214,8 +217,8 @@ fn emit_drop_event_sampled(
 }
 
 #[xdp]
-pub fn sentinel_vfr_filter(ctx: XdpContext) -> u32 {
-    match try_sentinel_vfr_filter(&ctx) {
+pub fn xdp_interdict(ctx: XdpContext) -> u32 {
+    match try_xdp_interdict(&ctx) {
         Ok(ret) => ret,
         // Headers that do not parse: passed to the stack normally, dropped in strict mode. Own
         // reason, not MALFORMED_HEADER: these drops exist only while a storm sets STRICT_PARSE,
@@ -280,7 +283,7 @@ fn parse_v6_next_header(
 }
 
 #[inline(always)]
-fn try_sentinel_vfr_filter(ctx: &XdpContext) -> Result<u32, ()> {
+fn try_xdp_interdict(ctx: &XdpContext) -> Result<u32, ()> {
     let eth_ptr = ptr_at::<EthHdr>(ctx, 0)?;
     let raw_eth_type =
         unsafe { core::ptr::read_unaligned(core::ptr::addr_of!((*eth_ptr).ether_type)) };
@@ -499,7 +502,9 @@ fn try_sentinel_vfr_filter(ctx: &XdpContext) -> Result<u32, ()> {
             }
 
             // Only connection attempts (SYN without ACK) count as trap hits, not every segment.
-            if port == TRAP_PORT
+            let trap = trap_port();
+            if trap != 0
+                && port == trap
                 && flags & common::tcp_flags::SYN != 0
                 && flags & common::tcp_flags::ACK == 0
             {
@@ -527,6 +532,14 @@ fn config_enabled(flag: u32) -> bool {
     match CONFIG.get(0) {
         Some(flags) => flags & flag != 0,
         None => false,
+    }
+}
+
+#[inline(always)]
+fn trap_port() -> u16 {
+    match TRAP_PORT.get(0) {
+        Some(port) => *port as u16,
+        None => 0,
     }
 }
 
