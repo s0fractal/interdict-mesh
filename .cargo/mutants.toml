@@ -9,10 +9,10 @@ exclude_re = [
     "in proofs::a_zero_sequence_segment_has_the_fixed_genesis_chain$",
     "replace proofs::a_zero_sequence_segment_has_the_fixed_genesis_chain with \\(\\)$",
     # The proofs of the arithmetic and framing moved out of the node (storm, lease, wire,
-    # replay) and their specifications are cfg(kani), absent from the unit-test binary.
+    # replay, civil) and their specifications are cfg(kani), absent from the unit-test binary.
     # scripts/proof-task.py calibrates each harness with a fault of its own
     # (scripts/proof-challenges.json) and refuses a harness without one.
-    "common/src/(storm|lease|wire|replay)\\.rs:\\d+:\\d+: .*proofs::",
+    "common/src/(storm|lease|wire|replay|civil)\\.rs:\\d+:\\d+: .*proofs::",
     # STORM_FLAGS is two disjoint bits: `|` and `^` give the same constant.
     "storm\\.rs:\\d+:\\d+: replace \\| with \\^$",
     # Disjoint bits: `|` and `^` give the same value.
@@ -24,6 +24,10 @@ exclude_re = [
     # way. Probed 2026-11-30: a STATIC_BLOCK before a decision replays "60s new" with and
     # without the arm.
     "replay\\.rs:\\d+:\\d+: delete match arm Kind::StaticBlock in Replay<'a>::consume$",
+    # The state writer's buffer size: `1 >> 20` is a zero-capacity BufWriter, which writes
+    # through and gives the same bytes (a_streamed_state_file_is_the_bytes_of_one_serialization
+    # passes on it); only the number of write calls changes.
+    "state_store\\.rs:\\d+:\\d+: replace << with >>$",
     # The reference implementation kept inside the tests, not code the node runs.
     "in tests::Old::",
     # The kernel map: needs a loaded XDP program; the XDP smoke covers it.

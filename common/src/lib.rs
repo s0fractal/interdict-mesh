@@ -553,6 +553,7 @@ pub mod tcp_flags {
 
 pub mod audit_record;
 pub mod canonical;
+pub mod civil;
 pub mod lease;
 pub mod replay;
 pub mod storm;
