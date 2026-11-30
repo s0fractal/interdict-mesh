@@ -119,10 +119,13 @@ native-NIC і не польовий пілот.
    ([measurement](docs/measurements/2026-11-07-tick-at-every-bound/README.md)). The node's RSS went
    to 2.11 GB, over the RUNBOOK's 1.5 GiB (per-thread allocator arenas; RUNBOOK §4 now plans 2.2
    GiB). Left:
-   - retraction and lease records at their own bounds are measured only in process (lifts stop
-     once the oldest claims' event ids are evicted);
-   - a peer that refuses part of another's claims makes it resend its whole table on every digest
-     (measurement §4, open);
+   - retraction and lease records at their own bounds are measured only in process (in the runs
+     lifts stopped past 65 536 own targets: the table keeps reasons for one blocklist of targets,
+     so a retraction of a newer own claim finds none; the event-id memory is not the cause,
+     `a_retraction_lifts_its_block_after_the_event_memory_forgot_the_signal`);
+   - a peer that refused part of another's claims made it resend its whole table on every digest
+     (measurement §4); since 2026-11-30 the refused claims count in its view while it has no
+     room (`a_full_share_of_a_peer_matches_its_digest_until_room_frees`), not yet re-run in a mesh;
    - then the RC-2 campaign (`--profile long`).
 1. **Native NIC** на цільовому залізі — єдине, що лишилося в P4 з технічного боку:
    pps, затримка, CPU і поведінка `auto` на драйвері карти. Потрібна фізична

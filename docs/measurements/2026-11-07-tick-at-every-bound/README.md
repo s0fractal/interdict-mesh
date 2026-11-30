@@ -93,7 +93,7 @@ tick was 0.105 s longer than r4's and its p99 a quarter higher, as r5 of the mea
 found for one node. The unit keeps the default allocator, since the tick's margin to S7 is the
 RC-2 condition, and the RUNBOOK plans 2.2 GiB and names the trade.
 
-## 4. Finding: a refused share makes the peer resend everything (open)
+## 4. Finding: a refused share makes the peer resend everything (fixed 2026-11-30, not re-run)
 
 A refused 3.1–3.9 million of B's claims and counted 7.6–8.7 million as already known, about
 4 300 a second, for 196 608 claims B held. A peer whose envelope refuses part of another's claims
@@ -103,12 +103,20 @@ answered with a `SyncRequest` and the sender sends its whole table again (at mos
 in the tick here, but it is a constant snapshot stream between two nodes whose limits differ.
 B's default share of A's claims (65 536) did the same in the other direction.
 
+Since 2026-11-30 a node remembers the ids of the peer claims it refused for want of room (at
+most `MAX_KNOWN_CLAIMS - OWN_RESERVE`), and while that peer still has no room they count in its
+view, so the digests match; once room frees they do not, and the snapshot asked for then fills it
+(`a_full_share_of_a_peer_matches_its_digest_until_room_frees`). This run was not repeated with it.
+
 ## 5. What this does not show
 
 - **Retraction and lease records at their own bounds** (262 144 each). The runs reached 128 697
   lease records and, from the answers, tens of thousands of retraction records; the table's size
-  in memory is not exported, and lifts stop once the oldest claims' event ids are evicted. The
-  in-process measurement fills both for one state write.
+  in memory is not exported, and lifts stopped past 65 536 own targets: the table kept reasons
+  for one blocklist of targets, so a retraction of a newer claim found none (not the event-id
+  memory: a retraction finds its block through the reasons,
+  `a_retraction_lifts_its_block_after_the_event_memory_forgot_the_signal`). The in-process
+  measurement fills both for one state write.
 - **512-byte reasons.** The node keeps 200 characters of a detector's reason.
 - **Operator lifts** (`UNBAN` on the control socket): not driven.
 - **More peers**, another host, or lengths past 30 minutes (the RC-2 campaign's `--profile long`).

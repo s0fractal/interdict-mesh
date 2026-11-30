@@ -156,16 +156,19 @@ of one entry (`measure_memory_at_bounds`, `measure_memory_at_all_bounds`; aarch6
 | Claims, own and peers' | 262 144 | the claim's end | 737 B (4-byte reason) to 1 245 B (512-byte) | 119–627 B, own only | up to 326 MB / 164 MB |
 | Retraction records | 262 144 | claim's end + 600 s | 218 B | 80 B, own only | 57 MB / 21 MB |
 | Lease records of peers' claims | 262 144 | claim's end + 600 s | 162 B | 91 B | 42 MB / 24 MB |
+| Peer claims refused for want of room (ids only) | 196 608 | the claim's end | 129 B | not saved | 25 MB / 0 |
 
 What to plan with:
-- **RSS** ≤ the node's RSS before load + **518 MiB** (every table at its bound; the allocator
-  adds about 17 % to the heap of 444 MiB) + **2.8 MB per pinned peer** sending at its frame
+- **RSS** ≤ the node's RSS before load + **546 MiB** (every table at its bound; the allocator
+  adds about 17 % to the heap of 467 MiB) + **2.8 MB per pinned peer** sending at its frame
   limit (replay memory, ADR-0013). A node whose peers and detectors stay far from the bounds
   needs far less: per entry, the table above times 1.17.
 - **While the table changes, add the state hand-off.** With one hand-off a tick, the state writer
   keeps up to three copies of the durable part for an instant (the one written, the one handed
   over, its replacement) and the serialized bytes of one. At every bound a copy is 251 MiB and its
-  bytes 228 MiB, so plan **+ 981 MiB**, about 1.46 GiB over the RSS before load in all
+  bytes 228 MiB, so plan **+ 981 MiB** (since 2026-11-30 the bytes are streamed to the file,
+  `a_streamed_state_file_is_the_bytes_of_one_serialization`; the plan stays until a run measures
+  the difference), about 1.49 GiB over the RSS before load in all
   (`measure_memory_at_all_bounds`;
   [measurement](measurements/2026-11-06-tick-at-bounds/README.md) §4: a node at its claim bound
   rose to 733 MB). Elsewhere that is about 4.3 times the state file's size. A table that does not
