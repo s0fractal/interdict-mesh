@@ -1242,6 +1242,13 @@ const HTML_DASHBOARD: &str = r###"
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The console's clock is the wall clock: a time after this code was written, before 2100.
+    #[test]
+    fn the_console_reads_the_wall_clock() {
+        let now = wall_ms();
+        assert!(now > 1_796_000_000_000 && now < 4_102_444_800_000, "{now}");
+    }
     use axum::body::Body;
     use tower::ServiceExt;
 
