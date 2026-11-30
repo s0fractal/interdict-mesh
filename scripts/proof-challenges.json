@@ -191,6 +191,36 @@
         "after": "    started.saturating_add(MAX_CLOCK_SKEW_MS).checked_sub(1)"
       },
       "assertion": "assertion failed: admitted"
+    },
+    {
+      "id": "timestamp-day",
+      "file": "common/src/civil.rs",
+      "harness": "civil::proofs::an_accepted_timestamp_has_every_field_in_its_range",
+      "replace": {
+        "before": "|| d > days_in_month(y, mo)",
+        "after": "|| d > 31"
+      },
+      "assertion": "assertion failed: f.day <= days_in_month(f.year, f.month)"
+    },
+    {
+      "id": "timestamp-second",
+      "file": "common/src/civil.rs",
+      "harness": "civil::proofs::an_accepted_timestamp_has_every_field_in_its_range",
+      "replace": {
+        "before": "|| sec > 59",
+        "after": "|| sec > 60"
+      },
+      "assertion": "assertion failed: f.second < 60"
+    },
+    {
+      "id": "timestamp-offset",
+      "file": "common/src/civil.rs",
+      "harness": "civil::proofs::an_accepted_timestamp_has_every_field_in_its_range",
+      "replace": {
+        "before": "|| oh > 23 ||",
+        "after": "|| oh > 24 ||"
+      },
+      "assertion": "assertion failed: f.offset_s > -86_400 && f.offset_s < 86_400"
     }
   ]
 }

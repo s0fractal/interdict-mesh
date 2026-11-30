@@ -4,7 +4,9 @@
 (`common/src/storm.rs`, used by `orchestrator/src/defense.rs`) a peer claim's lease
 arithmetic (`common/src/lease.rs`, used by `orchestrator/src/block_table.rs`), the mesh
 envelope's framing (`common/src/wire.rs`) and its freshness, replay window and per-sender
-floor (`common/src/replay.rs`), both used by `orchestrator/src/p2p.rs`, under `#[cfg(kani)]`.
+floor (`common/src/replay.rs`), both used by `orchestrator/src/p2p.rs`, and the fields of a
+Suricata EVE timestamp (`common/src/civil.rs`, used by `interdict-suricata`:
+`civil::proofs::an_accepted_timestamp_has_every_field_in_its_range`), under `#[cfg(kani)]`.
 The executable inventory is [proof-challenges.json](../scripts/proof-challenges.json): each
 entry names a harness, its assertion and a deliberate implementation fault.
 
