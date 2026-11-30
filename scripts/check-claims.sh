@@ -138,6 +138,9 @@ if __name__ == '"'"'__main__'"'"':
     sys.exit(main())
 '
 
+# The reader's failure is the check's failure, not "no flag cited" (review of #89).
+span_flags=$(echo "$spans" | python3 -c "$SPAN_FLAGS") || bad "the flag reader (SPAN_FLAGS) failed"
+[ -n "$span_flags" ] || bad "no flag found in the cited spans: the flag reader read nothing"
 while IFS=$'\t' read -r owner f; do
     [ -n "$f" ] || continue
     n_flags=$((n_flags + 1))
@@ -146,7 +149,7 @@ while IFS=$'\t' read -r owner f; do
         continue
     fi
     grep -qx -- "$f" <<<"$flags" || grep -qw -- "$f" <<<"$EXTERNAL_FLAGS" || bad "flag $f is cited but no binary declares it"
-done < <(echo "$spans" | python3 -c "$SPAN_FLAGS" | sort -u)
+done < <(sort -u <<<"$span_flags")
 for a in $(grep -ohE 'ADR-0[0-9]{3}' "${DOCS[@]}" | sort -u); do
     n_adrs=$((n_adrs + 1))
     ls docs/adr/"${a#ADR-}"-*.md >/dev/null 2>&1 || bad "$a is cited but docs/adr has no such record"

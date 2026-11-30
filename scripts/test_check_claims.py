@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -155,6 +156,23 @@ class ScriptFlags(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn('flag --no-such-flag is cited for scripts/campaign.py, which does not declare it',
                       result.stdout)
+
+    def test_a_failing_flag_reader_fails_the_check(self):
+        # python3 that fails only when it runs the flag reader (`-c` with its source).
+        stub = self.dir / 'stub-bin'
+        stub.mkdir()
+        real = sys.executable
+        (stub / 'python3').write_text(
+            '#!/bin/sh\n'
+            'case "$1$2" in -c*INTERPRETERS*) exit 3;; esac\n'
+            f'exec {real} "$@"\n')
+        (stub / 'python3').chmod(0o755)
+        result = subprocess.run([str(self.dir / 'scripts/check-claims.sh')], cwd=self.dir,
+                                capture_output=True, text=True,
+                                env={**os.environ, 'SOKOL_SKIP_TEST_NAMES': '1',
+                                     'PATH': f"{stub}:{os.environ['PATH']}"})
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('the flag reader (SPAN_FLAGS) failed', result.stdout)
 
     def test_a_flag_after_a_binary_is_still_a_binarys(self):
         result = self.cite('README.md', 'interdictd --no-such-flag')
