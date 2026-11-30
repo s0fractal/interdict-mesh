@@ -93,7 +93,10 @@ tools() {
         "https://github.com/osrg/gobgp/releases/download/v${gobgp_v}/gobgp_${gobgp_v}_linux_${GOBGP_ARCH}.tar.gz" \
         "$(pin gobgp_sha256)" "gobgp-${gobgp_v}-${GOBGP_ARCH}.tar.gz")
     tar -xz -C "$TOOLS" -f "$archive" gobgp gobgpd
-    export PATH="$TOOLS:$PATH" SOKOL_GOBGP_TEST_BIN="$TOOLS"
+    # CI's Warrant 3 step: warrant-graph, pinned with hashes (test_contract_store imports it).
+    python3 -m venv "$TOOLS/warrant"
+    "$TOOLS/warrant/bin/pip" install --quiet --no-deps --require-hashes -r .github/warrant-requirements.txt
+    export PATH="$TOOLS:$TOOLS/warrant/bin:$PATH" SOKOL_GOBGP_TEST_BIN="$TOOLS"
     local tool
     for tool in bpf-linker gobgp gobgpd; do
         if [ "$(command -v "$tool")" != "$TOOLS/$tool" ]; then
@@ -192,9 +195,13 @@ python3 scripts/test_flowspec_smoke.py
 python3 scripts/test_crowdsec_ttl.py
 python3 scripts/test_witness_gate.py
 python3 scripts/test_local_ci.py
+python3 scripts/test_pre_push_env.py
 python3 scripts/test_runbook_preflight.py
 python3 scripts/test_mesh_preflight.py
 python3 scripts/test_mesh_plateau.py
+python3 scripts/test_campaign.py
+python3 scripts/test_bounded_log.py
+python3 scripts/test_ast_dump_stable.py
 python3 scripts/test_anchor_scripts.py
 python3 scripts/test_kani_scope.py
 python3 scripts/test_proof_task.py
@@ -204,6 +211,7 @@ python3 scripts/test_check_agents_rules.py
 python3 scripts/test_check_claims.py
 python3 scripts/test_witness_pin.py
 python3 scripts/test_task_inputs.py
+python3 scripts/test_contract_store.py
 python3 scripts/test_gate_provenance.py
 python3 scripts/test_trust_root.py
 python3 scripts/test_sokol_dev.py
