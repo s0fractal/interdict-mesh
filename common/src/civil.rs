@@ -88,12 +88,29 @@ fn digits(s: &[u8], at: usize, n: usize) -> Option<u32> {
     Some(v)
 }
 
-/// The Unix time in milliseconds of a timestamp as Suricata's EVE log writes it:
-/// `YYYY-MM-DDTHH:MM:SS[.fraction]±HHMM` (also `±HH:MM` or `Z`). A field out of its range
-/// (month 13, 31 April, hour 24, second 60, an offset of a day) is no time. Digits of the
-/// fraction past milliseconds are dropped.
-pub fn parse_timestamp_ms(text: &str) -> Option<i64> {
-    let s = text.as_bytes();
+/// A timestamp's fields as written, each in its range: the date is a real day, the time of day
+/// is under 24:00:00, the milliseconds under 1000 and the offset under a day either way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fields {
+    pub year: i64,
+    pub month: u32,
+    pub day: u32,
+    pub hour: u32,
+    pub minute: u32,
+    pub second: u32,
+    pub milli: u32,
+    /// Seconds east of UTC.
+    pub offset_s: i64,
+}
+
+/// The fields of a timestamp as Suricata's EVE log writes it:
+/// `YYYY-MM-DDTHH:MM:SS[.fraction]±HHMM` (also `±HH:MM` or `Z`), read from bytes a detector
+/// writes. A field out of its range (month 13, 31 April, hour 24, second 60, an offset of a
+/// day) or out of its shape is none. Digits of the fraction past milliseconds are dropped.
+/// Kani: `civil::proofs::an_accepted_timestamp_is_a_real_day`,
+/// `civil::proofs::an_accepted_timestamp_is_a_time_of_day`,
+/// `civil::proofs::an_accepted_timestamp_offset_is_under_a_day`.
+pub fn fields(s: &[u8]) -> Option<Fields> {
     let sep = |at: usize, c: u8| s.get(at) == Some(&c);
     if !(sep(4, b'-') && sep(7, b'-') && sep(10, b'T') && sep(13, b':') && sep(16, b':')) {
         return None;
@@ -115,9 +132,9 @@ pub fn parse_timestamp_ms(text: &str) -> Option<i64> {
     if sep(at, b'.') {
         at += 1;
         let start = at;
-        while s.get(at).is_some_and(u8::is_ascii_digit) {
+        while let Some(c) = s.get(at).copied().filter(u8::is_ascii_digit) {
             if at - start < 3 {
-                ms = ms * 10 + u32::from(s.get(at).copied().unwrap_or(b'0') - b'0');
+                ms = ms * 10 + u32::from(c - b'0');
             }
             at += 1;
         }
@@ -147,8 +164,74 @@ pub fn parse_timestamp_ms(text: &str) -> Option<i64> {
         }
         _ => return None,
     };
-    let secs = days_from_civil(y, mo, d) * 86_400 + i64::from(h * 3600 + mi * 60 + sec) - offset_s;
-    Some(secs * 1000 + i64::from(ms))
+    Some(Fields {
+        year: y,
+        month: mo,
+        day: d,
+        hour: h,
+        minute: mi,
+        second: sec,
+        milli: ms,
+        offset_s,
+    })
+}
+
+/// The Unix time in milliseconds of a timestamp as Suricata's EVE log writes it ([`fields`]).
+pub fn parse_timestamp_ms(text: &str) -> Option<i64> {
+    let f = fields(text.as_bytes())?;
+    let secs = days_from_civil(f.year, f.month, f.day) * 86_400
+        + i64::from(f.hour * 3600 + f.minute * 60 + f.second)
+        - f.offset_s;
+    Some(secs * 1000 + i64::from(f.milli))
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// Timestamps up to this many bytes: a date, a time, a fraction of up to three digits and an
+    /// offset with its colon. Longer inputs only lengthen the fraction, whose digits past the
+    /// third are dropped.
+    const LEN: usize = 29;
+
+    /// Any bytes up to LEN, as `fields` reads them.
+    fn read() -> Option<Fields> {
+        let bytes: [u8; LEN] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= LEN);
+        fields(&bytes[..len])
+    }
+
+    /// On any bytes `fields` returns, and the date it accepts is a real day.
+    #[kani::proof]
+    #[kani::unwind(31)]
+    fn an_accepted_timestamp_is_a_real_day() {
+        if let Some(f) = read() {
+            assert!(f.month >= 1 && f.month <= 12);
+            assert!(f.day >= 1);
+            assert!(f.day <= days_in_month(f.year, f.month));
+        }
+    }
+
+    /// On any bytes `fields` returns, and the time it accepts is under 24:00:00.000.
+    #[kani::proof]
+    #[kani::unwind(31)]
+    fn an_accepted_timestamp_is_a_time_of_day() {
+        if let Some(f) = read() {
+            assert!(f.hour < 24 && f.minute < 60);
+            assert!(f.second < 60);
+            assert!(f.milli < 1000);
+        }
+    }
+
+    /// On any bytes `fields` returns, and the offset it accepts is under a day either way.
+    #[kani::proof]
+    #[kani::unwind(31)]
+    fn an_accepted_timestamp_offset_is_under_a_day() {
+        if let Some(f) = read() {
+            assert!(f.offset_s > -86_400 && f.offset_s < 86_400);
+        }
+    }
 }
 
 #[cfg(test)]

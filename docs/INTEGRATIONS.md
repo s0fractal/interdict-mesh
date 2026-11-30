@@ -432,7 +432,7 @@ mesh-wide broadcast (stop or start the service to change XDP).
 connects, so run it on a decoy host or only on ports with no real service.
 
 Only a completed TCP handshake leads to a block (here and with `--trap-port`), so a spoofed source
-address cannot get an innocent host blocked. The XDP trap port (44333) is different: a SYN to it
+address cannot get an innocent host blocked. The XDP trap port (`--xdp-trap-port`, default 44333) is different: a SYN to it
 is only recorded (`KERNEL_DROP_NOTIFY|…|Reason:6`), because a single SYN's source is trivially
 forged. Do not turn those records into blocks in an external detector.
 

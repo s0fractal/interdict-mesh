@@ -20,6 +20,8 @@ NS=sokol-smoke-peer
 HOST_IF=sokol-smk0
 PEER_IF=sokol-smk1
 HOST_IP=10.231.0.1
+# Not the default (44333): the smoke checks that the node's --xdp-trap-port reaches the XDP program.
+TRAP_PORT=44334
 ALLOWED_IP=10.231.0.2
 BLOCKED_IP=10.231.0.3
 PROBE_CONTROL_IP=10.231.0.250
@@ -110,6 +112,7 @@ start_orchestrator() {   # a fresh state file per start unless STATE_FILE is set
         --p2p-bind "${P2P_BIND:-127.0.0.1:0}" \
         --metrics-bind "127.0.0.1:9469" \
         --control-socket "$WORK/control.sock" \
+        --xdp-trap-port "$TRAP_PORT" \
         "$@" \
         >"$LOG" 2>&1 &
     ORCH_PID=$!
@@ -236,10 +239,18 @@ RX_AFTER=$(metric interdict_xdp_rx_packets_total)
 check "passed packets whose headers do not parse are counted ($RX_BEFORE -> $RX_AFTER)" \
     test $((RX_AFTER - RX_BEFORE)) -ge 10
 
+# The trap port is the node's flag, not a constant of the XDP program: SYNs to the default
+# port (44333) are not trap hits while the node traps $TRAP_PORT.
+TRAPPED_BEFORE=$( (grep -a -o "KERNEL_DROP_NOTIFY|IP:[^|]*|Reason:6|" "$WORK/events.sntl" || true) | wc -l)
+ip netns exec "$NS" bash -c "for i in \$(seq 1 20); do (echo > /dev/tcp/$HOST_IP/44333) 2>/dev/null; done; true"
+sleep 1.5
+check "SYNs to the default trap port are not trap hits under --xdp-trap-port $TRAP_PORT" \
+    test "$( (grep -a -o "KERNEL_DROP_NOTIFY|IP:[^|]*|Reason:6|" "$WORK/events.sntl" || true) | wc -l)" -eq "$TRAPPED_BEFORE"
+
 # SYN flood on the XDP trap port: events must be rate-limited, not one per packet.
 BLOCKS_BEFORE_FLOOD=$( (grep -a -o "DYNAMIC_BLOCK_V[46]|" "$WORK/events.sntl" || true) | wc -l)
 FLOOD_START=$SECONDS
-ip netns exec "$NS" bash -c "for i in \$(seq 1 3000); do (echo > /dev/tcp/$HOST_IP/44333) 2>/dev/null; done; true"
+ip netns exec "$NS" bash -c "for i in \$(seq 1 3000); do (echo > /dev/tcp/$HOST_IP/$TRAP_PORT) 2>/dev/null; done; true"
 FLOOD_SECONDS=$((SECONDS - FLOOD_START + 1))
 sleep 1.5
 TRAP_EVENTS=$( (grep -a -o "KERNEL_DROP_NOTIFY|IP:[^|]*|Reason:6|" "$WORK/events.sntl" || true) | wc -l)
@@ -271,9 +282,9 @@ trap_recorded() { (grep -a -o "KERNEL_DROP_NOTIFY|IP:[^|]*|Reason:6|" "$WORK/eve
 LOSS_N=20000
 R0=$(trap_recorded); S0=$(metric interdict_xdp_events_suppressed_total); L0=$(metric interdict_xdp_events_lost_total)
 kill -STOP "$ORCH_PID"
-ip netns exec "$NS" python3 - "$ALLOWED_IP" "$HOST_IP" "$LOSS_N" <<'PY'
+ip netns exec "$NS" python3 - "$ALLOWED_IP" "$HOST_IP" "$LOSS_N" "$TRAP_PORT" <<'PY'
 import socket, struct, sys, time
-src, dst, n = sys.argv[1], sys.argv[2], int(sys.argv[3])
+src, dst, n, trap = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
 def csum(data):
     s = sum(struct.unpack("!%dH" % (len(data) // 2), data))
     s = (s >> 16) + (s & 0xFFFF)
@@ -282,7 +293,7 @@ sock = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_TCP)
 sock.bind((src, 0))
 start = time.monotonic()
 for i in range(n):
-    hdr = struct.pack("!HHIIBBHHH", 20000 + i % 40000, 44333, i, 0, 5 << 4, 0x02, 1024, 0, 0)
+    hdr = struct.pack("!HHIIBBHHH", 20000 + i % 40000, trap, i, 0, 5 << 4, 0x02, 1024, 0, 0)
     pseudo = socket.inet_aton(src) + socket.inet_aton(dst) + struct.pack("!BBH", 0, 6, len(hdr))
     hdr = hdr[:16] + struct.pack("!H", csum(pseudo + hdr)) + hdr[18:]
     sock.sendto(hdr, (dst, 0))
