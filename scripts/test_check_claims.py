@@ -137,6 +137,31 @@ class FormerPrefix(unittest.TestCase):
         self.assertIn('metric interdict_blocks_never_exported is cited but not exported', result.stdout)
 
 
+class ScriptFlags(unittest.TestCase):
+    """A flag cited after a tracked script's name belongs to that script (scripts/span-flags.py).
+    The check tested every flag against the Rust binaries alone, so a measurement citing its own
+    driver's flag failed unless the flag joined the external list (review 2026-11-30)."""
+
+    setUp = FormerPrefix.setUp
+    cite = FormerPrefix.cite
+
+    def test_a_drivers_own_flag_passes_though_no_binary_declares_it(self):
+        result = self.cite('docs/measurements/2026-11-06-tick-at-bounds/README.md',
+                           'drive.py --max-seconds 60')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_a_flag_the_named_script_does_not_declare_fails(self):
+        result = self.cite('README.md', 'python3 scripts/campaign.py --no-such-flag')
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('flag --no-such-flag is cited for scripts/campaign.py, which does not declare it',
+                      result.stdout)
+
+    def test_a_flag_after_a_binary_is_still_a_binarys(self):
+        result = self.cite('README.md', 'interdictd --no-such-flag')
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn('flag --no-such-flag is cited but no binary declares it', result.stdout)
+
+
 class Attached(unittest.TestCase):
     def test_only_functions_carrying_the_attribute_are_named(self):
         self.assertEqual(attached_fns.attached('#[kani::proof]', SOURCE),

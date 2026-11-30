@@ -11,7 +11,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 DOCS=(README.md ARCHITECTURE.md ROADMAP.md AGENTS.md docs/*.md docs/adr/*.md docs/measurements/*/README.md)
-EXTERNAL_FLAGS='--locked --bin --bins --in-diff --shard --list --release --quick --signers --every-pin --executed --executed-python --retire --loss --because --retired --provisional --agent-key --key --root --comment --body-file --approve --profile --actor --answers --pr --title --require-hashes --no-deps'  # cargo, mutants, the local CI/contract/campaign tools, gh, warrant.review and pip
+EXTERNAL_FLAGS='--locked --bin --bins --in-diff --shard --list --release --quick --signers --every-pin --executed --retire --loss --because --retired --provisional --agent-key --root --approve --profile --answers --pr --require-hashes --no-deps'  # cargo, mutants, the local CI/contract/campaign tools, gh, warrant.review and pip
 fail=0; n_tests=0; n_metrics=0; n_flags=0; n_adrs=0; n_paths=0
 bad() { echo "FAIL $*"; fail=1; }
 # shellcheck disable=SC2207  # paths in this tree have no spaces
@@ -74,10 +74,18 @@ for id in $(echo "$spans" | grep -oxE '[a-z_]+::proofs::[a-z0-9_]+' | sed 's/.*:
     n_tests=$((n_tests + 1))
     grep -qx -- "$id" <<<"$proofs" || bad "proof $id is cited but no #[kani::proof] fn has that name"
 done
-for f in $(echo "$spans" | grep -oE '(^| )--[a-z][a-z0-9-]+' | tr -d ' ' | sort -u); do
+# Flags: a span that runs a tracked script (`scripts/campaign.py --profile`, `drive.py --churn`)
+# cites that script's flag, which must appear in it; any other flag is a binary's or an external
+# tool's (scripts/span-flags.py).
+while IFS=$'\t' read -r owner f; do
+    [ -n "$f" ] || continue
     n_flags=$((n_flags + 1))
+    if [ "$owner" != - ]; then
+        grep -qF -- "$f" "$owner" || bad "flag $f is cited for $owner, which does not declare it"
+        continue
+    fi
     grep -qx -- "$f" <<<"$flags" || grep -qw -- "$f" <<<"$EXTERNAL_FLAGS" || bad "flag $f is cited but no binary declares it"
-done
+done < <(echo "$spans" | python3 scripts/span-flags.py | sort -u)
 for a in $(grep -ohE 'ADR-0[0-9]{3}' "${DOCS[@]}" | sort -u); do
     n_adrs=$((n_adrs + 1))
     ls docs/adr/"${a#ADR-}"-*.md >/dev/null 2>&1 || bad "$a is cited but docs/adr has no such record"
