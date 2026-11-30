@@ -526,15 +526,16 @@ fn regret_counted<'a>(
                     event,
                 ));
             }
-            (Some(kind @ (Kind::OperatorFlush | Kind::OperatorFlushAll)), _)
-                if record.field("Released").is_some_and(|n| n != "0") =>
-            {
-                flushed_at = Some((at, kind == Kind::OperatorFlushAll));
-                unjudged += u64::from(push_bounded(
-                    &mut flushes,
-                    (at, kind == Kind::OperatorFlushAll, event),
-                    MAX_FLUSHES,
-                ));
+            (Some(kind @ (Kind::OperatorFlush | Kind::OperatorFlushAll)), _) => {
+                let all = kind == Kind::OperatorFlushAll;
+                // `Released` counts targets the kernel let go of now; the flush lifted the
+                // claims either way, and a deletion that failed is retried later, its outcome
+                // then a corrected block: the gate keeps every flush (finding a464049e15ec).
+                // The table's flush attribution keeps to those that released something.
+                if record.field("Released").is_some_and(|n| n != "0") {
+                    flushed_at = Some((at, all));
+                }
+                unjudged += u64::from(push_bounded(&mut flushes, (at, all, event), MAX_FLUSHES));
             }
             (Some(Kind::BlockOutcome), Some(ip)) => {
                 let Some((dropped, seconds, cause)) = parse_outcome(text) else {
@@ -1465,6 +1466,32 @@ mod tests {
                 row(&rows, "crowdsec").shadow_counts().regret_blocks,
                 0,
                 "late {late}"
+            );
+        }
+    }
+
+    /// A flush that released no kernel entry yet (`Released:0`: a deletion to be retried)
+    /// still lifted the claims: the outcome that follows the retry is a correction for the gate
+    /// (review of #86, finding a464049e15ec, case F12).
+    #[test]
+    fn a_flush_with_a_pending_deletion_is_a_correction_for_the_gate() {
+        let block = (100_000, "DYNAMIC_BLOCK_V4|IP:198.51.100.1|TTL:600s|Reason:suricata: scan|Enforced|Claim:new|At:100000|Event:suricata/1");
+        let outcome = (105_000, "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:4|Seconds:5|Applied:100000|Removed:105000|Cause:detector: suricata: scan");
+        for flush in [
+            "OPERATOR_FLUSH|Released:0|At:101000",
+            "OPERATOR_FLUSH_ALL|Released:0|At:101000",
+        ] {
+            let (rows, unjudged) =
+                regret_counted(vec![block, (101_000, flush), outcome].into_iter());
+            let s = &rows[0].1;
+            assert_eq!(
+                (s.shadow_counts().regret_blocks, unjudged),
+                (1, 0),
+                "{flush}"
+            );
+            assert_eq!(
+                s.flushed, 0,
+                "the table attributes only flushes that released: {flush}"
             );
         }
     }
