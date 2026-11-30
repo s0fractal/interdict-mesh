@@ -107,7 +107,9 @@ pub struct Fields {
 /// `YYYY-MM-DDTHH:MM:SS[.fraction]±HHMM` (also `±HH:MM` or `Z`), read from bytes a detector
 /// writes. A field out of its range (month 13, 31 April, hour 24, second 60, an offset of a
 /// day) or out of its shape is none. Digits of the fraction past milliseconds are dropped.
-/// Kani: `civil::proofs::an_accepted_timestamp_has_every_field_in_its_range`.
+/// Kani: `civil::proofs::an_accepted_timestamp_is_a_real_day`,
+/// `civil::proofs::an_accepted_timestamp_is_a_time_of_day`,
+/// `civil::proofs::an_accepted_timestamp_offset_is_under_a_day`.
 pub fn fields(s: &[u8]) -> Option<Fields> {
     let sep = |at: usize, c: u8| s.get(at) == Some(&c);
     if !(sep(4, b'-') && sep(7, b'-') && sep(10, b'T') && sep(13, b':') && sep(16, b':')) {
@@ -192,20 +194,41 @@ mod proofs {
     /// third are dropped.
     const LEN: usize = 29;
 
-    /// On any bytes `fields` returns, and what it accepts has every field in its range.
-    #[kani::proof]
-    #[kani::unwind(31)]
-    fn an_accepted_timestamp_has_every_field_in_its_range() {
+    /// Any bytes up to LEN, as `fields` reads them.
+    fn read() -> Option<Fields> {
         let bytes: [u8; LEN] = kani::any();
         let len: usize = kani::any();
         kani::assume(len <= LEN);
-        if let Some(f) = fields(&bytes[..len]) {
+        fields(&bytes[..len])
+    }
+
+    /// On any bytes `fields` returns, and the date it accepts is a real day.
+    #[kani::proof]
+    #[kani::unwind(31)]
+    fn an_accepted_timestamp_is_a_real_day() {
+        if let Some(f) = read() {
             assert!(f.month >= 1 && f.month <= 12);
             assert!(f.day >= 1);
             assert!(f.day <= days_in_month(f.year, f.month));
+        }
+    }
+
+    /// On any bytes `fields` returns, and the time it accepts is under 24:00:00.000.
+    #[kani::proof]
+    #[kani::unwind(31)]
+    fn an_accepted_timestamp_is_a_time_of_day() {
+        if let Some(f) = read() {
             assert!(f.hour < 24 && f.minute < 60);
             assert!(f.second < 60);
             assert!(f.milli < 1000);
+        }
+    }
+
+    /// On any bytes `fields` returns, and the offset it accepts is under a day either way.
+    #[kani::proof]
+    #[kani::unwind(31)]
+    fn an_accepted_timestamp_offset_is_under_a_day() {
+        if let Some(f) = read() {
             assert!(f.offset_s > -86_400 && f.offset_s < 86_400);
         }
     }
