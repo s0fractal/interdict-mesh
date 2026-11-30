@@ -583,16 +583,24 @@ fn regret_counted<'a>(
                 let flush_seen = flushes
                     .iter()
                     .any(|&(_, all, e)| within(e) && flush_releases(all, &cause));
-                // A protected release carries no `At:`: written in the same tick as the removal
-                // it causes, it is taken by write time within the outcome's slack.
+                // Every correction the node writes carries `At:`. One without it (a writer
+                // before 2026-12-01 for protected releases) cannot be dated against this
+                // lifetime: the gate does not judge on it (finding 3d29311916e2).
                 let correction_seen = flush_seen
                     || corrections.get(&ip).is_some_and(|ends| {
-                        ends.iter().any(|(how, written, e)| {
-                            corrects(*how)
-                                && (within(*e)
-                                    || (e.is_none() && *written >= since && *written <= at))
-                        })
+                        ends.iter().any(|(how, _, e)| corrects(*how) && within(*e))
                     });
+                let undated_flush = flushes.iter().any(|&(written, all, e)| {
+                    e.is_none() && written <= at && flush_releases(all, &cause)
+                });
+                if undated_flush
+                    || corrections.get(&ip).is_some_and(|ends| {
+                        ends.iter()
+                            .any(|(_, written, e)| e.is_none() && *written <= at)
+                    })
+                {
+                    unjudged += 1;
+                }
                 let own = ended.get_mut(&ip).and_then(|ends| {
                     // Ends before this block's start belonged to blocks whose outcome is not in
                     // the log: dropped, never given to this one.
@@ -1362,24 +1370,63 @@ mod tests {
             None
         ));
         assert_eq!(ended["a"].len(), 2, "past it the oldest goes");
-        // A protected release carries no `At:`: it is a correction by its write time within
-        // the outcome's slack, also when an earlier end in the window is the one attributed.
+        // A protected release is dated by its `At:` like every correction, also when it is
+        // written late and when an earlier end in the window is the one attributed (finding
+        // 3d29311916e2, case F11); one without `At:` cannot be dated: the gate does not judge.
         let expired = (100_050, "BLOCK_EXPIRED_V4|IP:198.51.100.1");
-        let protected = (100_090, "BLOCK_RELEASED_PROTECTED|IP:198.51.100.1");
+        let protected = (
+            100_090,
+            "BLOCK_RELEASED_PROTECTED|IP:198.51.100.1|At:100090",
+        );
         let dated = (100_100, "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:1|Seconds:0|Applied:100000|Removed:100100|Cause:detector: suricata: scan");
-        let (rows, _) = regret_counted(vec![block, expired, protected, dated].into_iter());
-        assert_eq!(rows[0].1.shadow_counts().regret_blocks, 1);
-        let before = (98_000, "BLOCK_RELEASED_PROTECTED|IP:198.51.100.1");
+        let late = (102_200, dated.1);
+        for outcome in [dated, late] {
+            let (rows, unjudged) =
+                regret_counted(vec![block, expired, protected, outcome].into_iter());
+            assert_eq!((rows[0].1.shadow_counts().regret_blocks, unjudged), (1, 0));
+        }
+        let before = (98_000, "BLOCK_RELEASED_PROTECTED|IP:198.51.100.1|At:98000");
         let (rows, _) = regret_counted(vec![before, block, expired, dated].into_iter());
         assert_eq!(
             rows[0].1.shadow_counts().regret_blocks,
             0,
-            "written before the window"
+            "before the lifetime"
         );
-        let after = (101_200, "BLOCK_RELEASED_PROTECTED|IP:198.51.100.1");
+        let after = (
+            101_200,
+            "BLOCK_RELEASED_PROTECTED|IP:198.51.100.1|At:101200",
+        );
         let later = (101_300, "BLOCK_OUTCOME|IP:198.51.100.2|Dropped:1|Seconds:0|Applied:1|Removed:2|Cause:detector: x: y");
         let (rows, _) = regret_counted(vec![block, expired, dated, after, later].into_iter());
         assert_eq!(row(&rows, "suricata").shadow_counts().regret_blocks, 0);
+        let undated = (100_090, "BLOCK_RELEASED_PROTECTED|IP:198.51.100.1");
+        assert_eq!(regret_counted(vec![block, undated, late].into_iter()).1, 1);
+        let unrelated = (100_090, "BLOCK_RELEASED_PROTECTED|IP:198.51.100.7");
+        assert_eq!(
+            regret_counted(vec![block, unrelated, late].into_iter()).1,
+            0
+        );
+        let undated_flush = (100_090, "OPERATOR_FLUSH|Released:1");
+        assert_eq!(
+            regret_counted(vec![block, undated_flush, late].into_iter()).1,
+            1
+        );
+        let op_late = (102_200, "BLOCK_OUTCOME|IP:198.51.100.5|Dropped:1|Seconds:0|Applied:100000|Removed:100100|Cause:operator: ban");
+        assert_eq!(
+            regret_counted(vec![undated_flush, op_late].into_iter()).1,
+            0,
+            "releases no operator block"
+        );
+        let flush_after = (102_300, "OPERATOR_FLUSH|Released:1");
+        assert_eq!(
+            regret_counted(vec![block, late, flush_after].into_iter()).1,
+            0
+        );
+        let written_after = (102_300, "BLOCK_RELEASED_PROTECTED|IP:198.51.100.1");
+        assert_eq!(
+            regret_counted(vec![block, late, written_after].into_iter()).1,
+            0
+        );
         let flushes: Vec<String> = (0..=MAX_FLUSHES as u64)
             .map(|i| format!("OPERATOR_FLUSH|Released:1|At:{i}"))
             .collect();
@@ -1991,7 +2038,7 @@ mod tests {
             (17 * S, decision("198.51.100.3", "600s", "suricata: sid:1")),
             (
                 18 * S,
-                "BLOCK_RELEASED_PROTECTED|IP:198.51.100.3".to_string(),
+                "BLOCK_RELEASED_PROTECTED|IP:198.51.100.3|At:18000".to_string(),
             ),
             (
                 19 * S,
@@ -2036,7 +2083,7 @@ mod tests {
             ),
             // 7. Flushed WITH drops (placed last so real-time AuditLog append doesn't flush 5..8): shadow_regret.
             (30 * S, decision("198.51.100.4", "600s", "suricata: sid:1")),
-            (31 * S, "OPERATOR_FLUSH|Released:1".to_string()),
+            (31 * S, "OPERATOR_FLUSH|Released:1|At:31000".to_string()),
             (
                 32 * S,
                 dated(32 * S, "198.51.100.4", "9", 2, "detector: suricata: sid:1"),

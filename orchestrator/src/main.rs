@@ -2117,16 +2117,20 @@ async fn main() -> Result<(), anyhow::Error> {
                     added, removed
                 ));
                 let current = policy.current();
-                let released = table.recheck(
-                    |net| current.check_net(net).is_ok(),
-                    block_table::local_ms(),
-                );
+                let at = block_table::local_ms();
+                let released = table.recheck(|net| current.check_net(net).is_ok(), at);
                 for net in released {
                     log::warn!(
                         "[BlockPolicy] Block of {} released: it is protected now",
                         show(&net)
                     );
-                    db.append(format!("BLOCK_RELEASED_PROTECTED|IP:{}", show(&net)));
+                    // `At:` on the table's clock, as every operator correction: monitor's gate
+                    // dates it against the outcome's Applied..Removed.
+                    db.append(format!(
+                        "BLOCK_RELEASED_PROTECTED|IP:{}|At:{}",
+                        show(&net),
+                        at
+                    ));
                 }
                 drop(table);
                 last = view;
