@@ -18,6 +18,12 @@ exclude_re = [
     # Disjoint bits: `|` and `^` give the same value.
     "replace \\| with \\^ in from_hex$",
     "replace \\| with \\^ in tcp_flags::is_invalid$",
+    # A --block prefix is replayed so the table holds what the node held, but no compared
+    # outcome depends on it: a detector decision on the target gets the same TTL and claim
+    # (operator and static claims take no strike) and a lift of a static target fails either
+    # way. Probed 2026-11-30: a STATIC_BLOCK before a decision replays "60s new" with and
+    # without the arm.
+    "replay\\.rs:\\d+:\\d+: delete match arm Kind::StaticBlock in Replay<'a>::consume$",
     # The reference implementation kept inside the tests, not code the node runs.
     "in tests::Old::",
     # The kernel map: needs a loaded XDP program; the XDP smoke covers it.
