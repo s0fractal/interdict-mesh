@@ -318,6 +318,20 @@ enum Ended {
     Protected,
 }
 
+/// Ends remembered per target before their outcomes (see `regret`).
+const MAX_ENDS: usize = 16;
+
+type Ends = HashMap<String, std::collections::VecDeque<(Ended, u64)>>;
+
+/// Records how a target's block ended, keeping at most MAX_ENDS per target (the oldest dropped).
+fn push_end(ended: &mut Ends, ip: String, how: Ended, at: u64) {
+    let ends = ended.entry(ip).or_default();
+    if ends.len() >= MAX_ENDS {
+        ends.pop_front();
+    }
+    ends.push_back((how, at));
+}
+
 /// A flush names no targets. An outcome is taken for a flush's only when it follows it within
 /// this window and no record names another end; anything later is `other`, not a guess.
 const FLUSH_WINDOW_MS: u64 = 3000;
@@ -374,7 +388,11 @@ fn regret<'a>(records: impl Iterator<Item = (u64, &'a str)>) -> Vec<(String, Reg
     // Per target: the last decision's duration (ms; None: permanent) and source, the record
     // that ended its block, and when the operator last lifted it.
     let mut decided: HashMap<String, (Option<u64>, String)> = HashMap::new();
-    let mut ended: HashMap<String, (Ended, u64)> = HashMap::new();
+    // Per target, the ends recorded and not yet matched to an outcome, oldest first: a block
+    // ends once and its outcome follows, so an outcome takes the earliest end within its own
+    // lifetime. One end per target let a later block's end overwrite an earlier correction
+    // (review of #86, finding ed2a909e6dd0). At most MAX_ENDS per target, the oldest dropped.
+    let mut ended: Ends = HashMap::new();
     let mut lifted: HashMap<String, (u64, String)> = HashMap::new();
     // The last flush: when, and whether it was FLUSH_ALL.
     let mut flushed_at: Option<(u64, bool)> = None;
@@ -401,21 +419,21 @@ fn regret<'a>(records: impl Iterator<Item = (u64, &'a str)>) -> Vec<(String, Reg
             }
             (Some(Kind::OperatorUnban), Some(ip)) => {
                 let ttl = decided.get(&ip).and_then(|(ttl, _)| *ttl);
-                ended.insert(ip, (Ended::OperatorLift(ttl), at));
+                push_end(&mut ended, ip, Ended::OperatorLift(ttl), at);
             }
             (Some(Kind::DetectorRetract), Some(ip)) if record.field("Result") == Some("lifted") => {
-                ended.insert(ip, (Ended::SourceRetraction, at));
+                push_end(&mut ended, ip, Ended::SourceRetraction, at);
             }
             // A peer took back its claims on the target (review of #170: ignored before, so a
             // later unrelated flush took the credit).
             (Some(Kind::MeshUnblock), Some(ip)) => {
-                ended.insert(ip, (Ended::SourceRetraction, at));
+                push_end(&mut ended, ip, Ended::SourceRetraction, at);
             }
             (Some(Kind::BlockExpired), Some(ip)) => {
-                ended.insert(ip, (Ended::Expired, at));
+                push_end(&mut ended, ip, Ended::Expired, at);
             }
             (Some(Kind::BlockReleasedProtected), Some(ip)) => {
-                ended.insert(ip, (Ended::Protected, at));
+                push_end(&mut ended, ip, Ended::Protected, at);
             }
             (Some(kind @ (Kind::OperatorFlush | Kind::OperatorFlushAll)), _)
                 if record.field("Released").is_some_and(|n| n != "0") =>
@@ -436,7 +454,15 @@ fn regret<'a>(records: impl Iterator<Item = (u64, &'a str)>) -> Vec<(String, Reg
                     None => s.unknown += 1,
                 }
                 let mut corrected = false;
-                match ended.remove(&ip).filter(|(_, when)| *when >= since) {
+                let own = ended.get_mut(&ip).and_then(|ends| {
+                    // Ends before this block's start belonged to blocks whose outcome is not in
+                    // the log: dropped, never given to this one.
+                    while ends.front().is_some_and(|(_, when)| *when < since) {
+                        ends.pop_front();
+                    }
+                    ends.pop_front()
+                });
+                match own {
                     Some((Ended::OperatorLift(ttl), when)) => {
                         if ttl.is_none_or(|ttl| seconds.saturating_mul(2000) < ttl) {
                             s.lifted_early += 1;
@@ -880,6 +906,70 @@ mod tests {
                 common::shadow::ShadowVerdict::Eligible
             );
         }
+    }
+
+    /// Each block's outcome takes its own end: the next block's expiry does not overwrite an
+    /// earlier operator correction (review of #86, finding ed2a909e6dd0, case F3).
+    #[test]
+    fn a_later_end_does_not_erase_an_earlier_correction() {
+        let initial = (0, "DYNAMIC_BLOCK_V4|IP:198.51.100.1|TTL:600s|Reason:suricata: scan|Enforced|Claim:new|At:0|Event:suricata/1");
+        let lift = (
+            100_000,
+            "OPERATOR_UNBAN_V4|IP:198.51.100.1|Claims:1|At:100000",
+        );
+        let next = (100_100, "DYNAMIC_BLOCK_V4|IP:198.51.100.1|TTL:1s|Reason:crowdsec: scan|Enforced|Claim:new|At:100100|Event:crowdsec/1");
+        let expires = (101_100, "BLOCK_EXPIRED_V4|IP:198.51.100.1");
+        let corrected = (
+            101_100,
+            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:10|Seconds:100|Cause:detector: suricata: scan",
+        );
+        let later = (
+            101_100,
+            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:5|Seconds:1|Cause:detector: crowdsec: scan",
+        );
+        let rows = regret(vec![initial, lift, next, expires, corrected, later].into_iter());
+        let row = |name: &str| &rows.iter().find(|(s, _)| s == name).unwrap().1;
+        assert_eq!(
+            (row("suricata").lifted_early, row("suricata").expired),
+            (1, 0)
+        );
+        assert_eq!(
+            (row("crowdsec").expired, row("crowdsec").lifted_early),
+            (1, 0)
+        );
+    }
+
+    /// At most MAX_ENDS ends wait per target; the oldest go first, and an end older than the
+    /// block it would close is never given to it.
+    #[test]
+    fn ends_waiting_for_their_outcome_are_bounded_and_dated() {
+        let mut ended = Ends::new();
+        for i in 0..=MAX_ENDS as u64 {
+            push_end(&mut ended, "a".into(), Ended::Expired, i);
+        }
+        let ends = &ended["a"];
+        assert_eq!(ends.len(), MAX_ENDS);
+        assert_eq!(ends.front().map(|(_, at)| *at), Some(1));
+        // An old lift, then a new block that expires: the outcome of the new block (from 50 s)
+        // takes its own expiry, not the lift.
+        let rows = regret(
+            vec![
+                (1_000, "OPERATOR_UNBAN_V4|IP:198.51.100.1|Claims:1|At:1000"),
+                (100_000, "BLOCK_EXPIRED_V4|IP:198.51.100.1"),
+                (100_000, "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:5|Seconds:50|Cause:detector: suricata: scan"),
+            ]
+            .into_iter(),
+        );
+        assert_eq!((rows[0].1.expired, rows[0].1.lifted_early), (1, 0));
+        // An end exactly at the block's start (the outcome's 1 s slack included) is its own.
+        let rows = regret(
+            vec![
+                (49_000, "BLOCK_EXPIRED_V4|IP:198.51.100.1"),
+                (100_000, "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:5|Seconds:50|Cause:detector: suricata: scan"),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(rows[0].1.expired, 1);
     }
 
     /// A chain that declares lost records judges no source (finding a09d7730048a, case F2).
