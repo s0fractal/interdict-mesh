@@ -25,10 +25,20 @@ def rust_constants():
     common = (HERE.parent / 'common/src/lib.rs').read_text()
     table = (HERE.parent / 'orchestrator/src/block_table.rs').read_text()
     names = {'BLOCKLIST_CAPACITY': int(re.search(r'pub const BLOCKLIST_CAPACITY: u32 = ([\d_]+);', common).group(1))}
-    # Every usize constant, not only MAX_*: a bound may be stated through another (OWN_RESERVE).
-    for name, expr in re.findall(r'^pub const ([A-Z][A-Z0-9_]*): usize = ([^;]+);', table, re.M):
-        # Literals (Python reads 65_536 too), names of earlier constants and products only.
-        names[name] = eval(expr.replace('common::', '').replace(' as usize', ''), {'__builtins__': {}}, dict(names))
+    # Every usize constant, not only MAX_*: a bound may be stated through another (OWN_RESERVE),
+    # also one declared further down (MAX_SUPPORT_TARGETS = MAX_KNOWN_CLAIMS): evaluated in passes.
+    pending = re.findall(r'^pub const ([A-Z][A-Z0-9_]*): usize = ([^;]+);', table, re.M)
+    while pending:
+        left = []
+        for name, expr in pending:
+            try:
+                # Literals (Python reads 65_536 too), names of other constants and products only.
+                names[name] = eval(expr.replace('common::', '').replace(' as usize', ''), {'__builtins__': {}}, dict(names))
+            except NameError:
+                left.append((name, expr))
+        if len(left) == len(pending):
+            raise NameError(f'constants that name no constant: {[n for n, _ in left]}')
+        pending = left
     names['FORGET_GRACE_SECS'] = int(re.search(r'pub const FORGET_GRACE: Duration = Duration::from_secs\((\d+)\);', table).group(1))
     return names
 
