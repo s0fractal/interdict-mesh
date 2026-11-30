@@ -195,7 +195,7 @@
     {
       "id": "timestamp-day",
       "file": "common/src/civil.rs",
-      "harness": "civil::proofs::an_accepted_timestamp_has_every_field_in_its_range",
+      "harness": "civil::proofs::an_accepted_timestamp_is_a_real_day",
       "replace": {
         "before": "|| d > days_in_month(y, mo)",
         "after": "|| d > 31"
@@ -205,7 +205,7 @@
     {
       "id": "timestamp-second",
       "file": "common/src/civil.rs",
-      "harness": "civil::proofs::an_accepted_timestamp_has_every_field_in_its_range",
+      "harness": "civil::proofs::an_accepted_timestamp_is_a_time_of_day",
       "replace": {
         "before": "|| sec > 59",
         "after": "|| sec > 60"
@@ -215,7 +215,7 @@
     {
       "id": "timestamp-offset",
       "file": "common/src/civil.rs",
-      "harness": "civil::proofs::an_accepted_timestamp_has_every_field_in_its_range",
+      "harness": "civil::proofs::an_accepted_timestamp_offset_is_under_a_day",
       "replace": {
         "before": "|| oh > 23 ||",
         "after": "|| oh > 24 ||"
