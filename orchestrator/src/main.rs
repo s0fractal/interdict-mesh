@@ -408,6 +408,11 @@ struct BpfPacketStats(common::PacketStats);
 
 unsafe impl Pod for BpfPacketStats {}
 
+/// The XDP program in the eBPF object (`ebpf/src/main.rs`), as `bpftool prog` and
+/// `ip link` show it. Before 2026-11-30 it was `sentinel_vfr_filter`, a name from before the
+/// product had one (ADR-0034).
+const XDP_PROGRAM: &str = "xdp_interdict";
+
 #[derive(Parser, Debug)]
 #[command(
     author,
@@ -548,6 +553,12 @@ struct Args {
     /// Drop all IPv4 fragments in XDP (default: fragments pass, subject to the blocklist).
     #[arg(long)]
     drop_ipv4_fragments: bool,
+
+    /// TCP port whose connection attempts (SYN without ACK) XDP records as trap hits
+    /// (`KERNEL_DROP_NOTIFY|…|Reason:6`, never a block); 0: none. 80, 443 and the operator SSH
+    /// port pass before the trap is looked at.
+    #[arg(long, default_value_t = 44333)]
+    xdp_trap_port: u16,
 
     /// Control socket for local tools (trident_trap uses INTERDICT_IPC_SOCKET to find it).
     /// Under systemd use a RuntimeDirectory, e.g. /run/interdict/interdict.sock.
@@ -1275,8 +1286,8 @@ async fn main() -> Result<(), anyhow::Error> {
     )))?;
 
     let prog_mut = bpf
-        .program_mut("sentinel_vfr_filter")
-        .ok_or_else(|| anyhow::anyhow!("Critical: Program sentinel_vfr_filter not found in ELF"))?;
+        .program_mut(XDP_PROGRAM)
+        .ok_or_else(|| anyhow::anyhow!("Critical: program {XDP_PROGRAM} not found in ELF"))?;
     let program: &mut Xdp = prog_mut.try_into()?;
     program.load()?;
 
@@ -1299,6 +1310,13 @@ async fn main() -> Result<(), anyhow::Error> {
             "drop"
         }
     ));
+    {
+        let map = bpf
+            .take_map("TRAP_PORT")
+            .ok_or_else(|| anyhow::anyhow!("TRAP_PORT map missing"))?;
+        let mut trap = Array::<MapData, u32>::try_from(map)?;
+        trap.set(0, u32::from(args.xdp_trap_port), 0)?;
+    }
     let defense = {
         let config_map = bpf
             .take_map("CONFIG")
@@ -1310,8 +1328,8 @@ async fn main() -> Result<(), anyhow::Error> {
     };
 
     let prog_mut = bpf
-        .program_mut("sentinel_vfr_filter")
-        .ok_or_else(|| anyhow::anyhow!("Critical: Program sentinel_vfr_filter not found in ELF"))?;
+        .program_mut(XDP_PROGRAM)
+        .ok_or_else(|| anyhow::anyhow!("Critical: program {XDP_PROGRAM} not found in ELF"))?;
     let program: &mut Xdp = prog_mut.try_into()?;
     // `auto` means: driver (native) mode where the driver takes it, otherwise generic. A driver
     // can support XDP and still refuse it on a given device (virtio_net whose host enforces
