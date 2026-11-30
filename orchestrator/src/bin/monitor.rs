@@ -309,7 +309,10 @@ fn source_of(text: &str) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ended {
     Expired,
-    OperatorLift,
+    /// The operator lifted it; the duration (ms, `None`: permanent) of the block it lifted, as
+    /// known at the lift: a later decision on the address must not re-date the correction
+    /// (review of #86, finding 28661d98a486).
+    OperatorLift(Option<u64>),
     SourceRetraction,
     /// Released because its target became protected (BLOCK_RELEASED_PROTECTED).
     Protected,
@@ -397,7 +400,8 @@ fn regret<'a>(records: impl Iterator<Item = (u64, &'a str)>) -> Vec<(String, Reg
                 decided.insert(ip, (ttl, source));
             }
             (Some(Kind::OperatorUnban), Some(ip)) => {
-                ended.insert(ip, (Ended::OperatorLift, at));
+                let ttl = decided.get(&ip).and_then(|(ttl, _)| *ttl);
+                ended.insert(ip, (Ended::OperatorLift(ttl), at));
             }
             (Some(Kind::DetectorRetract), Some(ip)) if record.field("Result") == Some("lifted") => {
                 ended.insert(ip, (Ended::SourceRetraction, at));
@@ -433,8 +437,7 @@ fn regret<'a>(records: impl Iterator<Item = (u64, &'a str)>) -> Vec<(String, Reg
                 }
                 let mut corrected = false;
                 match ended.remove(&ip).filter(|(_, when)| *when >= since) {
-                    Some((Ended::OperatorLift, when)) => {
-                        let ttl = decided.get(&ip).and_then(|(ttl, _)| *ttl);
+                    Some((Ended::OperatorLift(ttl), when)) => {
                         if ttl.is_none_or(|ttl| seconds.saturating_mul(2000) < ttl) {
                             s.lifted_early += 1;
                             corrected = true;
@@ -562,6 +565,9 @@ fn parse_regret_args(
     Ok((path.unwrap_or_else(|| DB_FILE.to_string()), gate))
 }
 
+/// The shadow gate's verdict for every source when the audit chain declares lost records.
+const AUDIT_GAP: &str = "AUDIT_GAP";
+
 fn run_regret_report(args: &[String], out: &mut impl Write, err: &mut impl Write) -> i32 {
     let (path, gate) = match parse_regret_args(args) {
         Ok(parsed) => parsed,
@@ -617,6 +623,17 @@ fn run_regret_report(args: &[String], out: &mut impl Write, err: &mut impl Write
          after it (often a cleanup). Regret is a lower bound: harm nobody reported is not here."
     );
     if let Some(pol) = gate {
+        // Unknown is unknown: a chain that declares lost records may have lost the corrections
+        // too, so no source is judged on it (review of #86, finding a09d7730048a).
+        let gaps = records
+            .iter()
+            .filter(|(_, t)| {
+                matches!(
+                    Record::parse(t).kind().map(|k| k.kind),
+                    Some(Kind::AuditLost | Kind::AuditQueueOverflow)
+                )
+            })
+            .count();
         let _ = writeln!(
             out,
             "\nshadow-to-action gate (min_decisions={}, min_useful={}, max_regret={}/{}):",
@@ -629,7 +646,11 @@ fn run_regret_report(args: &[String], out: &mut impl Write, err: &mut impl Write
         );
         for (source, r) in &rows {
             let counts = r.shadow_counts();
-            let verdict = common::shadow::evaluate(pol, counts);
+            let verdict = if gaps > 0 {
+                AUDIT_GAP
+            } else {
+                common::shadow::evaluate(pol, counts).as_str()
+            };
             let _ = writeln!(
                 out,
                 "{:>7} {:>8} {:>8} {:>8}  {:<22}  {}",
@@ -637,8 +658,14 @@ fn run_regret_report(args: &[String], out: &mut impl Write, err: &mut impl Write
                 counts.useful_blocks,
                 counts.regret_blocks,
                 counts.unknown_blocks,
-                verdict.as_str(),
+                verdict,
                 source
+            );
+        }
+        if gaps > 0 {
+            let _ = writeln!(
+                out,
+                "{AUDIT_GAP}: the audit chain declares lost records ({gaps} marker(s)); no source is judged on it."
             );
         }
         let _ = writeln!(
@@ -815,6 +842,93 @@ mod tests {
         }
     }
     use super::*;
+
+    /// A correction is judged against the block the operator lifted, not against a later
+    /// decision on the same address (review of #86, finding 28661d98a486, case F1).
+    #[test]
+    fn a_later_block_does_not_turn_an_earlier_correction_into_useful_evidence() {
+        let initial = (0, "DYNAMIC_BLOCK_V4|IP:198.51.100.1|TTL:600s|Reason:suricata: scan|Enforced|Claim:new|At:0|Event:suricata/1");
+        let lift = (
+            100_000,
+            "OPERATOR_UNBAN_V4|IP:198.51.100.1|Claims:1|At:100000",
+        );
+        let next = (100_100, "DYNAMIC_BLOCK_V4|IP:198.51.100.1|TTL:1s|Reason:crowdsec: scan|Enforced|Claim:new|At:100100|Event:crowdsec/1");
+        let outcome = (
+            101_000,
+            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:10|Seconds:100|Cause:detector: suricata: scan",
+        );
+        let policy = common::shadow::ShadowPolicy {
+            min_decisions: 1,
+            min_useful_blocks: 1,
+            max_regret_num: 0,
+            max_regret_den: 1,
+        };
+        for records in [
+            vec![initial, lift, outcome],
+            vec![initial, lift, next, outcome],
+        ] {
+            let rows = regret(records.into_iter());
+            let counts = rows
+                .iter()
+                .find(|(s, _)| s == "suricata")
+                .unwrap()
+                .1
+                .shadow_counts();
+            assert_eq!(counts.regret_blocks, 1, "{counts:?}");
+            assert_ne!(
+                common::shadow::evaluate(policy, counts),
+                common::shadow::ShadowVerdict::Eligible
+            );
+        }
+    }
+
+    /// A chain that declares lost records judges no source (finding a09d7730048a, case F2).
+    #[test]
+    fn a_chain_with_lost_records_promotes_no_source() {
+        let initial = "DYNAMIC_BLOCK_V4|IP:198.51.100.1|TTL:600s|Reason:suricata: scan|Enforced|Claim:new|At:0|Event:suricata/1";
+        let corrected =
+            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:10|Seconds:100|Cause:detector: suricata: scan";
+        let useful =
+            "BLOCK_OUTCOME|IP:198.51.100.2|Dropped:10|Seconds:600|Cause:detector: suricata: scan";
+        let path =
+            std::env::temp_dir().join(format!("monitor-shadow-gap-{}.log", std::process::id()));
+        let report = |records: &[&str]| {
+            let _ = std::fs::remove_file(&path);
+            let mut log = common::audit_log::AuditLog::open(&path).unwrap();
+            for record in records {
+                log.append(record.as_bytes()).unwrap();
+            }
+            log.sync().unwrap();
+            drop(log);
+            let args = [
+                "monitor",
+                "--regret",
+                path.to_str().unwrap(),
+                "--shadow-gate",
+                "2",
+                "1",
+                "0/1",
+            ]
+            .map(str::to_string);
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            assert_eq!(run_regret_report(&args, &mut out, &mut err), 0);
+            assert!(err.is_empty());
+            String::from_utf8(out).unwrap()
+        };
+        assert!(
+            report(&[useful, useful]).contains("ELIGIBLE"),
+            "positive control"
+        );
+        for marker in ["AUDIT_LOST|Records:1", "AUDIT_QUEUE_OVERFLOW|Dropped:1"] {
+            let degraded = report(&[initial, marker, corrected, useful]);
+            assert!(!degraded.contains("ELIGIBLE"), "{degraded}");
+            assert!(
+                degraded.contains("AUDIT_GAP: the audit chain declares lost records (1 marker(s))"),
+                "{degraded}"
+            );
+        }
+        let _ = std::fs::remove_file(path);
+    }
 
     const S: u64 = 1000;
 
