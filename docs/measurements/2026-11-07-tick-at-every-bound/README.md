@@ -115,7 +115,8 @@ view, so the digests match; once room frees they do not, and the snapshot asked 
   in memory is not exported, and lifts stopped past 65 536 own targets: the table kept reasons
   for one blocklist of targets, so a retraction of a newer claim found none (not the event-id
   memory: a retraction finds its block through the reasons,
-  `a_retraction_lifts_its_block_after_the_event_memory_forgot_the_signal`). The in-process
+  `a_retraction_lifts_its_block_after_the_event_memory_forgot_the_signal`; since 2026-11-30
+  reasons are kept for every target, within the same 524 288 in all). The in-process
   measurement fills both for one state write.
 - **512-byte reasons.** The node keeps 200 characters of a detector's reason.
 - **Operator lifts** (`UNBAN` on the control socket): not driven.

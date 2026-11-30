@@ -152,7 +152,7 @@ of one entry (`measure_memory_at_bounds`, `measure_memory_at_all_bounds`; aarch6
 |---|---|---|---|---|---|
 | Detector event ids | 65 536 | 24 h | 74 B | 48 B | 4.8 MB / 3.1 MB |
 | Strikes (TTL escalation) | 65 536 addresses | 24 h | 114 B | not saved | 7.5 MB / 0 |
-| Reasons of own blocks (ADR-0019) | 65 536 addresses × 8 | the block's end | 52 B | 50 B | 27 MB / 26 MB |
+| Reasons of own blocks (ADR-0019) | 524 288 reasons (≤ 8 per address, any of 262 144 addresses) | the block's end | 52 B | 50 B | 27 MB / 26 MB |
 | Claims, own and peers' | 262 144 | the claim's end | 737 B (4-byte reason) to 1 245 B (512-byte) | 119–627 B, own only | up to 326 MB / 164 MB |
 | Retraction records | 262 144 | claim's end + 600 s | 218 B | 80 B, own only | 57 MB / 21 MB |
 | Lease records of peers' claims | 262 144 | claim's end + 600 s | 162 B | 91 B | 42 MB / 24 MB |
