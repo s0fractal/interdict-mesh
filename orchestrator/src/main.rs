@@ -413,6 +413,12 @@ unsafe impl Pod for BpfPacketStats {}
 /// product had one (ADR-0034).
 const XDP_PROGRAM: &str = "xdp_interdict";
 
+/// The audit record of block outcomes the table dropped past its bound, if any: a reader of
+/// the chain must know they are missing, not judge a source on the rest (monitor's gate).
+fn outcomes_lost_record(dropped: u64) -> Option<String> {
+    (dropped > 0).then(|| format!("OUTCOMES_LOST|Dropped:{dropped}"))
+}
+
 #[derive(Parser, Debug)]
 #[command(
     author,
@@ -2265,6 +2271,9 @@ async fn main() -> Result<(), anyhow::Error> {
                     }
                 }
                 outcome_stats.dropped += outcomes_dropped;
+                if let Some(record) = outcomes_lost_record(outcomes_dropped) {
+                    sntl_db.append(record);
+                }
 
                 // ADR-4: this node's decisions and lifts survive a restart (<= 1 tick plus two
                 // writes for detector decisions; operator decisions are written before they are
@@ -2591,6 +2600,15 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn dropped_outcomes_are_recorded_and_none_is_no_record() {
+        assert_eq!(outcomes_lost_record(0), None);
+        assert_eq!(
+            outcomes_lost_record(1).as_deref(),
+            Some("OUTCOMES_LOST|Dropped:1")
+        );
+    }
 
     #[test]
     fn a_storm_threshold_outside_zero_to_one_is_refused_at_startup() {

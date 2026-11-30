@@ -268,7 +268,8 @@ fn role(kind: Kind) -> Role {
         | Kind::StateLossAccepted
         | Kind::AttackReported
         | Kind::AttackCleared
-        | Kind::AutoBlockIp => Role::Other,
+        | Kind::AutoBlockIp
+        | Kind::OutcomesLost => Role::Other,
     }
 }
 

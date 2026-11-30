@@ -148,6 +148,9 @@ kinds! {
     AuditLost = "AUDIT_LOST";
     /// Records the writer's queue dropped (a gap in the log).
     AuditQueueOverflow = "AUDIT_QUEUE_OVERFLOW";
+    /// Block outcomes the table dropped past its bound before they were written (a gap in the
+    /// outcomes, not in the chain).
+    OutcomesLost = "OUTCOMES_LOST";
     /// A line a local client asked the node to keep (`DB_LOG:`), framed as data.
     ClientLog = "CLIENT_LOG";
 }

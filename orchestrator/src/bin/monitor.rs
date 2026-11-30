@@ -430,7 +430,7 @@ fn regret<'a>(records: impl Iterator<Item = (u64, &'a str)>) -> Vec<(String, Reg
                     .field("TTL")
                     .and_then(|t| t.strip_suffix('s'))
                     .and_then(|s| s.parse::<u64>().ok())
-                    .map(|s| s * 1000);
+                    .map(|s| s.saturating_mul(1000));
                 if let Some((lift_at, by_source)) = lifted.remove(&ip) {
                     if by_source == source && at.saturating_sub(lift_at) <= RELAPSE_MS {
                         by.entry(source.clone()).or_default().relapses += 1;
@@ -468,10 +468,18 @@ fn regret<'a>(records: impl Iterator<Item = (u64, &'a str)>) -> Vec<(String, Reg
             }
             (Some(Kind::BlockOutcome), Some(ip)) => {
                 let Some((dropped, seconds, cause)) = parse_outcome(text) else {
+                    // An outcome that does not read is a block whose effect is unknown, not
+                    // one that never happened: the gate counts it as such.
+                    let s = by
+                        .entry(source_of(record.text().unwrap_or("")))
+                        .or_default();
+                    s.blocks += 1;
+                    s.unknown += 1;
+                    s.shadow_unknown += 1;
                     continue;
                 };
                 let source = source_of(&cause);
-                let since = at.saturating_sub(seconds.saturating_mul(1000) + 1000);
+                let since = at.saturating_sub(seconds.saturating_mul(1000).saturating_add(1000));
                 let s = by.entry(source.clone()).or_default();
                 s.blocks += 1;
                 match dropped {
@@ -698,7 +706,7 @@ fn run_regret_report(args: &[String], out: &mut impl Write, err: &mut impl Write
             .filter(|(_, t)| {
                 matches!(
                     Record::parse(t).kind().map(|k| k.kind),
-                    Some(Kind::AuditLost | Kind::AuditQueueOverflow)
+                    Some(Kind::AuditLost | Kind::AuditQueueOverflow | Kind::OutcomesLost)
                 )
             })
             .count();
@@ -733,7 +741,7 @@ fn run_regret_report(args: &[String], out: &mut impl Write, err: &mut impl Write
         if gaps > 0 {
             let _ = writeln!(
                 out,
-                "{AUDIT_GAP}: the audit chain declares lost records ({gaps} marker(s)); no source is judged on it."
+                "{AUDIT_GAP}: the audit chain declares lost records or outcomes ({gaps} marker(s)); no source is judged on it."
             );
         }
         let _ = writeln!(
@@ -1143,6 +1151,40 @@ mod tests {
         assert_eq!(queue.len(), 1, "a zero bound keeps the newest only");
     }
 
+    /// An outcome that does not read counts as a block of unknown effect; a Seconds field at
+    /// its widest neither wraps the lifetime window nor panics.
+    #[test]
+    fn a_malformed_or_extreme_outcome_is_counted_and_bounded() {
+        let rows = regret(
+            vec![(
+                1_000,
+                "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:3|Seconds:soon|Cause:detector: suricata: scan",
+            )]
+            .into_iter(),
+        );
+        let c = rows[0].1.shadow_counts();
+        assert_eq!(
+            (rows[0].0.as_str(), c.blocks, c.unknown_blocks),
+            ("suricata", 1, 1)
+        );
+        assert_eq!((rows[0].1.blocks, rows[0].1.unknown), (1, 1));
+        let rows = regret(
+            vec![
+                (100_000, "OPERATOR_UNBAN_V4|IP:198.51.100.1|Claims:1|At:100000"),
+                (
+                    100_500,
+                    "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:10|Seconds:18446744073709552|Cause:detector: suricata: scan",
+                ),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(
+            rows[0].1.shadow_counts().regret_blocks,
+            1,
+            "the lift is in the window"
+        );
+    }
+
     /// At most MAX_ENDS ends wait per target; the oldest go first, and an end older than the
     /// block it would close is never given to it.
     #[test]
@@ -1215,11 +1257,17 @@ mod tests {
             !clean.contains("AUDIT_GAP"),
             "a chain without loss markers: {clean}"
         );
-        for marker in ["AUDIT_LOST|Records:1", "AUDIT_QUEUE_OVERFLOW|Dropped:1"] {
+        for marker in [
+            "AUDIT_LOST|Records:1",
+            "AUDIT_QUEUE_OVERFLOW|Dropped:1",
+            "OUTCOMES_LOST|Dropped:1",
+        ] {
             let degraded = report(&[initial, marker, corrected, useful]);
             assert!(!degraded.contains("ELIGIBLE"), "{degraded}");
             assert!(
-                degraded.contains("AUDIT_GAP: the audit chain declares lost records (1 marker(s))"),
+                degraded.contains(
+                    "AUDIT_GAP: the audit chain declares lost records or outcomes (1 marker(s))"
+                ),
                 "{degraded}"
             );
         }
