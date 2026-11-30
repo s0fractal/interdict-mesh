@@ -226,6 +226,61 @@ pub struct Record<'a> {
     context: &'a str,
 }
 
+/// Where `needle` first starts in `hay`, at `from` or later.
+fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    let mut at = from;
+    while at + needle.len() <= hay.len() {
+        if hay.get(at..at + needle.len()) == Some(needle) {
+            return Some(at);
+        }
+        at += 1;
+    }
+    None
+}
+
+/// Where `needle` last starts in `hay`, at `from` or later.
+fn rfind(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    let mut at = hay.len().checked_sub(needle.len())?;
+    while at >= from {
+        if hay.get(at..at + needle.len()) == Some(needle) {
+            return Some(at);
+        }
+        at = at.checked_sub(1)?;
+    }
+    None
+}
+
+/// A payload's parts by offset: the head (tag and fields) up to `head_end`, the free text from
+/// `text.0` to `text.1` (after the first free-text marker, up to the last context boundary in
+/// it), and the node's context from `context` to the end. In that order, never overlapping, so
+/// no field is read from the free text. Kani: `audit_record::proofs::the_parts_follow_each_other`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Parts {
+    head_end: usize,
+    text: Option<(usize, usize)>,
+    context: usize,
+}
+
+fn parts(payload: &[u8], free: &[u8], boundary: Option<&[u8]>) -> Parts {
+    let len = payload.len();
+    let Some(at) = find(payload, free, 0) else {
+        return Parts {
+            head_end: len,
+            text: None,
+            context: len,
+        };
+    };
+    let start = at + free.len();
+    let end = boundary
+        .and_then(|b| rfind(payload, b, start))
+        .unwrap_or(len);
+    Parts {
+        head_end: at,
+        text: Some((start, end)),
+        context: end,
+    }
+}
+
 /// A refusal of a protected target, whose free text has no node context after it: its third
 /// `|` part (after the tag and the address) is `Protected:…`.
 fn protected_refusal(tag: &str, head: &str) -> bool {
@@ -251,29 +306,19 @@ impl<'a> Record<'a> {
         } else {
             "|Reason:"
         };
-        let (head, text) = payload
-            .split_once(free)
-            .map_or((payload, None), |(head, text)| (head, Some(text)));
+        let bytes = payload.as_bytes();
+        let head_end = find(bytes, free.as_bytes(), 0).unwrap_or(bytes.len());
+        let head = payload.get(..head_end).unwrap_or_default();
         let boundary = match Tag::parse(tag).map(|t| t.kind) {
             Some(Kind::DynamicBlock) => Some("|Enforced|Claim:"),
             Some(Kind::BlockPending) => Some("|Claim:"),
             Some(Kind::BlockRefused) if !protected_refusal(tag, head) => Some("|At:"),
             _ => None,
         };
-        let (text, context) = match text {
-            Some(text) => boundary.and_then(|marker| text.rsplit_once(marker)).map_or(
-                (Some(text), ""),
-                |(reason, _)| {
-                    (
-                        Some(reason),
-                        // From the `|` that opens the node's context: its empty first part is
-                        // no field.
-                        text.get(reason.len()..).unwrap_or_default(),
-                    )
-                },
-            ),
-            None => (None, ""),
-        };
+        let split = parts(bytes, free.as_bytes(), boundary.map(str::as_bytes));
+        let text = split.text.and_then(|(start, end)| payload.get(start..end));
+        // From the `|` that opens the node's context: its empty first part is no field.
+        let context = payload.get(split.context..).unwrap_or_default();
         Record {
             tag,
             head: head.get(tag.len()..).unwrap_or_default(),
@@ -313,6 +358,37 @@ impl<'a> Record<'a> {
             .filter(|(n, _)| *n == name)
             .map(|(_, v)| v)
             .last()
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// Payloads up to this many bytes: a free-text marker, a context boundary and bytes around
+    /// both fit, so every branch of `parts` is reached; longer payloads take no other path.
+    const LEN: usize = 12;
+
+    /// On any bytes and for each context boundary, `parts` returns head, free text and context
+    /// in order and within the payload: no field is read from inside the free text.
+    #[kani::proof]
+    #[kani::unwind(14)]
+    fn the_parts_follow_each_other() {
+        let bytes: [u8; LEN] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= LEN);
+        let which: u8 = kani::any();
+        // Three-byte markers stand for the node's: `parts` takes them as given.
+        let boundary: Option<&[u8]> = if which % 2 == 0 { None } else { Some(b"|A:") };
+        let p = parts(&bytes[..len], b"|R:", boundary);
+        assert!(p.head_end <= len && p.context <= len);
+        match p.text {
+            None => assert!(p.head_end == len && p.context == len),
+            Some((start, end)) => {
+                assert!(p.head_end + 3 == start && start <= end);
+                assert!(end <= p.context);
+            }
+        }
     }
 }
 

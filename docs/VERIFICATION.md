@@ -6,8 +6,10 @@ arithmetic (`common/src/lease.rs`, used by `orchestrator/src/block_table.rs`), t
 envelope's framing (`common/src/wire.rs`) and its freshness, replay window and per-sender
 floor (`common/src/replay.rs`), both used by `orchestrator/src/p2p.rs`, the shadow-to-action
 promotion gate arithmetic (`common/src/shadow.rs`, used by `orchestrator/src/bin/monitor.rs`),
-and the fields of a Suricata EVE timestamp (`common/src/civil.rs`, used by `interdict-suricata`:
-`civil::proofs::an_accepted_timestamp_is_a_real_day` and two more), under `#[cfg(kani)]`.
+the fields of a Suricata EVE timestamp (`common/src/civil.rs`, used by `interdict-suricata`:
+`civil::proofs::an_accepted_timestamp_is_a_real_day` and two more), and the split of an audit
+record around its free text (`common/src/audit_record.rs`,
+`audit_record::proofs::the_parts_follow_each_other`), under `#[cfg(kani)]`.
 The executable inventory is [proof-challenges.json](../scripts/proof-challenges.json): each
 entry names a harness, its assertion and a deliberate implementation fault.
 

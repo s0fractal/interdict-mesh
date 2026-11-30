@@ -251,6 +251,16 @@
         "after": "    if lhs >= rhs && worst_regret > 0 {"
       },
       "assertion": "assertion failed: got == spec_eligible(p, c)"
+    },
+    {
+      "id": "audit-record-parts",
+      "file": "common/src/audit_record.rs",
+      "harness": "audit_record::proofs::the_parts_follow_each_other",
+      "replace": {
+        "before": "        context: end,\n",
+        "after": "        context: start,\n"
+      },
+      "assertion": "assertion failed: end <= p.context"
     }
   ]
 }

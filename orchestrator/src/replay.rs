@@ -272,6 +272,9 @@ fn role(kind: Kind) -> Role {
     }
 }
 
+/// Why decisions after a record of no known kind are not compared.
+const UNKNOWN_KIND: &str = "after a record of no known kind the table's state is not known";
+
 fn is_decision(tag: &str) -> bool {
     Tag::parse(tag).is_some_and(|t| matches!(role(t.kind), Role::Decision | Role::Retraction))
 }
@@ -315,7 +318,10 @@ impl<'a> Replay<'a> {
         let Some(kind) = Tag::parse(tag).map(|t| t.kind) else {
             // Unknown is unknown: a run of this build writes only kinds it knows, so a record of
             // no kind (a misspelt tag, a damaged log) is not passed over as if nothing happened.
+            // What it changed is not known either, so nothing after it is compared until a
+            // fresh start (review of #88).
             report.insufficient("a record of no known kind");
+            *run = Run::Blind(UNKNOWN_KIND.into());
             return;
         };
         if kind == Kind::NodeStart {
@@ -894,6 +900,25 @@ mod tests {
             report.insufficient
         );
         assert_eq!(report.exit_status(), 2);
+        // Nothing after it is compared until a fresh start: a decision that follows is not
+        // certified on a table the unknown record may have changed.
+        let after = run(&[
+            start(60, 600),
+            "DYNAMIC_BLOK_V4|IP:198.51.100.7|TTL:60s".into(),
+            decision("198.51.100.8", "60s", "new", 1_000_000, "-"),
+            start(60, 600),
+            decision("198.51.100.8", "60s", "new", 2_000_000, "-"),
+        ]);
+        assert_eq!(
+            after.reproduced, 1,
+            "only the decision after the fresh start"
+        );
+        assert_eq!(
+            after.insufficient.get(UNKNOWN_KIND),
+            Some(&1),
+            "{:?}",
+            after.insufficient
+        );
         // Every kind the node writes is known: a run of only those is not made incomplete.
         let known = run(&[
             start(60, 600),
