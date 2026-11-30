@@ -468,17 +468,23 @@ fn regret<'a>(records: impl Iterator<Item = (u64, &'a str)>) -> Vec<(String, Reg
                 }
                 let mut corrected = false;
                 // For the gate a correction is not attributed, it is seen: an operator lift in
-                // the first half of the block's duration, or a release because the target
-                // became protected, anywhere within this block's lifetime makes the outcome
+                // the first half of the block's duration, a flush that releases its kind, or a
+                // release because the target became protected, anywhere within this block's
+                // lifetime (the three corrections of `shadow_regret`) makes the outcome
                 // regret, whichever end the table below gives it. Which record ended which
                 // block is a guess from the log (findings 28661d98a486, ed2a909e6dd0 and
                 // 7148739ee469 on #86 were three forms of it); the gate must not depend on it.
                 let start = at.saturating_sub(seconds.saturating_mul(1000));
-                let correction_seen = ended.get(&ip).is_some_and(|ends| {
-                    ends.iter().any(|(how, when)| {
-                        *when >= since && *when <= at && corrects(*how, *when, start)
-                    })
-                });
+                // A flush names no target: one that releases blocks of this cause, within the
+                // block's lifetime, released it (finding 69564aa822c5).
+                let flush_seen = flushed_at
+                    .is_some_and(|(f, all)| f >= since && f <= at && flush_releases(all, &cause));
+                let correction_seen = flush_seen
+                    || ended.get(&ip).is_some_and(|ends| {
+                        ends.iter().any(|(how, when)| {
+                            *when >= since && *when <= at && corrects(*how, *when, start)
+                        })
+                    });
                 let own = ended.get_mut(&ip).and_then(|ends| {
                     // Ends before this block's start belonged to blocks whose outcome is not in
                     // the log: dropped, never given to this one.
@@ -1020,6 +1026,67 @@ mod tests {
         assert!(corrects(Ended::OperatorLift(Some(21)), 10, 0));
         assert!(!corrects(Ended::OperatorLift(Some(20)), 10, 0));
         assert!(corrects(Ended::OperatorLift(Some(21)), 15, 5));
+    }
+
+    /// A retraction of the local claim does not hide a later operator flush from the gate
+    /// (review of #86, finding 69564aa822c5, case F5); a flush of the operator's blocks only
+    /// does not correct a detector's.
+    #[test]
+    fn a_partial_retraction_does_not_hide_a_later_flush_from_the_gate() {
+        let initial = (0, "DYNAMIC_BLOCK_V4|IP:198.51.100.1|TTL:600s|Reason:suricata: scan|Enforced|Claim:new|At:0|Event:suricata/1");
+        let peer = (
+            1_000,
+            "MESH_BLOCK_V4|IP:198.51.100.1|TTL:600s|Reason:sync from node 2",
+        );
+        let retract = (
+            50_000,
+            "DETECTOR_RETRACT|IP:198.51.100.1|Result:lifted|Claims:1|At:50000|Event:suricata/1",
+        );
+        let outcome = (
+            100_500,
+            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:10|Seconds:100|Cause:detector: suricata: scan",
+        );
+        let counts = |v: Vec<(u64, &str)>| {
+            regret(v.into_iter())
+                .into_iter()
+                .find(|(s, _)| s == "suricata")
+                .unwrap()
+                .1
+                .shadow_counts()
+        };
+        for flush in [
+            "OPERATOR_FLUSH|Released:1|At:100000",
+            "OPERATOR_FLUSH_ALL|Released:1|At:100000",
+        ] {
+            let flush = (100_000, flush);
+            assert_eq!(
+                counts(vec![initial, peer, flush, outcome]).regret_blocks,
+                1,
+                "control"
+            );
+            assert_eq!(
+                counts(vec![initial, peer, retract, flush, outcome]).regret_blocks,
+                1
+            );
+        }
+        // A flush after the outcome is not within the block's lifetime.
+        let after = (100_600, "OPERATOR_FLUSH|Released:1|At:100600");
+        assert_eq!(
+            counts(vec![initial, peer, retract, outcome, after]).regret_blocks,
+            0
+        );
+        // An operator block's outcome is not released by OPERATOR_FLUSH (detector claims only).
+        let op = regret(
+            vec![
+                (100_000, "OPERATOR_FLUSH|Released:1|At:100000"),
+                (
+                    100_500,
+                    "BLOCK_OUTCOME|IP:198.51.100.3|Dropped:10|Seconds:100|Cause:operator: ban",
+                ),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(op[0].1.shadow_counts().regret_blocks, 0);
     }
 
     /// At most MAX_ENDS ends wait per target; the oldest go first, and an end older than the
