@@ -66,7 +66,7 @@ began evicting around 10 minutes, active IPv4 blocks dipped below full saturatio
 `drive.py`'s default 1 800 s total-runtime cap, recording 1 733–1 740 s of hold (`run-mesh.sh` now
 raises `drive.py`'s runtime cap to `HOLD + 400` s). Thus the 0.328 s maximum holds for the observed churn
 workload and continuous 600 s saturation (`r2`), while continuous 1 800 s full-map saturation
-remains unverified pending a rerun (Codex finding `250a1fcd` on #85).
+remains unverified pending a rerun (Codex finding `627baaf9a6f3` on #85).
 
 | | r1 | r2 | r3 | r4 |
 |---|---|---|---|---|
