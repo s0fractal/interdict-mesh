@@ -915,9 +915,11 @@ mod tests {
             assert!(err.is_empty());
             String::from_utf8(out).unwrap()
         };
+        let clean = report(&[useful, useful]);
+        assert!(clean.contains("ELIGIBLE"), "positive control: {clean}");
         assert!(
-            report(&[useful, useful]).contains("ELIGIBLE"),
-            "positive control"
+            !clean.contains("AUDIT_GAP"),
+            "a chain without loss markers: {clean}"
         );
         for marker in ["AUDIT_LOST|Records:1", "AUDIT_QUEUE_OVERFLOW|Dropped:1"] {
             let degraded = report(&[initial, marker, corrected, useful]);
