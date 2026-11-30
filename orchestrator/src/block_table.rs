@@ -4133,8 +4133,11 @@ mod tests {
             for i in 0..upto(MAX_STRIKES) {
                 t.strike(net_of(i), at);
             }
-            for i in 0..upto(MAX_SUPPORT_TARGETS) {
-                for e in 0..MAX_SUPPORT_PER_TARGET {
+            // The most targets with the most reasons at once: every target the table can hold
+            // has a reason, and the rest of MAX_SUPPORT_REASONS are spread over them (more
+            // targets cost more than more reasons per target).
+            for e in 0..MAX_SUPPORT_REASONS / MAX_SUPPORT_TARGETS {
+                for i in 0..upto(MAX_SUPPORT_TARGETS) {
                     t.note_support(
                         net_of(i),
                         Some(event_key("ids", &format!("{i}-{e}"))),
