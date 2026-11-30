@@ -344,6 +344,12 @@ pub const OWN_RESERVE: usize = common::BLOCKLIST_CAPACITY as usize;
 #[cfg(test)]
 pub const PEER_MAX_KNOWN_DEFAULT: usize = common::BLOCKLIST_CAPACITY as usize;
 
+/// Peers' claims refused for want of room that this node remembers by id (`BlockTable::refused`):
+/// as many as peers' claims may hold here. Past it a refusal is not remembered: that peer's
+/// digest differs from this node's view again and it is asked for a snapshot, at most once per
+/// `SYNC_COOLDOWN`, as before the memory existed.
+pub const MAX_REFUSED_CLAIMS: usize = MAX_KNOWN_CLAIMS - OWN_RESERVE;
+
 /// The digest of claim ids: BLAKE3 over the ids in ascending order, concatenated. Ids are
 /// distinct map keys, so an unstable sort gives the one order; hashing the concatenation in one
 /// call is the same as one update per id.
@@ -585,6 +591,14 @@ pub struct BlockTable<B = KernelBlocklist> {
     envelopes: HashMap<u64, Envelope>,
     /// Claims held per issuer, this node included (ADR-0025); kept with `claims`.
     known_by_issuer: HashMap<u64, usize>,
+    /// Peers' live claims refused for want of room (ADR-0025), per issuer: id -> end on this
+    /// table's clock. Not held, not enforced, not persisted. While the issuer has no room here
+    /// they count in this node's view of it (`digest_ids_of`): its digest then matches, and a
+    /// node whose share of a peer is full no longer asks that peer for its whole table at every
+    /// digest (RC-2 measurement 2026-11-07, finding 4). At most MAX_REFUSED_CLAIMS in all
+    /// (`refused_count`).
+    refused: HashMap<u64, HashMap<ClaimId, Option<u64>>>,
+    refused_count: usize,
     quorum: Quorum,
     active_by_issuer: HashMap<u64, usize>,
     waiting: HashMap<u64, std::collections::VecDeque<ClaimId>>,
@@ -667,6 +681,8 @@ impl<B: Blocklist> BlockTable<B> {
             default_envelope: Envelope::unlimited(policy.max),
             envelopes: HashMap::new(),
             known_by_issuer: HashMap::new(),
+            refused: HashMap::new(),
+            refused_count: 0,
             quorum: Quorum::OFF,
             active_by_issuer: HashMap::new(),
             waiting: HashMap::new(),
@@ -1259,6 +1275,59 @@ impl<B: Blocklist> BlockTable<B> {
         self.known_by_issuer.get(&issuer).copied().unwrap_or(0)
     }
 
+    /// Why a new claim of peer `issuer` would find no room here, if it would (ADR-0025): the
+    /// table is full, peers together reached `MAX_KNOWN_CLAIMS - OWN_RESERVE` (this node's own
+    /// room stays free), or `issuer` used its share. A refused claim is not held, so its issuer
+    /// may resend it once room frees.
+    fn no_room_for(&self, issuer: u64) -> Option<&'static str> {
+        if self.claims.len() >= MAX_KNOWN_CLAIMS {
+            return Some(TOO_MANY_CLAIMS);
+        }
+        let peers_known = self
+            .claims
+            .len()
+            .saturating_sub(self.known_of(self.node_id));
+        if peers_known >= MAX_KNOWN_CLAIMS - OWN_RESERVE {
+            return Some(TOO_MANY_CLAIMS);
+        }
+        if self.known_of(issuer) >= self.envelope(issuer).max_known {
+            return Some(PEER_SHARE_FULL);
+        }
+        None
+    }
+
+    /// Remembers a peer's claim refused for want of room, within MAX_REFUSED_CLAIMS.
+    fn note_refused(&mut self, id: ClaimId, issuer: u64, end: Option<u64>) {
+        let ids = self.refused.entry(issuer).or_default();
+        if let Some(known) = ids.get_mut(&id) {
+            *known = end;
+        } else if self.refused_count < MAX_REFUSED_CLAIMS {
+            ids.insert(id, end);
+            self.refused_count += 1;
+        }
+        if ids.is_empty() {
+            self.refused.remove(&issuer);
+        }
+    }
+
+    /// Forgets a refused claim of `issuer` (held now, or taken back by its issuer).
+    fn forget_refused(&mut self, issuer: u64, id: &ClaimId) {
+        if let Some(ids) = self.refused.get_mut(&issuer) {
+            if ids.remove(id).is_some() {
+                self.refused_count = self.refused_count.saturating_sub(1);
+            }
+            if ids.is_empty() {
+                self.refused.remove(&issuer);
+            }
+        }
+    }
+
+    /// Refused claims remembered (`refused`), for tests and the memory measurement.
+    #[cfg(test)]
+    fn refused_len(&self) -> usize {
+        self.refused.values().map(HashMap::len).sum()
+    }
+
     /// Creates and holds a new claim of this node's (the caller checked MAX_KNOWN_CLAIMS).
     fn issue_own(
         &mut self,
@@ -1674,22 +1743,13 @@ impl<B: Blocklist> BlockTable<B> {
         if self.retracted_by_issuer(&id, claim.issuer) {
             return Adoption::Held("retracted");
         }
-        if self.claims.len() >= MAX_KNOWN_CLAIMS {
-            return Adoption::Refused(TOO_MANY_CLAIMS);
+        if let Some(why) = self.no_room_for(claim.issuer) {
+            let end = self.end_of(&claim);
+            self.note_refused(id, claim.issuer, end);
+            return Adoption::Refused(why);
         }
-        // ADR-0025: peers together leave this node's own room free, and each peer stays within
-        // its share; a refused claim is not held, so its issuer may resend it once room frees.
-        let peers_known = self
-            .claims
-            .len()
-            .saturating_sub(self.known_of(self.node_id));
-        if peers_known >= MAX_KNOWN_CLAIMS - OWN_RESERVE {
-            return Adoption::Refused(TOO_MANY_CLAIMS);
-        }
+        self.forget_refused(claim.issuer, &id);
         let envelope = *self.envelope(claim.issuer);
-        if self.known_of(claim.issuer) >= envelope.max_known {
-            return Adoption::Refused(PEER_SHARE_FULL);
-        }
         // A claim already given a lease here (before a restart) keeps that lease's end: the
         // local cap bounds a claim's total effect, not each lifetime of this process (R26-07).
         let cap = common::lease::cap(
@@ -1753,6 +1813,7 @@ impl<B: Blocklist> BlockTable<B> {
     pub fn retract(&mut self, issuer: u64, ids: &[ClaimId], now_ms: u64) -> Vec<IpNet> {
         let mut touched = Vec::new();
         for id in ids {
+            self.forget_refused(issuer, id);
             let forget_ms = match self.claims.get(id) {
                 Some(h) if h.claim.issuer != issuer => continue,
                 Some(h) => {
@@ -1936,6 +1997,13 @@ impl<B: Blocklist> BlockTable<B> {
     /// Ends what ran out, forgets what can no longer matter (claims past their global expiry and
     /// their retractions) and retries pending map operations. Returns targets no longer blocked.
     pub fn tick(&mut self, now_ms: u64) -> Vec<IpNet> {
+        let mut refused = 0usize;
+        self.refused.retain(|_, ids| {
+            ids.retain(|_, end| end.is_none_or(|e| e > now_ms));
+            refused = refused.saturating_add(ids.len());
+            !ids.is_empty()
+        });
+        self.refused_count = refused;
         self.support.retain(|_, list| {
             list.retain(|s| s.until.is_none_or(|u| u > now_ms));
             !list.is_empty()
@@ -2151,12 +2219,32 @@ impl<B: Blocklist> BlockTable<B> {
 
     /// The ids `digest_of` hashes, unsorted: the part that needs the table (RC-2). The tick and
     /// a peer's digest take these under the lock and leave sorting and hashing to [`digest_from`].
+    ///
+    /// A peer's claims this node refused for want of room count too, while that peer still has
+    /// no room here: the view is of what the peer said, not of what this node could keep, so a
+    /// full share does not make every digest ask for a snapshot that cannot change it. Once room
+    /// frees they do not count, the digests differ, and the snapshot then asked for fills it.
     pub fn digest_ids_of(&self, issuer: u64, now_ms: u64) -> Vec<ClaimId> {
-        self.claims
+        let held = self
+            .claims
             .iter()
             .filter(|(id, h)| h.claim.issuer == issuer && self.shared(id, h, now_ms))
-            .map(|(id, _)| id.clone())
-            .collect()
+            .map(|(id, _)| id.clone());
+        // This node's own claims are never refused here (`adopt`), so it always has "room".
+        let Some(refused) = self
+            .refused
+            .get(&issuer)
+            .filter(|_| self.no_room_for(issuer).is_some())
+        else {
+            return held.collect();
+        };
+        // A retraction by the issuer forgets its refused claim (`retract`), and a claim taken
+        // back before it arrived is never refused (`adopt` answers it from the record).
+        let refused = refused
+            .iter()
+            .filter(|(_, end)| end.is_none_or(|e| e > now_ms))
+            .map(|(id, _)| id.clone());
+        held.chain(refused).collect()
     }
 
     /// Digest of this node's own shared claims. Not `cfg(test)`: pinned witnesses reach it, and
@@ -3747,6 +3835,18 @@ mod tests {
             }
         });
         rows.push(("events", MAX_EVENTS, heap, saved(&mut t)));
+        let (heap, mut t) = heap_of(1, |t| {
+            for i in 0..MAX_REFUSED_CLAIMS {
+                let id = blake3::hash(&i.to_le_bytes()).to_hex().to_string();
+                t.note_refused(id, 2, Some(at + 1000 * S));
+            }
+        });
+        rows.push((
+            "refused peer claims",
+            MAX_REFUSED_CLAIMS,
+            heap,
+            saved(&mut t),
+        ));
         let (heap, mut t) = heap_of(1, |t| {
             for i in 0..MAX_STRIKES {
                 t.strike(net_of(i), at);
@@ -6044,6 +6144,12 @@ mod tests {
         /// Invariants that hold after every step.
         fn check(t: &BlockTable<FakeLists>, now: u64, settled: bool) -> Result<(), TestCaseError> {
             prop_assert_eq!(
+                t.refused_count,
+                t.refused_len(),
+                "the refused count is the ids held"
+            );
+            prop_assert!(t.refused_count <= MAX_REFUSED_CLAIMS);
+            prop_assert_eq!(
                 &t.lists.nets,
                 &t.applied,
                 "applied is exactly what the kernel map holds"
@@ -6705,5 +6811,119 @@ mod tests {
                 run(ops)?;
             }
         }
+    }
+
+    /// A node whose share of a peer is full sees that peer as the peer sees itself: the claims
+    /// it refused for want of room count in its view, so the peer's digest matches and no
+    /// snapshot is asked for at every digest (RC-2 measurement 2026-11-07, finding 4). Once room
+    /// frees the refused claims stop counting, the digests differ, and the snapshot then asked
+    /// for fills the room.
+    #[test]
+    fn a_full_share_of_a_peer_matches_its_digest_until_room_frees() {
+        let three = Envelope {
+            max_known: 3,
+            ..Envelope::unlimited(POLICY.max)
+        };
+        let mut a = table(2, 64);
+        let mut b = limited(1, Envelope::unlimited(POLICY.max), &[(2, three)]);
+        let claims: Vec<Claim> = (0..5)
+            .map(|i| detect(&mut a, &format!("203.0.113.{}", 10 + i), T0))
+            .collect();
+        for c in &claims {
+            b.adopt(c.clone(), true, T0);
+        }
+        assert_eq!(b.known_of(2), 3);
+        assert_eq!(b.refused_len(), 2);
+        assert_eq!(b.digest_of(2, T0), a.digest(T0), "a full share matches");
+        // The issuer takes one held claim back: room for one, so the view differs.
+        let first = claims[0].id();
+        a.retract(2, std::slice::from_ref(&first), T0 + S);
+        b.retract(2, std::slice::from_ref(&first), T0 + S);
+        assert_eq!(b.known_of(2), 2);
+        assert_ne!(b.digest_of(2, T0 + S), a.digest(T0 + S), "room: ask");
+        // The snapshot fills it; the rest is refused again and the views match.
+        for c in &claims[1..] {
+            b.adopt(c.clone(), true, T0 + S);
+        }
+        assert_eq!(b.known_of(2), 3);
+        assert_eq!(b.refused_len(), 1);
+        assert_eq!(b.digest_of(2, T0 + S), a.digest(T0 + S));
+    }
+
+    /// A refused claim counts only for its own issuer and only while it lives; its issuer's
+    /// retraction and its end make the table forget it.
+    #[test]
+    fn a_refused_claim_counts_for_its_issuer_until_it_ends_or_is_taken_back() {
+        let none = Envelope {
+            max_known: 0,
+            ..Envelope::unlimited(POLICY.max)
+        };
+        let mut b = limited(1, none, &[]);
+        let mut short = peer_claim(2, "203.0.113.30", T0);
+        short.expires_ms = Some(T0 + 10 * S);
+        let long = peer_claim(2, "203.0.113.31", T0);
+        let other = peer_claim(3, "203.0.113.32", T0);
+        for c in [&short, &long, &other] {
+            assert_eq!(
+                b.adopt(c.clone(), true, T0),
+                Adoption::Refused(PEER_SHARE_FULL)
+            );
+        }
+        assert_eq!(b.refused_len(), 3);
+        let view = |t: &BlockTable<FakeLists>, issuer, now| {
+            let mut ids = t.digest_ids_of(issuer, now);
+            ids.sort();
+            ids
+        };
+        let mut both = vec![short.id(), long.id()];
+        both.sort();
+        assert_eq!(view(&b, 2, T0), both);
+        assert_eq!(view(&b, 3, T0), vec![other.id()]);
+        assert_eq!(view(&b, 2, T0 + 10 * S), vec![long.id()], "ended");
+        b.tick(T0 + 9 * S);
+        assert_eq!(b.refused_len(), 3, "a tick before its end keeps it");
+        b.tick(T0 + 10 * S);
+        assert_eq!(b.refused_len(), 2);
+        // Another node's retraction of it does not take it back; its issuer's does.
+        b.retract(3, std::slice::from_ref(&long.id()), T0 + 11 * S);
+        assert_eq!(b.refused_len(), 2);
+        b.retract(2, std::slice::from_ref(&long.id()), T0 + 11 * S);
+        assert_eq!(b.refused_len(), 1);
+        assert!(view(&b, 2, T0 + 11 * S).is_empty());
+    }
+
+    /// At MAX_REFUSED_CLAIMS a new refusal is not remembered; one already remembered still
+    /// takes its newer end.
+    #[test]
+    fn refused_claims_are_remembered_up_to_their_bound() {
+        // RUNBOOK §4 plans for this many: every claim peers together may hold here.
+        assert_eq!(MAX_REFUSED_CLAIMS, 196_608);
+        let mut t = table(1, 64);
+        for i in 0..MAX_REFUSED_CLAIMS {
+            t.note_refused(format!("r{i}"), 2, Some(T0));
+        }
+        t.note_refused("past".into(), 2, Some(T0));
+        assert_eq!(t.refused_len(), MAX_REFUSED_CLAIMS);
+        assert!(!t.refused[&2].contains_key("past"));
+        assert_eq!(t.refused_count, MAX_REFUSED_CLAIMS);
+        t.note_refused("r0".into(), 2, Some(T0 + S));
+        assert_eq!(t.refused[&2].get("r0"), Some(&Some(T0 + S)));
+        assert_eq!(t.refused_count, MAX_REFUSED_CLAIMS);
+    }
+
+    /// A retraction finds its block through the target's reasons, not through the event
+    /// memory: after MAX_EVENTS later events evicted the signal's id, the retraction still
+    /// lifts the block it justified (review 2026-11-30 said otherwise).
+    #[test]
+    fn a_retraction_lifts_its_block_after_the_event_memory_forgot_the_signal() {
+        let mut t = table(1, 64);
+        signal(&mut t, "crowdsec", "17", "203.0.113.9", T0, None).unwrap();
+        for i in 0..MAX_EVENTS {
+            t.record_event("flood", &i.to_string(), T0 + S);
+        }
+        assert!(!t.event_seen("crowdsec", "17", T0 + S), "evicted");
+        let out = t.retract_detection("crowdsec", "17", ip("203.0.113.9"), T0 + 2 * S);
+        assert!(lifted(&out), "{out:?}");
+        assert!(!t.is_blocked(ip("203.0.113.9")));
     }
 }

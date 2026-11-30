@@ -406,6 +406,10 @@ fn writer_loop(path: &Path, rx: &mpsc::Receiver<()>, shared: &Shared, write: &Wr
     }
 }
 
+/// The state writer's buffer: large enough that a state at every bound takes a few hundred
+/// writes, small beside the state itself.
+const STATE_WRITE_BUFFER: usize = 1 << 20;
+
 pub fn save_state(path: &Path, state: &Persisted) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
@@ -416,7 +420,13 @@ pub fn save_state(path: &Path, state: &Persisted) -> std::io::Result<()> {
         .truncate(true)
         .mode(0o600)
         .open(&tmp)?;
-    f.write_all(&serde_json::to_vec(state).map_err(std::io::Error::other)?)?;
+    // Streamed through a buffer, not serialized whole first: at every bound the serialized
+    // state is about 228 MiB, and a whole copy of it was part of the node's peak (RC-2,
+    // measurement 2026-11-07). The bytes are the same as `serde_json::to_vec`'s.
+    let mut out = std::io::BufWriter::with_capacity(STATE_WRITE_BUFFER, &mut f);
+    serde_json::to_writer(&mut out, state).map_err(std::io::Error::from)?;
+    out.flush()?;
+    drop(out);
     f.sync_all()?;
     std::fs::rename(&tmp, path)?;
     // The rename is durable only once the directory entry is (R26-04).
@@ -548,6 +558,19 @@ mod tests {
     }
 
     use super::*;
+
+    /// The streamed file is byte for byte what one whole serialization gives, also past the
+    /// writer's buffer, and it reads back as the state saved.
+    #[test]
+    fn a_streamed_state_file_is_the_bytes_of_one_serialization() {
+        let path = temp("streamed");
+        let saved = state(2 * STATE_WRITE_BUFFER / 64);
+        save_state(&path, &saved).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(bytes.len() > STATE_WRITE_BUFFER);
+        assert_eq!(bytes, serde_json::to_vec(&saved).unwrap());
+        assert_eq!(read_state(&path).unwrap(), Some(saved));
+    }
 
     fn state(n: usize) -> Persisted {
         Persisted {
