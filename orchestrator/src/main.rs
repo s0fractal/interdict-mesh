@@ -2118,18 +2118,27 @@ async fn main() -> Result<(), anyhow::Error> {
                 ));
                 let current = policy.current();
                 let at = block_table::local_ms();
-                let released = table.recheck(|net| current.check_net(net).is_ok(), at);
-                for net in released {
-                    log::warn!(
-                        "[BlockPolicy] Block of {} released: it is protected now",
-                        show(&net)
-                    );
+                let (released, suspended) =
+                    table.recheck_suspending(|net| current.check_net(net).is_ok(), at);
+                for net in suspended {
                     // `At:` on the table's clock, as every operator correction: monitor's gate
-                    // dates it against the outcome's Applied..Removed.
-                    db.append(format!(
-                        "BLOCK_RELEASED_PROTECTED|IP:{}|At:{}",
+                    // dates it against the outcome's Applied..Removed. A kernel entry that could
+                    // not be removed yet is retried; the claims stopped counting either way.
+                    let kernel = if released.contains(&net) {
+                        "removed"
+                    } else {
+                        "pending"
+                    };
+                    log::warn!(
+                        "[BlockPolicy] Block of {} released: it is protected now (kernel {})",
                         show(&net),
-                        at
+                        kernel
+                    );
+                    db.append(format!(
+                        "BLOCK_RELEASED_PROTECTED|IP:{}|At:{}|Kernel:{}",
+                        show(&net),
+                        at,
+                        kernel
                     ));
                 }
                 drop(table);

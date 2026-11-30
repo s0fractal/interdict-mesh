@@ -1496,6 +1496,20 @@ mod tests {
         }
     }
 
+    /// A protected release whose kernel deletion is pending is still a correction: the
+    /// outcome after the retry is regret (review of #86, finding 38a8356ac659, case F13).
+    #[test]
+    fn a_protected_release_with_a_pending_deletion_is_a_correction() {
+        let block = (100_000, "DYNAMIC_BLOCK_V4|IP:198.51.100.1|TTL:600s|Reason:suricata: scan|Enforced|Claim:new|At:100000|Event:suricata/1");
+        let release = (
+            101_000,
+            "BLOCK_RELEASED_PROTECTED|IP:198.51.100.1|At:101000|Kernel:pending",
+        );
+        let retried = (104_000, "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:4|Seconds:4|Applied:100000|Removed:104000|Cause:detector: suricata: scan");
+        let (rows, unjudged) = regret_counted(vec![block, release, retried].into_iter());
+        assert_eq!((rows[0].1.shadow_counts().regret_blocks, unjudged), (1, 0));
+    }
+
     /// At most MAX_ENDS ends wait per target; the oldest go first, and an end older than the
     /// block it would close is never given to it.
     #[test]
