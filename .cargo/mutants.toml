@@ -9,10 +9,10 @@ exclude_re = [
     "in proofs::a_zero_sequence_segment_has_the_fixed_genesis_chain$",
     "replace proofs::a_zero_sequence_segment_has_the_fixed_genesis_chain with \\(\\)$",
     # The proofs of the arithmetic and framing moved out of the node (storm, lease, wire,
-    # replay) and their specifications are cfg(kani), absent from the unit-test binary.
+    # replay, civil) and their specifications are cfg(kani), absent from the unit-test binary.
     # scripts/proof-task.py calibrates each harness with a fault of its own
     # (scripts/proof-challenges.json) and refuses a harness without one.
-    "common/src/(storm|lease|wire|replay)\\.rs:\\d+:\\d+: .*proofs::",
+    "common/src/(storm|lease|wire|replay|civil)\\.rs:\\d+:\\d+: .*proofs::",
     # STORM_FLAGS is two disjoint bits: `|` and `^` give the same constant.
     "storm\\.rs:\\d+:\\d+: replace \\| with \\^$",
     # Disjoint bits: `|` and `^` give the same value.

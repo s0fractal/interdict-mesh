@@ -165,8 +165,7 @@ fn decide(line: &str, filter: &Filter) -> Option<Alert> {
     let at_ms = event
         .get("timestamp")
         .and_then(|v| v.as_str())
-        .and_then(|t| chrono::DateTime::parse_from_str(t, "%Y-%m-%dT%H:%M:%S%.f%z").ok())
-        .map(|t| t.timestamp_millis());
+        .and_then(common::civil::parse_timestamp_ms);
     Some(Alert {
         at_ms,
         event: blake3::hash(line.as_bytes())
@@ -787,7 +786,9 @@ fn main() {
                     );
                 }
                 let observed = Instant::now();
-                let now_ms = chrono::Utc::now().timestamp_millis();
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
                 for (start, line) in batch.lines {
                     let Some(alert) = decide(&line, &filter) else {
                         continue;
