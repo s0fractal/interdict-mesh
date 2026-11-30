@@ -18,6 +18,10 @@ exclude_re = [
     # Disjoint bits: `|` and `^` give the same value.
     "replace \\| with \\^ in from_hex$",
     "replace \\| with \\^ in tcp_flags::is_invalid$",
+    # The state writer's buffer size: `1 >> 20` is a zero-capacity BufWriter, which writes
+    # through and gives the same bytes (a_streamed_state_file_is_the_bytes_of_one_serialization
+    # passes on it); only the number of write calls changes.
+    "state_store\\.rs:\\d+:\\d+: replace << with >>$",
     # The reference implementation kept inside the tests, not code the node runs.
     "in tests::Old::",
     # The kernel map: needs a loaded XDP program; the XDP smoke covers it.

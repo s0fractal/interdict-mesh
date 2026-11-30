@@ -25,7 +25,8 @@ def rust_constants():
     common = (HERE.parent / 'common/src/lib.rs').read_text()
     table = (HERE.parent / 'orchestrator/src/block_table.rs').read_text()
     names = {'BLOCKLIST_CAPACITY': int(re.search(r'pub const BLOCKLIST_CAPACITY: u32 = ([\d_]+);', common).group(1))}
-    for name, expr in re.findall(r'^pub const (MAX_\w+): usize = ([^;]+);', table, re.M):
+    # Every usize constant, not only MAX_*: a bound may be stated through another (OWN_RESERVE).
+    for name, expr in re.findall(r'^pub const ([A-Z][A-Z0-9_]*): usize = ([^;]+);', table, re.M):
         # Literals (Python reads 65_536 too), names of earlier constants and products only.
         names[name] = eval(expr.replace('common::', '').replace(' as usize', ''), {'__builtins__': {}}, dict(names))
     names['FORGET_GRACE_SECS'] = int(re.search(r'pub const FORGET_GRACE: Duration = Duration::from_secs\((\d+)\);', table).group(1))
