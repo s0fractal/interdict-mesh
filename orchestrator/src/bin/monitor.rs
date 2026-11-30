@@ -318,6 +318,19 @@ enum Ended {
     Protected,
 }
 
+/// Whether an end is an operator correction of a block that started at `start` (ms): a lift in
+/// the first half of the lifted block's duration (or of a permanent one), or a release because
+/// the target became protected.
+fn corrects(how: Ended, when: u64, start: u64) -> bool {
+    match how {
+        Ended::OperatorLift(ttl) => {
+            ttl.is_none_or(|ttl| when.saturating_sub(start).saturating_mul(2) < ttl)
+        }
+        Ended::Protected => true,
+        Ended::Expired | Ended::SourceRetraction => false,
+    }
+}
+
 /// Ends remembered per target before their outcomes (see `regret`).
 const MAX_ENDS: usize = 16;
 
@@ -454,6 +467,18 @@ fn regret<'a>(records: impl Iterator<Item = (u64, &'a str)>) -> Vec<(String, Reg
                     None => s.unknown += 1,
                 }
                 let mut corrected = false;
+                // For the gate a correction is not attributed, it is seen: an operator lift in
+                // the first half of the block's duration, or a release because the target
+                // became protected, anywhere within this block's lifetime makes the outcome
+                // regret, whichever end the table below gives it. Which record ended which
+                // block is a guess from the log (findings 28661d98a486, ed2a909e6dd0 and
+                // 7148739ee469 on #86 were three forms of it); the gate must not depend on it.
+                let start = at.saturating_sub(seconds.saturating_mul(1000));
+                let correction_seen = ended.get(&ip).is_some_and(|ends| {
+                    ends.iter().any(|(how, when)| {
+                        *when >= since && *when <= at && corrects(*how, *when, start)
+                    })
+                });
                 let own = ended.get_mut(&ip).and_then(|ends| {
                     // Ends before this block's start belonged to blocks whose outcome is not in
                     // the log: dropped, never given to this one.
@@ -489,7 +514,7 @@ fn regret<'a>(records: impl Iterator<Item = (u64, &'a str)>) -> Vec<(String, Reg
                     }
                     None => s.other += 1,
                 }
-                if corrected || dropped == Some(0) {
+                if corrected || correction_seen || dropped == Some(0) {
                     s.shadow_regret += 1;
                 } else if dropped.is_none() {
                     s.shadow_unknown += 1;
@@ -937,6 +962,64 @@ mod tests {
             (row("crowdsec").expired, row("crowdsec").lifted_early),
             (1, 0)
         );
+    }
+
+    /// A retraction of the local claim that leaves a peer's block in force does not hide a
+    /// later operator correction from the gate (review of #86, finding 7148739ee469, case F4).
+    #[test]
+    fn a_partial_retraction_does_not_hide_a_later_correction_from_the_gate() {
+        let initial = (0, "DYNAMIC_BLOCK_V4|IP:198.51.100.1|TTL:600s|Reason:suricata: scan|Enforced|Claim:new|At:0|Event:suricata/1");
+        let peer = (
+            1_000,
+            "MESH_BLOCK_V4|IP:198.51.100.1|TTL:600s|Reason:sync from node 2",
+        );
+        let retract = (
+            50_000,
+            "DETECTOR_RETRACT|IP:198.51.100.1|Result:lifted|Claims:1|At:50000|Event:suricata/1",
+        );
+        let lift = (
+            100_000,
+            "OPERATOR_UNBAN_V4|IP:198.51.100.1|Claims:1|At:100000",
+        );
+        let late_lift = (
+            400_000,
+            "OPERATOR_UNBAN_V4|IP:198.51.100.1|Claims:1|At:400000",
+        );
+        let outcome = (
+            100_500,
+            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:10|Seconds:100|Cause:detector: suricata: scan",
+        );
+        let late_outcome = (
+            400_500,
+            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:10|Seconds:400|Cause:detector: suricata: scan",
+        );
+        let counts = |v: Vec<(u64, &str)>| {
+            regret(v.into_iter())
+                .into_iter()
+                .find(|(s, _)| s == "suricata")
+                .unwrap()
+                .1
+                .shadow_counts()
+        };
+        assert_eq!(
+            counts(vec![initial, peer, lift, outcome]).regret_blocks,
+            1,
+            "control"
+        );
+        assert_eq!(
+            counts(vec![initial, peer, retract, lift, outcome]).regret_blocks,
+            1
+        );
+        // A lift past the first half of the block's duration is a cleanup, not a correction,
+        // also when a retraction came first.
+        let late = counts(vec![initial, peer, retract, late_lift, late_outcome]);
+        assert_eq!((late.regret_blocks, late.useful_blocks), (0, 1));
+        assert!(corrects(Ended::Protected, 0, 0));
+        assert!(!corrects(Ended::Expired, 0, 0) && !corrects(Ended::SourceRetraction, 0, 0));
+        assert!(corrects(Ended::OperatorLift(None), 10, 0));
+        assert!(corrects(Ended::OperatorLift(Some(21)), 10, 0));
+        assert!(!corrects(Ended::OperatorLift(Some(20)), 10, 0));
+        assert!(corrects(Ended::OperatorLift(Some(21)), 15, 5));
     }
 
     /// At most MAX_ENDS ends wait per target; the oldest go first, and an end older than the
