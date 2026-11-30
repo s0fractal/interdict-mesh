@@ -2255,10 +2255,12 @@ async fn main() -> Result<(), anyhow::Error> {
                     );
                     // Cause last: it is free text (with any '|' replaced, the field separator).
                     sntl_db.append(format!(
-                        "BLOCK_OUTCOME|IP:{}|Dropped:{}|Seconds:{}|Cause:{}",
+                        "BLOCK_OUTCOME|IP:{}|Dropped:{}|Seconds:{}|Applied:{}|Removed:{}|Cause:{}",
                         show(&o.net),
                         hits,
                         seconds,
+                        o.applied_ms,
+                        o.removed_ms,
                         o.cause.replace('|', "/")
                     ));
                     match o.hits {

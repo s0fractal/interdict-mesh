@@ -331,21 +331,28 @@ const MAX_FLUSHES: usize = 4096;
 /// Ends remembered per target before their outcomes (see `regret`).
 const MAX_ENDS: usize = 16;
 
-type Ends = HashMap<String, std::collections::VecDeque<(Ended, u64)>>;
+/// Per target: how a block ended, when that was written, and when it happened on the node's
+/// table clock (`At:`), if the record says.
+type Ends = HashMap<String, std::collections::VecDeque<(Ended, u64, Option<u64>)>>;
 
 /// Appends to a queue kept at most `max` long, the oldest dropped first.
-fn push_bounded<T>(queue: &mut std::collections::VecDeque<T>, item: T, max: usize) {
+/// Whether an item was dropped to make room.
+fn push_bounded<T>(queue: &mut std::collections::VecDeque<T>, item: T, max: usize) -> bool {
+    let mut dropped = false;
     while queue.len() >= max {
         if queue.pop_front().is_none() {
             break;
         }
+        dropped = true;
     }
     queue.push_back(item);
+    dropped
 }
 
 /// Records how a target's block ended, keeping at most MAX_ENDS per target (the oldest dropped).
-fn push_end(ended: &mut Ends, ip: String, how: Ended, at: u64) {
-    push_bounded(ended.entry(ip).or_default(), (how, at), MAX_ENDS);
+/// Whether an older end was dropped to make room.
+fn push_end(ended: &mut Ends, ip: String, how: Ended, at: u64, event: Option<u64>) -> bool {
+    push_bounded(ended.entry(ip).or_default(), (how, at, event), MAX_ENDS)
 }
 
 /// A flush names no targets. An outcome is taken for a flush's only when it follows it within
@@ -401,7 +408,25 @@ struct Regret {
     shadow_useful: u64,
 }
 
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "the report reads regret_counted; pinned witnesses call regret"
+    )
+)]
 fn regret<'a>(records: impl Iterator<Item = (u64, &'a str)>) -> Vec<(String, Regret)> {
+    regret_counted(records).0
+}
+
+/// `regret`, and how many records the gate cannot judge a source without: corrections the
+/// reader's history dropped past its bounds (MAX_ENDS, MAX_FLUSHES), and outcomes without
+/// their event times (`Applied`, `Removed`), whose lifetime the write times cannot bound
+/// (review of #86, findings 85b9322423f1 and 6b65bcabbe81).
+fn regret_counted<'a>(
+    records: impl Iterator<Item = (u64, &'a str)>,
+) -> (Vec<(String, Regret)>, u64) {
+    let mut unjudged = 0u64;
     let mut by: std::collections::BTreeMap<String, Regret> = Default::default();
     // Per target: the last decision's duration (ms; None: permanent) and source, the record
     // that ended its block, and when the operator last lifted it.
@@ -416,12 +441,15 @@ fn regret<'a>(records: impl Iterator<Item = (u64, &'a str)>) -> Vec<(String, Reg
     let mut flushed_at: Option<(u64, bool)> = None;
     // Every flush, for the gate: a later flush must not hide an earlier one (finding
     // f56c9d01ffef). At most MAX_FLUSHES.
-    let mut flushes: std::collections::VecDeque<(u64, bool)> = std::collections::VecDeque::new();
+    let mut flushes: std::collections::VecDeque<(u64, bool, Option<u64>)> =
+        std::collections::VecDeque::new();
     for (at, text) in records {
         // One reading of the record (common::audit_record): its fields never come out of the
         // free-text reason, which a detector writes.
         let record = Record::parse(text);
         let ip = record.field("IP").map(str::to_string);
+        // When it happened on the node's table clock, where the record says (`At:`).
+        let event = record.field("At").and_then(|v| v.parse::<u64>().ok());
         match (record.kind().map(|t| t.kind), ip) {
             (Some(Kind::DynamicBlock | Kind::BlockPending), Some(ip)) => {
                 let reason = record.text().unwrap_or("");
@@ -440,31 +468,37 @@ fn regret<'a>(records: impl Iterator<Item = (u64, &'a str)>) -> Vec<(String, Reg
             }
             (Some(Kind::OperatorUnban), Some(ip)) => {
                 let ttl = decided.get(&ip).and_then(|(ttl, _)| *ttl);
-                push_end(&mut ended, ip, Ended::OperatorLift(ttl), at);
+                unjudged += u64::from(push_end(
+                    &mut ended,
+                    ip,
+                    Ended::OperatorLift(ttl),
+                    at,
+                    event,
+                ));
             }
             (Some(Kind::DetectorRetract), Some(ip)) if record.field("Result") == Some("lifted") => {
-                push_end(&mut ended, ip, Ended::SourceRetraction, at);
+                unjudged += u64::from(push_end(&mut ended, ip, Ended::SourceRetraction, at, event));
             }
             // A peer took back its claims on the target (review of #170: ignored before, so a
             // later unrelated flush took the credit).
             (Some(Kind::MeshUnblock), Some(ip)) => {
-                push_end(&mut ended, ip, Ended::SourceRetraction, at);
+                unjudged += u64::from(push_end(&mut ended, ip, Ended::SourceRetraction, at, event));
             }
             (Some(Kind::BlockExpired), Some(ip)) => {
-                push_end(&mut ended, ip, Ended::Expired, at);
+                unjudged += u64::from(push_end(&mut ended, ip, Ended::Expired, at, event));
             }
             (Some(Kind::BlockReleasedProtected), Some(ip)) => {
-                push_end(&mut ended, ip, Ended::Protected, at);
+                unjudged += u64::from(push_end(&mut ended, ip, Ended::Protected, at, event));
             }
             (Some(kind @ (Kind::OperatorFlush | Kind::OperatorFlushAll)), _)
                 if record.field("Released").is_some_and(|n| n != "0") =>
             {
                 flushed_at = Some((at, kind == Kind::OperatorFlushAll));
-                push_bounded(
+                unjudged += u64::from(push_bounded(
                     &mut flushes,
-                    (at, kind == Kind::OperatorFlushAll),
+                    (at, kind == Kind::OperatorFlushAll, event),
                     MAX_FLUSHES,
-                );
+                ));
             }
             (Some(Kind::BlockOutcome), Some(ip)) => {
                 let Some((dropped, seconds, cause)) = parse_outcome(text) else {
@@ -496,24 +530,43 @@ fn regret<'a>(records: impl Iterator<Item = (u64, &'a str)>) -> Vec<(String, Reg
                 // 7148739ee469 on #86 were three forms of it); the gate must not depend on it.
                 // A flush names no target: one that releases blocks of this cause, within the
                 // block's lifetime, released it (finding 69564aa822c5).
+                // The block's lifetime on the node's table clock (`Applied`..`Removed`), the
+                // clock of every correction's `At:`. An outcome without it is not judged: the
+                // write times lag the events by the tick and the audit queue.
+                let life = record
+                    .field("Applied")
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .zip(record.field("Removed").and_then(|v| v.parse::<u64>().ok()));
+                if life.is_none() {
+                    unjudged += 1;
+                }
+                let within = |when: Option<u64>| {
+                    life.zip(when)
+                        .is_some_and(|((applied, removed), e)| e >= applied && e <= removed)
+                };
                 let flush_seen = flushes
                     .iter()
-                    .any(|&(f, all)| f >= since && f <= at && flush_releases(all, &cause));
+                    .any(|&(_, all, e)| within(e) && flush_releases(all, &cause));
+                // A protected release carries no `At:`: written in the same tick as the removal
+                // it causes, it is taken by write time within the outcome's slack.
                 let correction_seen = flush_seen
                     || ended.get(&ip).is_some_and(|ends| {
-                        ends.iter()
-                            .any(|(how, when)| *when >= since && *when <= at && corrects(*how))
+                        ends.iter().any(|(how, written, e)| {
+                            corrects(*how)
+                                && (within(*e)
+                                    || (e.is_none() && *written >= since && *written <= at))
+                        })
                     });
                 let own = ended.get_mut(&ip).and_then(|ends| {
                     // Ends before this block's start belonged to blocks whose outcome is not in
                     // the log: dropped, never given to this one.
-                    while ends.front().is_some_and(|(_, when)| *when < since) {
+                    while ends.front().is_some_and(|(_, when, _)| *when < since) {
                         ends.pop_front();
                     }
                     ends.pop_front()
                 });
                 match own {
-                    Some((Ended::OperatorLift(ttl), when)) => {
+                    Some((Ended::OperatorLift(ttl), when, _)) => {
                         if ttl.is_none_or(|ttl| seconds.saturating_mul(2000) < ttl) {
                             s.lifted_early += 1;
                             corrected = true;
@@ -522,9 +575,9 @@ fn regret<'a>(records: impl Iterator<Item = (u64, &'a str)>) -> Vec<(String, Reg
                         }
                         lifted.insert(ip, (when, source));
                     }
-                    Some((Ended::SourceRetraction, _)) => s.retracted += 1,
-                    Some((Ended::Expired, _)) => s.expired += 1,
-                    Some((Ended::Protected, _)) => {
+                    Some((Ended::SourceRetraction, _, _)) => s.retracted += 1,
+                    Some((Ended::Expired, _, _)) => s.expired += 1,
+                    Some((Ended::Protected, _, _)) => {
                         s.protected += 1;
                         corrected = true;
                     }
@@ -552,7 +605,7 @@ fn regret<'a>(records: impl Iterator<Item = (u64, &'a str)>) -> Vec<(String, Reg
     }
     let mut out: Vec<(String, Regret)> = by.into_iter().collect();
     out.sort_by(|a, b| b.1.blocks.cmp(&a.1.blocks).then(a.0.cmp(&b.0)));
-    out
+    (out, unjudged)
 }
 
 /// Every record of the retained audit chain, oldest first, with its timestamp. The whole chain
@@ -659,7 +712,7 @@ fn run_regret_report(args: &[String], out: &mut impl Write, err: &mut impl Write
             return 1;
         }
     };
-    let rows = regret(records.iter().map(|(at, t)| (*at, t.as_str())));
+    let (rows, unjudged) = regret_counted(records.iter().map(|(at, t)| (*at, t.as_str())));
     let _ = writeln!(
         out,
         "{:>7} {:>7} {:>11} {:>8} {:>7} {:>8} {:>8} {:>9} {:>8} {:>9} {:>6}  source",
@@ -709,7 +762,8 @@ fn run_regret_report(args: &[String], out: &mut impl Write, err: &mut impl Write
                     Some(Kind::AuditLost | Kind::AuditQueueOverflow | Kind::OutcomesLost)
                 )
             })
-            .count();
+            .count() as u64
+            + unjudged;
         let _ = writeln!(
             out,
             "\nshadow-to-action gate (min_decisions={}, min_useful={}, max_regret={}/{}):",
@@ -741,7 +795,7 @@ fn run_regret_report(args: &[String], out: &mut impl Write, err: &mut impl Write
         if gaps > 0 {
             let _ = writeln!(
                 out,
-                "{AUDIT_GAP}: the audit chain declares lost records or outcomes ({gaps} marker(s)); no source is judged on it."
+                "{AUDIT_GAP}: the audit chain declares lost records or outcomes, or holds outcomes the gate cannot date or corrections past its history ({gaps} in all); no source is judged on it."
             );
         }
         let _ = writeln!(
@@ -931,7 +985,7 @@ mod tests {
         let next = (100_100, "DYNAMIC_BLOCK_V4|IP:198.51.100.1|TTL:1s|Reason:crowdsec: scan|Enforced|Claim:new|At:100100|Event:crowdsec/1");
         let outcome = (
             101_000,
-            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:10|Seconds:100|Cause:detector: suricata: scan",
+            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:10|Seconds:100|Applied:0|Removed:100000|Cause:detector: suricata: scan",
         );
         let policy = common::shadow::ShadowPolicy {
             min_decisions: 1,
@@ -971,7 +1025,7 @@ mod tests {
         let expires = (101_100, "BLOCK_EXPIRED_V4|IP:198.51.100.1");
         let corrected = (
             101_100,
-            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:10|Seconds:100|Cause:detector: suricata: scan",
+            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:10|Seconds:100|Applied:0|Removed:100000|Cause:detector: suricata: scan",
         );
         let later = (
             101_100,
@@ -1012,11 +1066,11 @@ mod tests {
         );
         let outcome = (
             100_500,
-            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:10|Seconds:100|Cause:detector: suricata: scan",
+            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:10|Seconds:100|Applied:0|Removed:100000|Cause:detector: suricata: scan",
         );
         let late_outcome = (
             400_500,
-            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:10|Seconds:400|Cause:detector: suricata: scan",
+            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:10|Seconds:400|Applied:0|Removed:400000|Cause:detector: suricata: scan",
         );
         let counts = |v: Vec<(u64, &str)>| {
             regret(v.into_iter())
@@ -1060,7 +1114,7 @@ mod tests {
         );
         let outcome = (
             100_500,
-            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:10|Seconds:100|Cause:detector: suricata: scan",
+            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:10|Seconds:100|Applied:0|Removed:100000|Cause:detector: suricata: scan",
         );
         let counts = |v: Vec<(u64, &str)>| {
             regret(v.into_iter())
@@ -1097,7 +1151,7 @@ mod tests {
                 (100_000, "OPERATOR_FLUSH|Released:1|At:100000"),
                 (
                     100_500,
-                    "BLOCK_OUTCOME|IP:198.51.100.3|Dropped:10|Seconds:100|Cause:operator: ban",
+                    "BLOCK_OUTCOME|IP:198.51.100.3|Dropped:10|Seconds:100|Applied:0|Removed:100000|Cause:operator: ban",
                 ),
             ]
             .into_iter(),
@@ -1126,7 +1180,7 @@ mod tests {
         );
         let outcome = (
             100_500,
-            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:10|Seconds:100|Cause:detector: suricata: scan",
+            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:10|Seconds:100|Applied:0|Removed:100000|Cause:detector: suricata: scan",
         );
         assert_eq!(
             suricata(vec![initial, later, lift, outcome]).regret_blocks,
@@ -1137,7 +1191,7 @@ mod tests {
         let normal = (100_200, "OPERATOR_FLUSH|Released:1|At:100200");
         let op_outcome = (
             100_500,
-            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:10|Seconds:100|Cause:operator: operator",
+            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:10|Seconds:100|Applied:0|Removed:100000|Cause:operator: operator",
         );
         let op = regret(vec![all, dynamic, normal, op_outcome].into_iter());
         let op = &op.iter().find(|(s, _)| s == "operator").unwrap().1;
@@ -1185,17 +1239,84 @@ mod tests {
         );
     }
 
+    /// The gate dates a correction by the event (`At:`) against the block's lifetime on the
+    /// same clock (`Applied`..`Removed`), so an outcome written late is still matched; an
+    /// outcome without those times, or a correction pushed out of the reader's history, leaves
+    /// the gate unable to judge (review of #86, findings 6b65bcabbe81, 85b9322423f1).
+    #[test]
+    fn the_gate_dates_corrections_by_event_and_refuses_what_it_cannot_date() {
+        let block = (100_000, "DYNAMIC_BLOCK_V4|IP:198.51.100.1|TTL:600s|Reason:suricata: scan|Enforced|Claim:new|At:100000|Event:suricata/1");
+        let lift = (
+            100_100,
+            "OPERATOR_UNBAN_V4|IP:198.51.100.1|Claims:1|At:100100",
+        );
+        // Written 5 s after the removal: the write time no longer bounds the lifetime.
+        let late = (105_100, "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:1|Seconds:0|Applied:100000|Removed:100100|Cause:detector: suricata: scan");
+        let (rows, unjudged) = regret_counted(vec![block, lift, late].into_iter());
+        assert_eq!((rows[0].1.shadow_counts().regret_blocks, unjudged), (1, 0));
+        // The same lift outside the block's lifetime is not its correction.
+        let other = (105_100, "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:1|Seconds:0|Applied:100200|Removed:100300|Cause:detector: suricata: scan");
+        let (rows, _) = regret_counted(vec![block, lift, other].into_iter());
+        assert_eq!(rows[0].1.shadow_counts().regret_blocks, 0);
+        let undated = (
+            105_100,
+            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:1|Seconds:0|Cause:detector: suricata: scan",
+        );
+        assert_eq!(regret_counted(vec![block, lift, undated].into_iter()).1, 1);
+        // MAX_ENDS + 1 lifts on one target before their outcomes: one is pushed out.
+        let lifts: Vec<String> = (0..=MAX_ENDS as u64)
+            .map(|i| format!("OPERATOR_UNBAN_V4|IP:198.51.100.1|Claims:1|At:{i}"))
+            .collect();
+        let records: Vec<(u64, &str)> = lifts.iter().map(|l| (1, l.as_str())).collect();
+        assert_eq!(regret_counted(records.into_iter()).1, 1);
+        for end in [
+            "DETECTOR_RETRACT|IP:198.51.100.1|Result:lifted|Claims:1|At:1|Event:s/1",
+            "MESH_UNBLOCK|IP:198.51.100.1|Issuer:2",
+            "BLOCK_EXPIRED_V4|IP:198.51.100.1",
+            "BLOCK_RELEASED_PROTECTED|IP:198.51.100.1",
+        ] {
+            let records = vec![(1, end); MAX_ENDS + 1];
+            assert_eq!(regret_counted(records.into_iter()).1, 1, "{end}");
+        }
+        // A protected release carries no `At:`: it is a correction by its write time within
+        // the outcome's slack, also when an earlier end in the window is the one attributed.
+        let expired = (100_050, "BLOCK_EXPIRED_V4|IP:198.51.100.1");
+        let protected = (100_090, "BLOCK_RELEASED_PROTECTED|IP:198.51.100.1");
+        let dated = (100_100, "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:1|Seconds:0|Applied:100000|Removed:100100|Cause:detector: suricata: scan");
+        let (rows, _) = regret_counted(vec![block, expired, protected, dated].into_iter());
+        assert_eq!(rows[0].1.shadow_counts().regret_blocks, 1);
+        let before = (98_000, "BLOCK_RELEASED_PROTECTED|IP:198.51.100.1");
+        let (rows, _) = regret_counted(vec![before, block, expired, dated].into_iter());
+        assert_eq!(
+            rows[0].1.shadow_counts().regret_blocks,
+            0,
+            "written before the window"
+        );
+        let after = (101_200, "BLOCK_RELEASED_PROTECTED|IP:198.51.100.1");
+        let later = (101_300, "BLOCK_OUTCOME|IP:198.51.100.2|Dropped:1|Seconds:0|Applied:1|Removed:2|Cause:detector: x: y");
+        let (rows, _) = regret_counted(vec![block, expired, dated, after, later].into_iter());
+        assert_eq!(row(&rows, "suricata").shadow_counts().regret_blocks, 0);
+        let flushes: Vec<String> = (0..=MAX_FLUSHES as u64)
+            .map(|i| format!("OPERATOR_FLUSH|Released:1|At:{i}"))
+            .collect();
+        let records: Vec<(u64, &str)> = flushes.iter().map(|l| (1, l.as_str())).collect();
+        assert_eq!(regret_counted(records.into_iter()).1, 1);
+    }
+
     /// At most MAX_ENDS ends wait per target; the oldest go first, and an end older than the
     /// block it would close is never given to it.
     #[test]
     fn ends_waiting_for_their_outcome_are_bounded_and_dated() {
         let mut ended = Ends::new();
         for i in 0..=MAX_ENDS as u64 {
-            push_end(&mut ended, "a".into(), Ended::Expired, i);
+            assert_eq!(
+                push_end(&mut ended, "a".into(), Ended::Expired, i, None),
+                i == MAX_ENDS as u64
+            );
         }
         let ends = &ended["a"];
         assert_eq!(ends.len(), MAX_ENDS);
-        assert_eq!(ends.front().map(|(_, at)| *at), Some(1));
+        assert_eq!(ends.front().map(|(_, at, _)| *at), Some(1));
         // An old lift, then a new block that expires: the outcome of the new block (from 50 s)
         // takes its own expiry, not the lift.
         let rows = regret(
@@ -1223,9 +1344,9 @@ mod tests {
     fn a_chain_with_lost_records_promotes_no_source() {
         let initial = "DYNAMIC_BLOCK_V4|IP:198.51.100.1|TTL:600s|Reason:suricata: scan|Enforced|Claim:new|At:0|Event:suricata/1";
         let corrected =
-            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:10|Seconds:100|Cause:detector: suricata: scan";
+            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:10|Seconds:100|Applied:0|Removed:100000|Cause:detector: suricata: scan";
         let useful =
-            "BLOCK_OUTCOME|IP:198.51.100.2|Dropped:10|Seconds:600|Cause:detector: suricata: scan";
+            "BLOCK_OUTCOME|IP:198.51.100.2|Dropped:10|Seconds:600|Applied:0|Removed:600000|Cause:detector: suricata: scan";
         let path =
             std::env::temp_dir().join(format!("monitor-shadow-gap-{}.log", std::process::id()));
         let report = |records: &[&str]| {
@@ -1251,6 +1372,13 @@ mod tests {
             assert!(err.is_empty());
             String::from_utf8(out).unwrap()
         };
+        let undated =
+            "BLOCK_OUTCOME|IP:198.51.100.2|Dropped:10|Seconds:600|Cause:detector: suricata: scan";
+        let gap = report(&[useful, undated]);
+        assert!(
+            !gap.contains("ELIGIBLE") && gap.contains("(1 in all)"),
+            "{gap}"
+        );
         let clean = report(&[useful, useful]);
         assert!(clean.contains("ELIGIBLE"), "positive control: {clean}");
         assert!(
@@ -1265,9 +1393,8 @@ mod tests {
             let degraded = report(&[initial, marker, corrected, useful]);
             assert!(!degraded.contains("ELIGIBLE"), "{degraded}");
             assert!(
-                degraded.contains(
-                    "AUDIT_GAP: the audit chain declares lost records or outcomes (1 marker(s))"
-                ),
+                degraded.contains("AUDIT_GAP: the audit chain declares lost records")
+                    && degraded.contains("(1 in all)"),
                 "{degraded}"
             );
         }
@@ -1280,6 +1407,12 @@ mod tests {
         format!(
             "DYNAMIC_BLOCK_V4|IP:{ip}|TTL:{ttl}|Reason:{reason}|Enforced|Claim:new|At:0|Event:-"
         )
+    }
+
+    /// An outcome with its event times, removed at `removed` (table ms) after `seconds`.
+    fn dated(removed: u64, ip: &str, dropped: &str, seconds: u64, cause: &str) -> String {
+        let applied = removed.saturating_sub(seconds * 1000);
+        format!("BLOCK_OUTCOME|IP:{ip}|Dropped:{dropped}|Seconds:{seconds}|Applied:{applied}|Removed:{removed}|Cause:{cause}")
     }
 
     fn outcome(ip: &str, dropped: &str, seconds: u64, cause: &str) -> String {
@@ -1723,7 +1856,7 @@ mod tests {
             ),
             (
                 11 * S,
-                outcome("198.51.100.1", "0", 10, "detector: suricata: sid:1"),
+                dated(11 * S, "198.51.100.1", "0", 10, "detector: suricata: sid:1"),
             ),
             // 2. Lifted early WITH drops: still shadow_regret (operator correction).
             (12 * S, decision("198.51.100.2", "600s", "suricata: sid:1")),
@@ -1733,7 +1866,7 @@ mod tests {
             ),
             (
                 16 * S,
-                outcome("198.51.100.2", "10", 4, "detector: suricata: sid:1"),
+                dated(16 * S, "198.51.100.2", "10", 4, "detector: suricata: sid:1"),
             ),
             // 3. Released protected WITH drops: shadow_regret.
             (17 * S, decision("198.51.100.3", "600s", "suricata: sid:1")),
@@ -1743,33 +1876,51 @@ mod tests {
             ),
             (
                 19 * S,
-                outcome("198.51.100.3", "8", 2, "detector: suricata: sid:1"),
+                dated(19 * S, "198.51.100.3", "8", 2, "detector: suricata: sid:1"),
             ),
             // 4. Idle WITHOUT correction: shadow_regret.
             (
                 20 * S,
-                outcome("198.51.100.5", "0", 60, "detector: suricata: sid:1"),
+                dated(20 * S, "198.51.100.5", "0", 60, "detector: suricata: sid:1"),
             ),
             // 5. Confirmed useful drops without correction -> shadow_useful.
             (
                 21 * S,
-                outcome("198.51.100.6", "25", 60, "detector: suricata: sid:1"),
+                dated(
+                    21 * S,
+                    "198.51.100.6",
+                    "25",
+                    60,
+                    "detector: suricata: sid:1",
+                ),
             ),
             (
                 22 * S,
-                outcome("198.51.100.7", "12", 60, "detector: suricata: sid:1"),
+                dated(
+                    22 * S,
+                    "198.51.100.7",
+                    "12",
+                    60,
+                    "detector: suricata: sid:1",
+                ),
             ),
             // 6. Uncorrected unknown drops -> shadow_unknown.
             (
                 23 * S,
-                outcome("198.51.100.8", "unknown", 60, "detector: suricata: sid:1"),
+                dated(
+                    23 * S,
+                    "198.51.100.8",
+                    "unknown",
+                    60,
+                    "detector: suricata: sid:1",
+                ),
             ),
             // 7. Flushed WITH drops (placed last so real-time AuditLog append doesn't flush 5..8): shadow_regret.
             (30 * S, decision("198.51.100.4", "600s", "suricata: sid:1")),
             (31 * S, "OPERATOR_FLUSH|Released:1".to_string()),
             (
                 32 * S,
-                outcome("198.51.100.4", "9", 2, "detector: suricata: sid:1"),
+                dated(32 * S, "198.51.100.4", "9", 2, "detector: suricata: sid:1"),
             ),
         ];
         let rows = regret(records.iter().map(|(at, t)| (*at, t.as_str())));

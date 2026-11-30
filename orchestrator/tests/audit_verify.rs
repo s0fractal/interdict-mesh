@@ -151,7 +151,7 @@ fn monitor_cli_renders_outcomes_and_shadow_gate_report() {
     log.append(b"DYNAMIC_BLOCK_V4|IP:198.51.100.9|TTL:600s|Reason:detector: suricata: sid:9")
         .unwrap();
     log.append(
-        b"BLOCK_OUTCOME|IP:198.51.100.9|Dropped:15|Seconds:60|Cause:detector: suricata: sid:9",
+        b"BLOCK_OUTCOME|IP:198.51.100.9|Dropped:15|Seconds:60|Applied:0|Removed:60000|Cause:detector: suricata: sid:9",
     )
     .unwrap();
     log.sync().unwrap();
