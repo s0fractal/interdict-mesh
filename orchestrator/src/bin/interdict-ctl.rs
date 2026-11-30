@@ -26,7 +26,7 @@ use axum::{
     routing::{get, post},
     Router,
 };
-use chrono::Utc;
+use common::civil::{Hms, Rfc3339};
 use futures_util::stream::{self, Stream};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -38,6 +38,13 @@ use tokio::{
     net::{TcpListener, UnixListener, UnixStream},
     sync::RwLock,
 };
+
+/// Wall-clock Unix time in milliseconds (0 before 1970, which no host reports).
+fn wall_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 struct ClientNode {
@@ -456,7 +463,7 @@ async fn process_trident_telemetry(state: &AppState, uid: u32, raw_msg: &str) {
                     control_socket: extract_value(data, "CTL=")
                         .unwrap_or_else(|| format!("/run/interdict_node_{}.sock", id)),
                     health_status: "HEALTHY".into(),
-                    last_seen: Utc::now().format("%H:%M:%S").to_string(),
+                    last_seen: Hms(wall_ms()).to_string(),
                     xdp_loaded: true,
                     defense_mode: extract_value(data, "MODE=").unwrap_or("NORMAL".into()),
                     packets_dropped: 0,
@@ -476,7 +483,7 @@ async fn process_trident_telemetry(state: &AppState, uid: u32, raw_msg: &str) {
                     );
                     continue;
                 }
-                node.last_seen = Utc::now().format("%H:%M:%S").to_string();
+                node.last_seen = Hms(wall_ms()).to_string();
                 node.seen_at = Some(std::time::Instant::now());
                 if let Some(ctl) = extract_value(data, "CTL=") {
                     if node.control_socket != ctl {
@@ -514,7 +521,7 @@ async fn process_trident_telemetry(state: &AppState, uid: u32, raw_msg: &str) {
                 0,
                 SecurityAlert {
                     id: new_id,
-                    timestamp: Utc::now().format("%H:%M:%S").to_string(),
+                    timestamp: Hms(wall_ms()).to_string(),
                     node_id,
                     source_ip: extract_value(header, "IP=").unwrap_or_else(|| "Unknown".into()),
                     attack_vector: vector.to_string(),
@@ -571,7 +578,7 @@ async fn api_get_all_data(State(state): State<AppState>) -> Json<serde_json::Val
         "nodes": nodes,
         "alerts": alerts,
         "metrics": metrics,
-        "timestamp": Utc::now().to_rfc3339()
+        "timestamp": Rfc3339(wall_ms()).to_string()
     }))
 }
 
@@ -691,7 +698,7 @@ async fn refresh_bans(state: &AppState, id: u32) {
         Ok((total, bans)) => {
             node.blacklist = bans;
             node.ban_readback.status = ReadbackStatus::Fresh;
-            node.ban_readback.observed_at = Some(Utc::now().to_rfc3339());
+            node.ban_readback.observed_at = Some(Rfc3339(wall_ms()).to_string());
             node.ban_readback.observed_when = Some(std::time::Instant::now());
             node.ban_readback.total = Some(total);
             node.ban_readback.error = None;
