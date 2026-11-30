@@ -24,6 +24,7 @@ use std::thread;
 use std::time::Duration;
 
 use common::audit_log::{rotated_segments, verify_chain, AuditReader, ChainVerifyError};
+use common::audit_record::{Kind, Record};
 
 const DB_FILE: &str = "/var/lib/interdict/audit.log";
 
@@ -187,20 +188,17 @@ fn dump(path: &str) -> ! {
 
 /// One `BLOCK_OUTCOME` record: packets dropped (`None`: unknown), seconds in force, cause.
 fn parse_outcome(text: &str) -> Option<(Option<u64>, u64, String)> {
-    let rest = text.strip_prefix("BLOCK_OUTCOME|")?;
-    let (fields, cause) = match rest.split_once("|Cause:") {
-        Some((fields, cause)) => (fields, cause.to_string()),
-        None => (rest, "unknown".to_string()),
-    };
-    let field = |name: &str| {
-        fields
-            .split('|')
-            .find_map(|f| f.strip_prefix(name))
-            .map(str::to_string)
-    };
-    let dropped = field("Dropped:")?.parse().ok();
-    let seconds = field("Seconds:")?.parse().ok()?;
-    Some((dropped, seconds, cause))
+    let record = Record::parse(text);
+    if record.kind() != Some(Kind::BlockOutcome.tag()) {
+        return None;
+    }
+    let dropped = record.field("Dropped")?.parse().ok();
+    let seconds = record.field("Seconds")?.parse().ok()?;
+    Some((
+        dropped,
+        seconds,
+        record.text().unwrap_or("unknown").to_string(),
+    ))
 }
 
 /// Groups causes by what decided them, not by the details that vary between decisions: the
@@ -274,12 +272,6 @@ fn outcomes(path: &str) -> ! {
         );
     }
     std::process::exit(0)
-}
-
-/// A field of an audit record: the text after `|<name>:` up to the next `|`.
-fn record_field<'a>(text: &'a str, name: &str) -> Option<&'a str> {
-    text.split('|')
-        .find_map(|f| f.strip_prefix(name)?.strip_prefix(':'))
 }
 
 /// Who asked for a block, from a decision's reason or an outcome's cause: a detector's name
@@ -377,13 +369,16 @@ fn regret<'a>(records: impl Iterator<Item = (u64, &'a str)>) -> Vec<(String, Reg
     // The last flush: when, and whether it was FLUSH_ALL.
     let mut flushed_at: Option<(u64, bool)> = None;
     for (at, text) in records {
-        let ip = record_field(text, "IP").map(str::to_string);
-        let tag = text.split('|').next().unwrap_or("");
-        match (tag, ip) {
-            (t, Some(ip)) if t.starts_with("DYNAMIC_BLOCK_") || t == "BLOCK_PENDING" => {
-                let reason = text.split_once("|Reason:").map_or("", |(_, r)| r);
+        // One reading of the record (common::audit_record): its fields never come out of the
+        // free-text reason, which a detector writes.
+        let record = Record::parse(text);
+        let ip = record.field("IP").map(str::to_string);
+        match (record.kind().map(|t| t.kind), ip) {
+            (Some(Kind::DynamicBlock | Kind::BlockPending), Some(ip)) => {
+                let reason = record.text().unwrap_or("");
                 let source = source_of(reason);
-                let ttl = record_field(text, "TTL")
+                let ttl = record
+                    .field("TTL")
                     .and_then(|t| t.strip_suffix('s'))
                     .and_then(|s| s.parse::<u64>().ok())
                     .map(|s| s * 1000);
@@ -394,29 +389,29 @@ fn regret<'a>(records: impl Iterator<Item = (u64, &'a str)>) -> Vec<(String, Reg
                 }
                 decided.insert(ip, (ttl, source));
             }
-            (t, Some(ip)) if t.starts_with("OPERATOR_UNBAN_") => {
+            (Some(Kind::OperatorUnban), Some(ip)) => {
                 ended.insert(ip, (Ended::OperatorLift, at));
             }
-            ("DETECTOR_RETRACT", Some(ip)) if record_field(text, "Result") == Some("lifted") => {
+            (Some(Kind::DetectorRetract), Some(ip)) if record.field("Result") == Some("lifted") => {
                 ended.insert(ip, (Ended::SourceRetraction, at));
             }
             // A peer took back its claims on the target (review of #170: ignored before, so a
             // later unrelated flush took the credit).
-            ("MESH_UNBLOCK", Some(ip)) => {
+            (Some(Kind::MeshUnblock), Some(ip)) => {
                 ended.insert(ip, (Ended::SourceRetraction, at));
             }
-            (t, Some(ip)) if t.starts_with("BLOCK_EXPIRED_") => {
+            (Some(Kind::BlockExpired), Some(ip)) => {
                 ended.insert(ip, (Ended::Expired, at));
             }
-            ("BLOCK_RELEASED_PROTECTED", Some(ip)) => {
+            (Some(Kind::BlockReleasedProtected), Some(ip)) => {
                 ended.insert(ip, (Ended::Protected, at));
             }
-            (t @ ("OPERATOR_FLUSH" | "OPERATOR_FLUSH_ALL"), _)
-                if record_field(text, "Released").is_some_and(|n| n != "0") =>
+            (Some(kind @ (Kind::OperatorFlush | Kind::OperatorFlushAll)), _)
+                if record.field("Released").is_some_and(|n| n != "0") =>
             {
-                flushed_at = Some((at, t == "OPERATOR_FLUSH_ALL"));
+                flushed_at = Some((at, kind == Kind::OperatorFlushAll));
             }
-            ("BLOCK_OUTCOME", Some(ip)) => {
+            (Some(Kind::BlockOutcome), Some(ip)) => {
                 let Some((dropped, seconds, cause)) = parse_outcome(text) else {
                     continue;
                 };

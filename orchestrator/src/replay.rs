@@ -12,6 +12,7 @@
 use crate::block_table::{parse_target, BlockTable, Blocklist, ClaimKind, TtlPolicy};
 use aya::maps::MapError;
 use common::audit_log::{visit_chain, ChainSummary};
+use common::audit_record::{Kind, Record, Tag};
 use ipnet::IpNet;
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
@@ -107,49 +108,21 @@ impl Blocklist for MemoryLists {
 
 type Fields<'a> = BTreeMap<&'a str, &'a str>;
 
-/// The node's protected-refusal marker precedes its free-text reason.
-fn is_protected_refusal(tag: &str, payload: &str) -> bool {
-    tag == "BLOCK_REFUSED"
-        && payload
-            .split('|')
-            .nth(2)
-            .is_some_and(|field| field.starts_with("Protected:"))
-}
-
-/// Parse the current node writers' layout, keeping the entire free-text Reason opaque.
-/// Leading fields precede Reason; detector context is appended after it. Source/event ids
-/// cannot contain '|', so the LAST matching context boundary belongs to the node, not Reason.
+/// The fields of a record as the node wrote them (`common::audit_record::Record`): the free
+/// text whole under `Reason` (an outcome's under `Cause`), the node's context after it read as
+/// fields, a later field of a name replacing an earlier one.
 fn split(payload: &str) -> (&str, Fields<'_>) {
-    let (head, text) = payload
-        .split_once("|Reason:")
-        .map_or((payload, None), |(head, text)| (head, Some(text)));
-    let mut parts = head.split('|');
-    let tag = parts.next().unwrap_or_default();
-    let boundary = match tag {
-        t if t.starts_with("DYNAMIC_BLOCK_") => Some("|Enforced|Claim:"),
-        "BLOCK_PENDING" => Some("|Claim:"),
-        "BLOCK_REFUSED" if !is_protected_refusal(tag, head) => Some("|At:"),
-        _ => None,
-    };
-    let (reason, context) = match text {
-        Some(text) => {
-            let (reason, context) = boundary
-                .and_then(|marker| text.rsplit_once(marker))
-                .map_or((text, ""), |(reason, _)| {
-                    (reason, text.get(reason.len() + 1..).unwrap_or_default())
-                });
-            (Some(reason), context)
-        }
-        None => (None, ""),
-    };
-    let mut fields: Fields<'_> = parts
-        .chain(context.split('|'))
-        .filter_map(|p| p.split_once(':'))
-        .collect();
-    if let Some(reason) = reason {
-        fields.insert("Reason", reason);
+    let record = Record::parse(payload);
+    let mut fields: Fields<'_> = record.fields().collect();
+    if let Some(text) = record.text() {
+        let name = if record.kind() == Some(Kind::BlockOutcome.tag()) {
+            "Cause"
+        } else {
+            "Reason"
+        };
+        fields.insert(name, text);
     }
-    (tag, fields)
+    (record.tag, fields)
 }
 
 pub const MAX_MISMATCH_EXAMPLES: usize = 128;
@@ -236,12 +209,74 @@ fn ttl_label(ttl: Option<Duration>) -> String {
     }
 }
 
+/// What a record is to replay. Every kind is named here: a kind added to
+/// `common::audit_record::Kind` does not compile until replay says what it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Role {
+    /// A detector decision replay re-decides and compares.
+    Decision,
+    /// A detector's retraction, replayed and compared.
+    Retraction,
+    /// An input that changes the table: replayed, not compared.
+    Input,
+    /// A record that changes nothing replay models.
+    Other,
+}
+
+fn role(kind: Kind) -> Role {
+    match kind {
+        Kind::DynamicBlock | Kind::BlockPending | Kind::BlockRefused | Kind::SignalDuplicate => {
+            Role::Decision
+        }
+        Kind::DetectorRetract => Role::Retraction,
+        Kind::NodeStart
+        | Kind::StateRestored
+        | Kind::StaticBlock
+        | Kind::OperatorBan
+        | Kind::OperatorUnban
+        | Kind::OperatorFlush
+        | Kind::OperatorFlushAll
+        | Kind::AuditLost
+        | Kind::AuditQueueOverflow => Role::Input,
+        Kind::BlockReleasedProtected
+        | Kind::BlockExpired
+        | Kind::BlockOutcome
+        | Kind::Signal
+        | Kind::SignalRefused
+        | Kind::TrapHit
+        | Kind::MeshBlock
+        | Kind::MeshBlockHeld
+        | Kind::MeshBlockRefused
+        | Kind::MeshUnblock
+        | Kind::PeersReloaded
+        | Kind::ProtectedChanged
+        | Kind::StateRestoreFailed
+        | Kind::EnforceMode
+        | Kind::DefenseMode
+        | Kind::ClusterStormEngaged
+        | Kind::ClusterStormCleared
+        | Kind::BlocklistWatermark
+        | Kind::KernelDropNotify
+        | Kind::ClockStep
+        | Kind::FlowspecAnnounce
+        | Kind::FlowspecWithdraw
+        | Kind::FlowspecDisabled
+        | Kind::AuditWitness
+        | Kind::AuditAnchor
+        | Kind::ClientLog
+        | Kind::NodeShutdown
+        | Kind::StateLossAccepted
+        | Kind::AttackReported
+        | Kind::AttackCleared
+        | Kind::AutoBlockIp => Role::Other,
+    }
+}
+
+/// Why decisions after a record of no known kind are not compared.
+const UNKNOWN_KIND: &str = "after a record of no known kind the table's state is not known";
+
 fn is_decision(tag: &str) -> bool {
-    tag.starts_with("DYNAMIC_BLOCK_")
-        || tag == "BLOCK_PENDING"
-        || tag == "BLOCK_REFUSED"
-        || tag == "SIGNAL_DUPLICATE"
-        || tag == "DETECTOR_RETRACT"
+    Tag::parse(tag).is_some_and(|t| matches!(role(t.kind), Role::Decision | Role::Retraction))
 }
 
 /// Replays records (seq, payload) in order. `this_build` is the replaying binary's build: a
@@ -280,7 +315,16 @@ impl<'a> Replay<'a> {
             this_build,
         } = self;
         let (tag, f) = split(payload);
-        if tag == "NODE_START" {
+        let Some(kind) = Tag::parse(tag).map(|t| t.kind) else {
+            // Unknown is unknown: a run of this build writes only kinds it knows, so a record of
+            // no kind (a misspelt tag, a damaged log) is not passed over as if nothing happened.
+            // What it changed is not known either, so nothing after it is compared until a
+            // fresh start (review of #88).
+            report.insufficient("a record of no known kind");
+            *run = Run::Blind(UNKNOWN_KIND.into());
+            return;
+        };
+        if kind == Kind::NodeStart {
             *run = match StartContext::parse(&f) {
                 Err(why) => Run::Blind(why),
                 Ok(ctx) if ctx.build != *this_build || ctx.build == "unknown" => {
@@ -299,7 +343,7 @@ impl<'a> Replay<'a> {
             };
             return;
         }
-        if matches!(tag, "AUDIT_LOST" | "AUDIT_QUEUE_OVERFLOW") {
+        if matches!(kind, Kind::AuditLost | Kind::AuditQueueOverflow) {
             // Even a tail gap or a gap before usable context prevents a complete result.
             // Treat malformed/zero counters conservatively: the marker declares missing data.
             *report.audit_gaps.entry(tag.to_string()).or_default() += 1;
@@ -309,7 +353,7 @@ impl<'a> Replay<'a> {
             return;
         }
         // The protected set is not a replay input, regardless of run context.
-        if is_protected_refusal(tag, payload) {
+        if Record::parse(payload).is_protected_refusal() {
             report.policy_refusals += 1;
             return;
         }
@@ -324,39 +368,39 @@ impl<'a> Replay<'a> {
             }
         };
         let net = f.get("IP").and_then(|v| parse_target(v));
-        match tag {
-            "STATE_RESTORED" => {
+        match kind {
+            Kind::StateRestored => {
                 *run = Run::Blind(
                     "the run restored earlier decisions from a state file the log does not hold"
                         .into(),
                 );
             }
-            t if t.starts_with("STATIC_BLOCK_") => {
+            Kind::StaticBlock => {
                 if let Some(net) = net {
                     let _ = table.add_local(net, ClaimKind::Static, "--block", 0);
                 }
             }
-            t if t.starts_with("OPERATOR_BAN_") => {
+            Kind::OperatorBan => {
                 if let (Some(net), Some(at)) = (net, at(&f)) {
                     let _ = table.add_local(net, ClaimKind::Operator, "operator", at);
                 }
             }
-            t if t.starts_with("OPERATOR_UNBAN_") => {
+            Kind::OperatorUnban => {
                 if let (Some(net), Some(at)) = (net, at(&f)) {
                     let _ = table.lift(net, at);
                 }
             }
-            "OPERATOR_FLUSH" => {
+            Kind::OperatorFlush => {
                 if let Some(at) = at(&f) {
                     let _ = table.flush_detector(at);
                 }
             }
-            "OPERATOR_FLUSH_ALL" => {
+            Kind::OperatorFlushAll => {
                 if let Some(at) = at(&f) {
                     let _ = table.flush_all(at);
                 }
             }
-            "DETECTOR_RETRACT" => {
+            Kind::DetectorRetract => {
                 let event = f.get("Event").and_then(|e| e.split_once('/'));
                 let (Some(net), Some(at), Some((source, id))) = (net, at(&f), event) else {
                     report.insufficient("retraction record without its context");
@@ -383,7 +427,7 @@ impl<'a> Replay<'a> {
                     report.mismatch(seq, recorded, replayed);
                 }
             }
-            t if is_decision(t) => {
+            k if role(k) == Role::Decision => {
                 let (Some(net), Some(at)) = (net, at(&f)) else {
                     report.insufficient("decision record without its time (older format)");
                     return;
@@ -401,6 +445,7 @@ impl<'a> Replay<'a> {
                     report.mismatch(seq, recorded, replayed);
                 }
             }
+            // NODE_START and the gap markers returned above; the rest models nothing here.
             _ => {}
         }
     }
@@ -412,9 +457,11 @@ fn at(f: &Fields) -> Option<u64> {
 
 /// A decision as a comparable string: what the node recorded.
 fn recorded_outcome(tag: &str, f: &Fields) -> String {
-    match tag {
-        "SIGNAL_DUPLICATE" => "duplicate".into(),
-        "BLOCK_REFUSED" => format!("refused {}", f.get("Why").copied().unwrap_or_default()),
+    match Tag::parse(tag).map(|t| t.kind) {
+        Some(Kind::SignalDuplicate) => "duplicate".into(),
+        Some(Kind::BlockRefused) => {
+            format!("refused {}", f.get("Why").copied().unwrap_or_default())
+        }
         _ => format!(
             "{} {}",
             f.get("TTL").copied().unwrap_or_default(),
@@ -835,6 +882,91 @@ mod tests {
             }
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A record of no known kind in a run of this build (a misspelt tag, a damaged log) is
+    /// evidence missing, not a record to pass over: the replay is not complete (review
+    /// 2026-11-30: a misspelt decision used to vanish and leave the run "all reproduced").
+    #[test]
+    fn a_record_of_no_known_kind_leaves_the_replay_incomplete() {
+        let real = decision("198.51.100.7", "60s", "-", 1, "-");
+        let misspelt = real.replacen("DYNAMIC_BLOCK_V4", "DYNAMIC_BLOK_V4", 1);
+        let report = run(&[start(60, 600), misspelt]);
+        assert_eq!(report.reproduced, 0);
+        assert_eq!(
+            report.insufficient.get("a record of no known kind"),
+            Some(&1),
+            "{:?}",
+            report.insufficient
+        );
+        assert_eq!(report.exit_status(), 2);
+        // Nothing after it is compared until a fresh start: a decision that follows is not
+        // certified on a table the unknown record may have changed.
+        let after = run(&[
+            start(60, 600),
+            "DYNAMIC_BLOK_V4|IP:198.51.100.7|TTL:60s".into(),
+            decision("198.51.100.8", "60s", "new", 1_000_000, "-"),
+            start(60, 600),
+            decision("198.51.100.8", "60s", "new", 2_000_000, "-"),
+        ]);
+        assert_eq!(
+            after.reproduced, 1,
+            "only the decision after the fresh start"
+        );
+        assert_eq!(
+            after.insufficient.get(UNKNOWN_KIND),
+            Some(&1),
+            "{:?}",
+            after.insufficient
+        );
+        // Every kind the node writes is known: a run of only those is not made incomplete.
+        let known = run(&[
+            start(60, 600),
+            "NODE_SHUTDOWN".into(),
+            "AUTO_BLOCK_IP: 2001:db8::1".into(),
+            "MESH_BLOCK_HELD|IP:198.51.100.9|Why:quota".into(),
+        ]);
+        assert!(known.insufficient.is_empty(), "{:?}", known.insufficient);
+    }
+
+    /// Every tag the node's own code writes at the head of a record names a kind of
+    /// `common::audit_record`: a writer cannot add a kind the readers do not know. Reads the
+    /// node's sources (not the adapters', whose lines reach the log inside CLIENT_LOG), up to
+    /// their test module, for string literals that start a record (`"TAG|`, `"TAG_{}|`).
+    #[test]
+    fn every_tag_the_node_writes_is_a_kind() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut seen = 0;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let code = text.split("\nmod tests {").next().unwrap();
+            for literal in code.split('"').skip(1).step_by(2) {
+                let head = literal.split('|').next().unwrap();
+                let is_tag = literal.contains('|')
+                    && head.len() > 3
+                    && head
+                        .chars()
+                        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || "_{}".contains(c))
+                    && head.starts_with(|c: char| c.is_ascii_uppercase());
+                if !is_tag {
+                    continue;
+                }
+                seen += 1;
+                let known = match head.strip_suffix("_{}") {
+                    Some(base) => Kind::ALL.iter().any(|k| {
+                        k.name() == base
+                            || (k.name().starts_with(base) && k.name().len() > base.len())
+                    }),
+                    None => Tag::parse(head).is_some(),
+                };
+                assert!(known, "{}: {head} is no kind", path.display());
+            }
+        }
+        assert!(seen > 30, "found {seen} record tags");
     }
 
     fn start(base: u64, max: u64) -> String {
@@ -1331,6 +1463,33 @@ mod tests {
             assert_eq!(report.mismatched, vec![], "{}", flush);
             assert_eq!(report.reproduced, 2, "{}", flush);
         }
+    }
+
+    /// An operator's ban is a replay input: the lift that follows it succeeds and forgets the
+    /// target's strikes, so the next signal starts at base again. Without the ban the lift finds
+    /// nothing blocked (the first block ended), the strike stays and the next block doubles.
+    #[test]
+    fn an_operator_ban_is_replayed_so_its_lift_forgets_the_strikes() {
+        let lines = vec![
+            start(60, 600),
+            decision("198.51.100.7", "60s", "new", 1_000_000, "-"),
+            "OPERATOR_BAN_V4|IP:198.51.100.7|At:1100000".to_string(),
+            "OPERATOR_UNBAN_V4|IP:198.51.100.7|Claims:1|At:1101000".to_string(),
+            decision("198.51.100.7", "60s", "new", 1_102_000, "-"),
+        ];
+        let report = run(&lines);
+        assert_eq!(report.mismatched, vec![]);
+        assert_eq!(report.reproduced, 2);
+    }
+
+    /// A refusal is recorded with its reason, which is what replay compares.
+    #[test]
+    fn a_recorded_refusal_is_its_reason() {
+        let (tag, f) =
+            split("BLOCK_REFUSED|IP:198.51.100.7|Why:too many known claims|Reason:x|At:1");
+        assert_eq!(recorded_outcome(tag, &f), "refused too many known claims");
+        let (tag, f) = split("SIGNAL_DUPLICATE|IP:198.51.100.7|At:1");
+        assert_eq!(recorded_outcome(tag, &f), "duplicate");
     }
 
     #[test]
