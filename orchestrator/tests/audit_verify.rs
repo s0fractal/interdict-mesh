@@ -143,3 +143,39 @@ fn verify_cli_retains_the_active_torn_tail_policy_without_modifying_bytes() {
     check(&path, 0, "OK");
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
+
+#[test]
+fn monitor_cli_renders_outcomes_and_shadow_gate_report() {
+    let path = path("outcomes-and-shadow-gate");
+    let mut log = AuditLog::open(&path).unwrap();
+    log.append(b"DYNAMIC_BLOCK_V4|IP:198.51.100.9|TTL:600s|Reason:detector: suricata: sid:9")
+        .unwrap();
+    log.append(
+        b"BLOCK_OUTCOME|IP:198.51.100.9|Dropped:15|Seconds:60|Cause:detector: suricata: sid:9",
+    )
+    .unwrap();
+    log.sync().unwrap();
+    drop(log);
+
+    let out_outcomes = Command::new(env!("CARGO_BIN_EXE_monitor"))
+        .arg("--outcomes")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert_eq!(out_outcomes.status.code(), Some(0), "{:?}", out_outcomes);
+    let text_outcomes = String::from_utf8(out_outcomes.stdout).unwrap();
+    assert!(text_outcomes.contains("suricata"), "{text_outcomes}");
+
+    let out_gate = Command::new(env!("CARGO_BIN_EXE_monitor"))
+        .arg("--regret")
+        .arg(&path)
+        .args(["--shadow-gate", "1", "1", "0/1"])
+        .output()
+        .unwrap();
+    assert_eq!(out_gate.status.code(), Some(0), "{:?}", out_gate);
+    let text_gate = String::from_utf8(out_gate.stdout).unwrap();
+    assert!(
+        text_gate.contains("ELIGIBLE") && text_gate.contains("suricata"),
+        "{text_gate}"
+    );
+}

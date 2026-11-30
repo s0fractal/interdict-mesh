@@ -44,7 +44,7 @@ P4. `main` захищено ruleset `protect-main` (обов'язкові CI-п�
 |---|---|---|
 | Фіксована точка: стан вузла сходиться зі станом мешу | Властивість: після будь-якої історії доставки (затримки, повтори, втрати, відкликання, плин часу) один раунд repair дає кожному вузлу точний вигляд кожного видавця і однакові блоки; другий раунд нічого не змінює (`one_repair_is_a_fixed_point_of_any_delivery_history`) | **зроблено** |
 | Цільова функція («здивування» як помилка передбачення) | **Жаль рішення** (regret), виміряний, не оптимізований: блок, який оператор зняв, поки той діяв, або який не відкинув жодного пакета (ADR-0014), — за джерелом. Частка жалю джерела — та сама цільова функція, якою потім можна оцінювати будь-яку адаптацію (T4–T5). Рахується з аудиту: `interdict-mon --regret` (зняте оператором рано / пізно, рецидив, холосте, відкликане, flush; поряд — відкинуті пакети, бо жаль без користі обманюється бездіяльністю) | **зроблено (вимір)**; поріг і ціна хибного блоку — рішення власників |
-| «Тінь → дія» як перехід з різниці потенціалів | Поступовий, але не імовірнісний: запланований прапорець «observe-source <ім'я>» — рішення нового детектора рахуються й аудитуються як «заблокував би», не застосовуються і не діляться; джерело переводять у дію, коли його жаль за N рішень нижчий за поріг, який задають власники | після вимірювання жалю |
+| «Тінь → дія» як перехід з різниці потенціалів | Поступовий, але не імовірнісний: арифметика оцінки готовності джерела без плаваючої коми й переповнення винесена в `common::shadow` (3 Kani-доведення: анти-Goodhart поріг користі, Rule 3 для `unknown`, точне `u128`-відношення) та підключена до `monitor --regret --shadow-gate`; автоматичного права блокування не додає — рішення про переведення джерела в дію лишається за власниками; прапорець `observe-source <ім'я>` на вузлі — окремий крок | **зроблено (оцінка готовності `common::shadow`)**; прапорець `observe-source` — після пілоту |
 | Аксіоми типами замість if-else | `ProtectionReason` і вичерпний `SourceRole`: `signal::target` читає роль, а не текст пояснення. `ProtectionTypes` перевіряє E0004 для нової причини без ролі й production-контекст без рядкового конструктора; явні рішення проходять позитивні контролі. Чинні діагностичні тексти й owner-pinned свідки збережені | **зроблено**, POLICY-T1 (#17, прийнято власником) |
 | Перколяція: поширення отруєного рішення мешем | Межа вже є (envelope, кворум для широких префіксів). Видимість, як для детекторів: `interdict_mesh_claims_total{issuer,result}`, алерт `InterdictPeerClaimSurge` | **зроблено (видимість)** |
 
@@ -112,10 +112,12 @@ native-NIC і не польовий пілот.
    digest plus one state copy. Now only the ids are taken under the lock, and the sorting, hashing
    and sending run off the tick. The longest tick at the claim bound fell to 0.172 s (measurement
    §3c). At every bound it is estimated at 0.36–0.42 s, within S7. **With a peer and lifted claims,
-   2026-11-07:** two meshed nodes, the measured one with its known claims full (its own and one
-   peer's whole share), its event ids, strikes, support and kernel map at their bounds and up to
-   128 697 lease records, while 16 detector connections a node lifted and replaced claims for 30
-   minutes: the longest tick over four runs was 0.328 s, none reached S7
+   2026-11-07:** two meshed nodes, the measured one driven to its known-claim (own and one peer's
+   whole share), event-id, strike and support bounds and up to 128 697 lease records while 16
+   detector connections a node lifted and replaced claims (kernel IPv4 map continuously at
+   65 426–65 536 over the 600 s `r2` hold, dipping to 31 248–38 199 after ~10 min of event-id
+   eviction during the 1 733–1 740 s recorded holds of `r1`/`r3`/`r4`; continuous 1 800 s full-map
+   saturation remains unverified): the longest tick over four runs was 0.328 s, none reached S7
    ([measurement](docs/measurements/2026-11-07-tick-at-every-bound/README.md)). The node's RSS went
    to 2.11 GB, over the RUNBOOK's 1.5 GiB (per-thread allocator arenas; RUNBOOK §4 now plans 2.2
    GiB). Left:

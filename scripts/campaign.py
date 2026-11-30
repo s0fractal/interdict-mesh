@@ -145,6 +145,10 @@ def main():
         return result.returncode
     path = args.output / 'report.json'
     receipt = json.loads(path.read_text())
+    if receipt.get('status') != 'LAUNCHING':
+        receipt.update(status='REFUSED_RESTARTED', restarted_unix=time.time(),
+                       previous_status=receipt.get('status'))
+        write(path, receipt); return 1
     if digest(args.binary) != receipt['binary_sha256'] or digest(args.monitor) != receipt['monitor_sha256']:
         receipt['status'] = 'REFUSED_CHANGED_BINARY'; write(path, receipt); return 1
     plan = plan_of(receipt)
@@ -155,7 +159,12 @@ def main():
     for step in plan:
         if git('rev-parse', 'HEAD') != receipt['source_commit'] or digest(ROOT / 'bench/mesh.sh') != receipt['bench_sha256']:
             receipt['status'] = 'REFUSED_CHANGED_EXPERIMENT'; write(path, receipt); return 1
-        out = args.output / step['name']; out.mkdir(mode=0o700)
+        out = args.output / step['name']
+        if out.exists():
+            receipt.update(status='REFUSED_RESTARTED', restarted_phase=step['name'],
+                           restarted_unix=time.time())
+            write(path, receipt); return 1
+        out.mkdir(mode=0o700)
         phase = {'name': step['name'], 'minutes': step['minutes'], 'status': 'RUNNING', 'started_unix': time.time()}
         receipt['phases'].append(phase); receipt['status'] = 'RUNNING'; write(path, receipt)
         with (out / 'console.log').open('wb') as log:

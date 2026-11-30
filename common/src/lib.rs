@@ -554,6 +554,7 @@ pub mod tcp_flags {
 pub mod canonical;
 pub mod lease;
 pub mod replay;
+pub mod shadow;
 pub mod storm;
 pub mod wire;
 

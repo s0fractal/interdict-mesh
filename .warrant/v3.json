@@ -31,6 +31,9 @@
  "repository": "s0fractal/interdict-mesh",
  "trust": {
   "keys": {
+   "antigravity": [
+    "90cff776932c2d682ea028b6017dc5f1f9206b4d34b880e85400d63dad16569e"
+   ],
    "claude": [
     "fc176e4bca9372cb329650c804f700079d5b283839a51671c3fd662df3f6ca57"
    ],

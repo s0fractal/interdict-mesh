@@ -170,10 +170,11 @@ What to plan with:
   [measurement](measurements/2026-11-06-tick-at-bounds/README.md) §4: a node at its claim bound
   rose to 733 MB). Elsewhere that is about 4.3 times the state file's size. A table that does not
   change hands nothing over.
-- **Measured in a two-node mesh, plan 2.2 GiB.** Two nodes with every table a running node
-  reaches at its bound (claims, own and one peer's whole share; event ids, strikes, support; the
-  kernel map and pending blocks; leases), 16 detector connections each retracting and replacing
-  claims for 30 minutes, reached 1.69–1.75 GB (the measured node) and 2.01–2.11 GB (its peer)
+- **Measured in a two-node mesh, plan 2.2 GiB.** Two nodes driven to their known-claim, event-id,
+  strike and support bounds (with active IPv4 blocks continuously at 65 426–65 536 across the 600 s
+  `r2` hold, and dipping to 31 248–38 199 after ~10 min of event-id eviction during the 1 733–1 740 s
+  recorded holds of `r1`/`r3`/`r4`), 16 detector connections each retracting and replacing claims,
+  reached 1.69–1.75 GB (the measured node) and 2.01–2.11 GB (its peer)
   ([measurement](measurements/2026-11-07-tick-at-every-bound/README.md)). That is over the sum
   above: glibc gives each thread that allocates its own arena and keeps what it frees there. With
   `MALLOC_ARENA_MAX=2` in the unit's environment the same runs stayed at 0.78–0.82 GB, but the

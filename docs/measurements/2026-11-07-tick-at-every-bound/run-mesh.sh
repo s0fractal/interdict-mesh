@@ -53,10 +53,10 @@ python3 "$DRIVE" --socket "$OUT/a/ipc.sock" --metrics http://127.0.0.1:9471/metr
     --out "$OUT/a/sampled" --conns 0 --max-seconds "$((HOLD + 400))" &
 SAMPLER=$!
 python3 "$DRIVE" --socket "$OUT/b/ipc.sock" --metrics http://127.0.0.1:9472/metrics --pid "$B" \
-    --out "$OUT/b/driven" --hold "$HOLD" --churn "$CHURN_B" --conns "$CONNS" --first 12.0.0.0 &
+    --out "$OUT/b/driven" --hold "$HOLD" --max-seconds "$((HOLD + 400))" --churn "$CHURN_B" --conns "$CONNS" --first 12.0.0.0 &
 DRIVE_B=$!
 python3 "$DRIVE" --socket "$OUT/a/ipc.sock" --metrics http://127.0.0.1:9471/metrics --pid "$A" \
-    --out "$OUT/a/driven" --hold "$HOLD" --churn "$CHURN_A" --conns "$CONNS"
+    --out "$OUT/a/driven" --hold "$HOLD" --max-seconds "$((HOLD + 400))" --churn "$CHURN_A" --conns "$CONNS"
 wait "$DRIVE_B"
 kill "$SAMPLER" 2>/dev/null || true; wait "$SAMPLER" 2>/dev/null || true
 curl -s http://127.0.0.1:9471/metrics >"$OUT/a/final-metrics.txt"

@@ -365,6 +365,13 @@ struct Regret {
     expired: u64,
     /// Ended otherwise (quorum, envelope, protected set, a newer decision, a restart).
     other: u64,
+    /// Disjoint 3-way partition of `blocks` for `common::shadow::evaluate`:
+    /// operator-corrected (`lifted_early`, `flushed`, `protected`) or `Dropped:0`.
+    shadow_regret: u64,
+    /// Uncorrected blocks with `Dropped:unknown`.
+    shadow_unknown: u64,
+    /// Uncorrected blocks confirmed to have dropped `>= 1` packet.
+    shadow_useful: u64,
 }
 
 fn regret<'a>(records: impl Iterator<Item = (u64, &'a str)>) -> Vec<(String, Regret)> {
@@ -429,11 +436,13 @@ fn regret<'a>(records: impl Iterator<Item = (u64, &'a str)>) -> Vec<(String, Reg
                     Some(n) => s.packets += n,
                     None => s.unknown += 1,
                 }
+                let mut corrected = false;
                 match ended.remove(&ip).filter(|(_, when)| *when >= since) {
                     Some((Ended::OperatorLift, when)) => {
                         let ttl = decided.get(&ip).and_then(|(ttl, _)| *ttl);
                         if ttl.is_none_or(|ttl| seconds.saturating_mul(2000) < ttl) {
                             s.lifted_early += 1;
+                            corrected = true;
                         } else {
                             s.lifted_late += 1;
                         }
@@ -441,16 +450,27 @@ fn regret<'a>(records: impl Iterator<Item = (u64, &'a str)>) -> Vec<(String, Reg
                     }
                     Some((Ended::SourceRetraction, _)) => s.retracted += 1,
                     Some((Ended::Expired, _)) => s.expired += 1,
-                    Some((Ended::Protected, _)) => s.protected += 1,
+                    Some((Ended::Protected, _)) => {
+                        s.protected += 1;
+                        corrected = true;
+                    }
                     None if flushed_at.is_some_and(|(f, all)| {
                         f >= since
                             && at.saturating_sub(f) <= FLUSH_WINDOW_MS
                             && flush_releases(all, &cause)
                     }) =>
                     {
-                        s.flushed += 1
+                        s.flushed += 1;
+                        corrected = true;
                     }
                     None => s.other += 1,
+                }
+                if corrected || dropped == Some(0) {
+                    s.shadow_regret += 1;
+                } else if dropped.is_none() {
+                    s.shadow_unknown += 1;
+                } else {
+                    s.shadow_useful += 1;
                 }
             }
             _ => {}
@@ -478,18 +498,93 @@ fn chain_records(path: &str) -> Result<Vec<(u64, String)>, String> {
     Ok(records)
 }
 
-/// `monitor --regret [path]`: by source, what its blocks became; corrections by the operator
-/// and blocks that did nothing, beside the packets they dropped. Measured, not a verdict.
-fn regret_report(path: &str) -> ! {
-    let records = match chain_records(path) {
+impl Regret {
+    fn shadow_counts(&self) -> common::shadow::ShadowCounts {
+        common::shadow::ShadowCounts {
+            blocks: self.blocks,
+            regret_blocks: self.shadow_regret,
+            unknown_blocks: self.shadow_unknown,
+            useful_blocks: self.shadow_useful,
+        }
+    }
+}
+
+/// Parse `[path] [--shadow-gate MIN_DECISIONS MIN_USEFUL NUM/DEN]` after `--regret`.
+fn parse_regret_args(
+    args: &[String],
+) -> Result<(String, Option<common::shadow::ShadowPolicy>), String> {
+    let mut path: Option<String> = None;
+    let mut gate: Option<common::shadow::ShadowPolicy> = None;
+    let mut i = 2usize;
+    while let Some(arg) = args.get(i) {
+        if arg == "--shadow-gate" {
+            if gate.is_some() {
+                return Err("--shadow-gate given more than once".to_string());
+            }
+            let min_dec = args
+                .get(i + 1)
+                .ok_or_else(|| "usage: --shadow-gate MIN_DECISIONS MIN_USEFUL NUM/DEN".to_string())?
+                .parse::<u64>()
+                .map_err(|_| "MIN_DECISIONS must be an unsigned integer".to_string())?;
+            let min_use = args
+                .get(i + 2)
+                .ok_or_else(|| "usage: --shadow-gate MIN_DECISIONS MIN_USEFUL NUM/DEN".to_string())?
+                .parse::<u64>()
+                .map_err(|_| "MIN_USEFUL must be an unsigned integer".to_string())?;
+            let ratio = args.get(i + 3).ok_or_else(|| {
+                "usage: --shadow-gate MIN_DECISIONS MIN_USEFUL NUM/DEN".to_string()
+            })?;
+            let (num_s, den_s) = ratio
+                .split_once('/')
+                .ok_or_else(|| "ratio must be NUM/DEN".to_string())?;
+            let num = num_s
+                .parse::<u64>()
+                .map_err(|_| "NUM must be an unsigned integer".to_string())?;
+            let den = den_s
+                .parse::<u64>()
+                .map_err(|_| "DEN must be an unsigned integer".to_string())?;
+            let pol = common::shadow::ShadowPolicy {
+                min_decisions: min_dec,
+                min_useful_blocks: min_use,
+                max_regret_num: num,
+                max_regret_den: den,
+            };
+            if !common::shadow::valid_policy(pol) {
+                return Err(
+                    "invalid shadow policy: require MIN_DECISIONS>=1, MIN_USEFUL>=1, 0<=NUM<=DEN, DEN>=1"
+                        .to_string(),
+                );
+            }
+            gate = Some(pol);
+            i += 4;
+        } else if !arg.starts_with('-') && path.is_none() {
+            path = Some(arg.clone());
+            i += 1;
+        } else {
+            return Err(format!("unexpected argument: {arg}"));
+        }
+    }
+    Ok((path.unwrap_or_else(|| DB_FILE.to_string()), gate))
+}
+
+fn run_regret_report(args: &[String], out: &mut impl Write, err: &mut impl Write) -> i32 {
+    let (path, gate) = match parse_regret_args(args) {
+        Ok(parsed) => parsed,
+        Err(why) => {
+            let _ = writeln!(err, "no regret report: {why}");
+            return 2;
+        }
+    };
+    let records = match chain_records(&path) {
         Ok(records) => records,
         Err(why) => {
-            eprintln!("no regret report: {}", why);
-            std::process::exit(1);
+            let _ = writeln!(err, "no regret report: {why}");
+            return 1;
         }
     };
     let rows = regret(records.iter().map(|(at, t)| (*at, t.as_str())));
-    println!(
+    let _ = writeln!(
+        out,
         "{:>7} {:>7} {:>11} {:>8} {:>7} {:>8} {:>8} {:>9} {:>8} {:>9} {:>6}  source",
         "blocks",
         "idle %",
@@ -503,8 +598,9 @@ fn regret_report(path: &str) -> ! {
         "protected",
         "other"
     );
-    for (source, r) in rows {
-        println!(
+    for (source, r) in &rows {
+        let _ = writeln!(
+            out,
             "{:>7} {:>6.0}% {:>11} {:>8} {:>7} {:>8} {:>8} {:>9} {:>8} {:>9} {:>6}  {}",
             r.blocks,
             100.0 * r.idle as f64 / r.blocks.max(1) as f64,
@@ -520,11 +616,50 @@ fn regret_report(path: &str) -> ! {
             source
         );
     }
-    println!(
+    let _ = writeln!(
+        out,
         "lifted: by the operator in the first half of the block's duration (a correction); late:\n\
          after it (often a cleanup). Regret is a lower bound: harm nobody reported is not here."
     );
-    std::process::exit(0)
+    if let Some(pol) = gate {
+        let _ = writeln!(
+            out,
+            "\nshadow-to-action gate (min_decisions={}, min_useful={}, max_regret={}/{}):",
+            pol.min_decisions, pol.min_useful_blocks, pol.max_regret_num, pol.max_regret_den
+        );
+        let _ = writeln!(
+            out,
+            "{:>7} {:>8} {:>8} {:>8}  {:<22}  source",
+            "blocks", "useful", "regret", "unknown", "verdict"
+        );
+        for (source, r) in &rows {
+            let counts = r.shadow_counts();
+            let verdict = common::shadow::evaluate(pol, counts);
+            let _ = writeln!(
+                out,
+                "{:>7} {:>8} {:>8} {:>8}  {:<22}  {}",
+                counts.blocks,
+                counts.useful_blocks,
+                counts.regret_blocks,
+                counts.unknown_blocks,
+                verdict.as_str(),
+                source
+            );
+        }
+        let _ = writeln!(
+            out,
+            "advisory only: promotion from observe to active blocking requires an explicit owner change."
+        );
+    }
+    0
+}
+
+/// `monitor --regret [path] [--shadow-gate MIN_DECISIONS MIN_USEFUL NUM/DEN]`: by source, what its
+/// blocks became; corrections by the operator and blocks that did nothing, beside the packets they
+/// dropped. Measured, not an automatic authority change.
+fn regret_report(args: &[String]) -> ! {
+    let code = run_regret_report(args, &mut io::stdout(), &mut io::stderr());
+    std::process::exit(code)
 }
 
 fn main() -> io::Result<()> {
@@ -533,7 +668,7 @@ fn main() -> io::Result<()> {
         Some("--verify") => verify(args.get(2).map(String::as_str).unwrap_or(DB_FILE)),
         Some("--dump") => dump(args.get(2).map(String::as_str).unwrap_or(DB_FILE)),
         Some("--outcomes") => outcomes(args.get(2).map(String::as_str).unwrap_or(DB_FILE)),
-        Some("--regret") => regret_report(args.get(2).map(String::as_str).unwrap_or(DB_FILE)),
+        Some("--regret") => regret_report(&args),
         _ => {}
     }
 
@@ -1122,5 +1257,218 @@ mod tests {
             "a record without a cause still counts"
         );
         assert_eq!(rows.iter().map(|r| r.1.blocks).sum::<u64>(), 4);
+    }
+
+    #[test]
+    fn shadow_gate_partitions_outcomes_without_double_counting_and_judges_sources() {
+        let records = [
+            // 1. Idle AND lifted early: must count once in shadow_regret, keeping partition exact.
+            (0, decision("198.51.100.1", "600s", "suricata: sid:1")),
+            (
+                10 * S,
+                "OPERATOR_UNBAN_V4|IP:198.51.100.1|Claims:1|At:10000".to_string(),
+            ),
+            (
+                11 * S,
+                outcome("198.51.100.1", "0", 10, "detector: suricata: sid:1"),
+            ),
+            // 2. Lifted early WITH drops: still shadow_regret (operator correction).
+            (12 * S, decision("198.51.100.2", "600s", "suricata: sid:1")),
+            (
+                15 * S,
+                "OPERATOR_UNBAN_V4|IP:198.51.100.2|Claims:1|At:15000".to_string(),
+            ),
+            (
+                16 * S,
+                outcome("198.51.100.2", "10", 4, "detector: suricata: sid:1"),
+            ),
+            // 3. Released protected WITH drops: shadow_regret.
+            (17 * S, decision("198.51.100.3", "600s", "suricata: sid:1")),
+            (
+                18 * S,
+                "BLOCK_RELEASED_PROTECTED|IP:198.51.100.3".to_string(),
+            ),
+            (
+                19 * S,
+                outcome("198.51.100.3", "8", 2, "detector: suricata: sid:1"),
+            ),
+            // 4. Idle WITHOUT correction: shadow_regret.
+            (
+                20 * S,
+                outcome("198.51.100.5", "0", 60, "detector: suricata: sid:1"),
+            ),
+            // 5. Confirmed useful drops without correction -> shadow_useful.
+            (
+                21 * S,
+                outcome("198.51.100.6", "25", 60, "detector: suricata: sid:1"),
+            ),
+            (
+                22 * S,
+                outcome("198.51.100.7", "12", 60, "detector: suricata: sid:1"),
+            ),
+            // 6. Uncorrected unknown drops -> shadow_unknown.
+            (
+                23 * S,
+                outcome("198.51.100.8", "unknown", 60, "detector: suricata: sid:1"),
+            ),
+            // 7. Flushed WITH drops (placed last so real-time AuditLog append doesn't flush 5..8): shadow_regret.
+            (30 * S, decision("198.51.100.4", "600s", "suricata: sid:1")),
+            (31 * S, "OPERATOR_FLUSH|Released:1".to_string()),
+            (
+                32 * S,
+                outcome("198.51.100.4", "9", 2, "detector: suricata: sid:1"),
+            ),
+        ];
+        let rows = regret(records.iter().map(|(at, t)| (*at, t.as_str())));
+        let c = row(&rows, "suricata").shadow_counts();
+        assert_eq!(
+            (c.blocks, c.regret_blocks, c.unknown_blocks, c.useful_blocks),
+            (8, 5, 1, 2)
+        );
+        assert!(common::shadow::valid_counts(c));
+        let strict = common::shadow::ShadowPolicy {
+            min_decisions: 8,
+            min_useful_blocks: 2,
+            max_regret_num: 5,
+            max_regret_den: 8,
+        };
+        assert_eq!(
+            common::shadow::evaluate(strict, c),
+            common::shadow::ShadowVerdict::RegretExceeded,
+            "5 regret + 1 unknown = 6/8 > 5/8"
+        );
+        let six_eighths = common::shadow::ShadowPolicy {
+            max_regret_num: 6,
+            ..strict
+        };
+        assert_eq!(
+            common::shadow::evaluate(six_eighths, c),
+            common::shadow::ShadowVerdict::Eligible
+        );
+
+        // CLI parser validates flags, defaults, and rejects malformed ratios/policies.
+        let s = |v: &[&str]| -> Vec<String> { v.iter().map(|x| (*x).to_string()).collect() };
+        assert_eq!(
+            parse_regret_args(&s(&["monitor", "--regret"])).unwrap(),
+            (DB_FILE.to_string(), None)
+        );
+        assert_eq!(
+            parse_regret_args(&s(&[
+                "monitor",
+                "--regret",
+                "--shadow-gate",
+                "10",
+                "2",
+                "1/5",
+                "/tmp/a.log"
+            ]))
+            .unwrap(),
+            (
+                "/tmp/a.log".to_string(),
+                Some(common::shadow::ShadowPolicy {
+                    min_decisions: 10,
+                    min_useful_blocks: 2,
+                    max_regret_num: 1,
+                    max_regret_den: 5,
+                })
+            )
+        );
+        for bad in [
+            &["monitor", "--regret", "--unknown"][..],
+            &["monitor", "--regret", "/a", "/b"],
+            &["monitor", "--regret", "--shadow-gate"],
+            &["monitor", "--regret", "--shadow-gate", "10"],
+            &["monitor", "--regret", "--shadow-gate", "10", "2"],
+            &["monitor", "--regret", "--shadow-gate", "x", "2", "1/5"],
+            &["monitor", "--regret", "--shadow-gate", "10", "x", "1/5"],
+            &["monitor", "--regret", "--shadow-gate", "10", "2", "15"],
+            &["monitor", "--regret", "--shadow-gate", "10", "2", "x/5"],
+            &["monitor", "--regret", "--shadow-gate", "10", "2", "1/x"],
+            &["monitor", "--regret", "--shadow-gate", "0", "2", "1/5"],
+            &[
+                "monitor",
+                "--regret",
+                "--shadow-gate",
+                "10",
+                "2",
+                "1/5",
+                "--shadow-gate",
+                "10",
+                "2",
+                "1/5",
+            ],
+        ] {
+            assert!(parse_regret_args(&s(bad)).is_err(), "accepted {bad:?}");
+        }
+
+        // End-to-end report runner exercises exit codes and rendered shadow-gate table.
+        let dir =
+            std::env::temp_dir().join(format!("sokol-regret-gate-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log_path = dir.join("audit.log");
+        let log_str = log_path.to_str().unwrap();
+
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(
+            run_regret_report(
+                &s(&["monitor", "--regret", "--unknown"]),
+                &mut out,
+                &mut err
+            ),
+            2
+        );
+        assert!(String::from_utf8(err).unwrap().contains("no regret report"));
+
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(
+            run_regret_report(&s(&["monitor", "--regret", log_str]), &mut out, &mut err),
+            1
+        );
+        assert!(String::from_utf8(err).unwrap().contains("no regret report"));
+
+        let mut audit = common::audit_log::AuditLog::open(&log_path).unwrap();
+        for (_, rec) in &records {
+            audit.append(rec.as_bytes()).unwrap();
+        }
+        audit.sync().unwrap();
+        drop(audit);
+
+        let (mut out_plain, mut err_plain) = (Vec::new(), Vec::new());
+        assert_eq!(
+            run_regret_report(
+                &s(&["monitor", "--regret", log_str]),
+                &mut out_plain,
+                &mut err_plain
+            ),
+            0
+        );
+        let plain = String::from_utf8(out_plain).unwrap();
+        assert!(err_plain.is_empty());
+        assert!(plain.contains("suricata") && !plain.contains("shadow-to-action gate"));
+
+        let (mut out_gate, mut err_gate) = (Vec::new(), Vec::new());
+        assert_eq!(
+            run_regret_report(
+                &s(&[
+                    "monitor",
+                    "--regret",
+                    log_str,
+                    "--shadow-gate",
+                    "8",
+                    "2",
+                    "6/8"
+                ]),
+                &mut out_gate,
+                &mut err_gate
+            ),
+            0
+        );
+        let gated = String::from_utf8(out_gate).unwrap();
+        assert!(err_gate.is_empty());
+        assert!(gated
+            .contains("shadow-to-action gate (min_decisions=8, min_useful=2, max_regret=6/8):"));
+        assert!(gated.contains("ELIGIBLE") && gated.contains("advisory only:"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
