@@ -76,7 +76,68 @@ for id in $(echo "$spans" | grep -oxE '[a-z_]+::proofs::[a-z0-9_]+' | sed 's/.*:
 done
 # Flags: a span that runs a tracked script (`scripts/campaign.py --profile`, `drive.py --churn`)
 # cites that script's flag, which must appear in it; any other flag is a binary's or an external
-# tool's (scripts/span-flags.py).
+# tool's. SPAN_FLAGS reads spans on stdin and prints `FILE<TAB>--flag` per flag: FILE is the
+# tracked script the span runs (its first word after VAR=value, sudo, env and an interpreter,
+# as a tracked path or the basename of exactly one tracked file), `-` when it names none (a bare
+# flag, a node binary, cargo, gh, pip, a retired script). It lives here, not in a file of its
+# own: a new Python file beside the pinned scripts is an owner path for the merge gate.
+# shellcheck disable=SC2016
+SPAN_FLAGS='import re
+import subprocess
+import sys
+from pathlib import PurePosixPath
+
+INTERPRETERS = {'"'"'python3'"'"', '"'"'python'"'"', '"'"'bash'"'"', '"'"'sh'"'"'}
+PREFIXES = {'"'"'sudo'"'"', '"'"'env'"'"'}
+FLAG = re.compile(r'"'"'(?:^|\s)(--[a-z][a-z0-9-]+)'"'"')
+
+
+def tracked() -> tuple[set[str], dict[str, list[str]]]:
+    files = subprocess.run(['"'"'git'"'"', '"'"'ls-files'"'"'], capture_output=True, text=True,
+                           check=True).stdout.split()
+    by_name: dict[str, list[str]] = {}
+    for f in files:
+        by_name.setdefault(PurePosixPath(f).name, []).append(f)
+    return set(files), by_name
+
+
+def command(span: str) -> str | None:
+    words = span.split()
+    while words and (words[0] in PREFIXES or re.fullmatch(r'"'"'[A-Za-z_][A-Za-z0-9_]*=\S*'"'"', words[0])):
+        words = words[1:]
+    if len(words) > 1 and words[0] in INTERPRETERS and not words[1].startswith('"'"'-'"'"'):
+        words = words[1:]
+    return words[0] if words else None
+
+
+def owner(span: str, files: set[str], by_name: dict[str, list[str]]) -> str:
+    word = command(span)
+    if word is None or word.startswith('"'"'-'"'"'):
+        return '"'"'-'"'"'
+    path = word.removeprefix('"'"'./'"'"')
+    if path in files:
+        return path
+    if '"'"'/'"'"' not in path and len(by_name.get(path, [])) == 1:
+        return by_name[path][0]
+    return '"'"'-'"'"'
+
+
+def main() -> int:
+    files, by_name = tracked()
+    for span in sys.stdin.read().splitlines():
+        flags = FLAG.findall(span)
+        if not flags:
+            continue
+        file = owner(span, files, by_name)
+        for flag in flags:
+            print(f'"'"'{file}\t{flag}'"'"')
+    return 0
+
+
+if __name__ == '"'"'__main__'"'"':
+    sys.exit(main())
+'
+
 while IFS=$'\t' read -r owner f; do
     [ -n "$f" ] || continue
     n_flags=$((n_flags + 1))
@@ -85,7 +146,7 @@ while IFS=$'\t' read -r owner f; do
         continue
     fi
     grep -qx -- "$f" <<<"$flags" || grep -qw -- "$f" <<<"$EXTERNAL_FLAGS" || bad "flag $f is cited but no binary declares it"
-done < <(echo "$spans" | python3 scripts/span-flags.py | sort -u)
+done < <(echo "$spans" | python3 -c "$SPAN_FLAGS" | sort -u)
 for a in $(grep -ohE 'ADR-0[0-9]{3}' "${DOCS[@]}" | sort -u); do
     n_adrs=$((n_adrs + 1))
     ls docs/adr/"${a#ADR-}"-*.md >/dev/null 2>&1 || bad "$a is cited but docs/adr has no such record"

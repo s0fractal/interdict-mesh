@@ -138,7 +138,7 @@ class FormerPrefix(unittest.TestCase):
 
 
 class ScriptFlags(unittest.TestCase):
-    """A flag cited after a tracked script's name belongs to that script (scripts/span-flags.py).
+    """A flag cited after a tracked script's name belongs to that script (SPAN_FLAGS in scripts/check-claims.sh).
     The check tested every flag against the Rust binaries alone, so a measurement citing its own
     driver's flag failed unless the flag joined the external list (review 2026-11-30)."""
 
