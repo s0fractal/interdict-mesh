@@ -136,5 +136,53 @@ class Plan(unittest.TestCase):
         self.assertIsNone(campaign.plan_of({'campaign': 'other', 'plan': campaign.PROFILES['rc1']}))
 
 
+class WorkerRestart(unittest.TestCase):
+    """Issue #65: a restarted --worker (e.g. needrestart) must record REFUSED_RESTARTED, never crash leaving RUNNING."""
+
+    def _run_worker(self, initial_status='RUNNING', create_phase_dir=True):
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bin_p = root / 'orchestrator'; bin_p.write_bytes(b'bin')
+            mon_p = root / 'monitor'; mon_p.write_bytes(b'mon')
+            out_p = root / 'out'; out_p.mkdir()
+            if create_phase_dir:
+                (out_p / 'chaos').mkdir(mode=0o700)
+            receipt = {
+                'profile': 'sokol.vm-campaign.v2',
+                'campaign': 'rc1',
+                'status': initial_status,
+                'source_commit': 'deadbeef',
+                'bench_sha256': campaign.digest(campaign.ROOT / 'bench/mesh.sh'),
+                'binary_sha256': campaign.digest(bin_p),
+                'monitor_sha256': campaign.digest(mon_p),
+                'plan': campaign.PROFILES['rc1'],
+                'phases': [{'name': 'chaos', 'minutes': 60, 'status': 'RUNNING'}],
+            }
+            (out_p / 'report.json').write_text(json.dumps(receipt))
+            argv = ['campaign.py', '--worker', '--binary', str(bin_p), '--monitor', str(mon_p), '--output', str(out_p)]
+            vm_ok = subprocess.CompletedProcess(['systemd-detect-virt', '--vm'], 0, stdout='kvm\n', stderr='')
+            with mock.patch.object(campaign.sys, 'argv', argv), \
+                 mock.patch.object(campaign.platform, 'system', return_value='Linux'), \
+                 mock.patch.object(campaign.os, 'geteuid', return_value=0), \
+                 mock.patch.object(campaign.subprocess, 'run', return_value=vm_ok), \
+                 mock.patch.object(campaign, 'git', return_value='deadbeef'):
+                rc = campaign.main()
+            return rc, json.loads((out_p / 'report.json').read_text())
+
+    def test_restarted_worker_with_running_receipt_writes_refused_restarted(self):
+        rc, saved = self._run_worker(initial_status='RUNNING', create_phase_dir=True)
+        self.assertEqual(rc, 1)
+        self.assertEqual(saved['status'], 'REFUSED_RESTARTED')
+        self.assertEqual(saved['previous_status'], 'RUNNING')
+
+    def test_worker_finding_existing_phase_dir_writes_refused_restarted_not_file_exists_error(self):
+        rc, saved = self._run_worker(initial_status='LAUNCHING', create_phase_dir=True)
+        self.assertEqual(rc, 1)
+        self.assertEqual(saved['status'], 'REFUSED_RESTARTED')
+        self.assertEqual(saved['restarted_phase'], 'chaos')
+
+
 if __name__ == '__main__':
     unittest.main()

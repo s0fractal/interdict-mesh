@@ -413,6 +413,12 @@ unsafe impl Pod for BpfPacketStats {}
 /// product had one (ADR-0034).
 const XDP_PROGRAM: &str = "xdp_interdict";
 
+/// The audit record of block outcomes the table dropped past its bound, if any: a reader of
+/// the chain must know they are missing, not judge a source on the rest (monitor's gate).
+fn outcomes_lost_record(dropped: u64) -> Option<String> {
+    (dropped > 0).then(|| format!("OUTCOMES_LOST|Dropped:{dropped}"))
+}
+
 #[derive(Parser, Debug)]
 #[command(
     author,
@@ -2111,16 +2117,29 @@ async fn main() -> Result<(), anyhow::Error> {
                     added, removed
                 ));
                 let current = policy.current();
-                let released = table.recheck(
-                    |net| current.check_net(net).is_ok(),
-                    block_table::local_ms(),
-                );
-                for net in released {
+                let at = block_table::local_ms();
+                let (released, suspended) =
+                    table.recheck_suspending(|net| current.check_net(net).is_ok(), at);
+                for net in suspended {
+                    // `At:` on the table's clock, as every operator correction: monitor's gate
+                    // dates it against the outcome's Applied..Removed. A kernel entry that could
+                    // not be removed yet is retried; the claims stopped counting either way.
+                    let kernel = if released.contains(&net) {
+                        "removed"
+                    } else {
+                        "pending"
+                    };
                     log::warn!(
-                        "[BlockPolicy] Block of {} released: it is protected now",
-                        show(&net)
+                        "[BlockPolicy] Block of {} released: it is protected now (kernel {})",
+                        show(&net),
+                        kernel
                     );
-                    db.append(format!("BLOCK_RELEASED_PROTECTED|IP:{}", show(&net)));
+                    db.append(format!(
+                        "BLOCK_RELEASED_PROTECTED|IP:{}|At:{}|Kernel:{}",
+                        show(&net),
+                        at,
+                        kernel
+                    ));
                 }
                 drop(table);
                 last = view;
@@ -2249,10 +2268,12 @@ async fn main() -> Result<(), anyhow::Error> {
                     );
                     // Cause last: it is free text (with any '|' replaced, the field separator).
                     sntl_db.append(format!(
-                        "BLOCK_OUTCOME|IP:{}|Dropped:{}|Seconds:{}|Cause:{}",
+                        "BLOCK_OUTCOME|IP:{}|Dropped:{}|Seconds:{}|Applied:{}|Removed:{}|Cause:{}",
                         show(&o.net),
                         hits,
                         seconds,
+                        o.applied_ms,
+                        o.removed_ms,
                         o.cause.replace('|', "/")
                     ));
                     match o.hits {
@@ -2265,6 +2286,9 @@ async fn main() -> Result<(), anyhow::Error> {
                     }
                 }
                 outcome_stats.dropped += outcomes_dropped;
+                if let Some(record) = outcomes_lost_record(outcomes_dropped) {
+                    sntl_db.append(record);
+                }
 
                 // ADR-4: this node's decisions and lifts survive a restart (<= 1 tick plus two
                 // writes for detector decisions; operator decisions are written before they are
@@ -2591,6 +2615,15 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn dropped_outcomes_are_recorded_and_none_is_no_record() {
+        assert_eq!(outcomes_lost_record(0), None);
+        assert_eq!(
+            outcomes_lost_record(1).as_deref(),
+            Some("OUTCOMES_LOST|Dropped:1")
+        );
+    }
 
     #[test]
     fn a_storm_threshold_outside_zero_to_one_is_refused_at_startup() {

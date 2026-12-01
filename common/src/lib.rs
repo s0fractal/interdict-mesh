@@ -556,6 +556,7 @@ pub mod canonical;
 pub mod civil;
 pub mod lease;
 pub mod replay;
+pub mod shadow;
 pub mod storm;
 pub mod wire;
 
