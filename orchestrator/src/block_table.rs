@@ -796,6 +796,7 @@ impl<B: Blocklist> BlockTable<B> {
     }
 
     /// Whether this node's own claims are offered to the mesh.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn shares_own(&self) -> bool {
         self.share_own
     }
@@ -7915,5 +7916,35 @@ mod source_mode_tests {
         assert!(t.offers_own(net("203.0.113.7"), T0 + 2 * S));
         t.set_share_own(false);
         assert!(!t.offers_own(net("203.0.113.7"), T0 + 2 * S));
+    }
+
+    #[test]
+    fn an_unnamed_reason_on_a_full_target_joins_the_slot_its_eviction_made() {
+        let mut t = moded();
+        let target = "203.0.113.7";
+        for i in 1..=MAX_SUPPORT_PER_TARGET {
+            signal_from(
+                &mut t,
+                "crowdsec",
+                Some(&i.to_string()),
+                target,
+                T0,
+                60 + i as u64,
+            );
+        }
+        assert!(reasons(&t, target).iter().all(|(id, _)| *id));
+        signal_from(&mut t, "ids", None, target, T0 + S, 600);
+        let list = reasons(&t, target);
+        assert_eq!(list.len(), MAX_SUPPORT_PER_TARGET, "{list:?}");
+        assert_eq!(
+            list.iter().filter(|(id, _)| !id).count(),
+            1,
+            "one anonymous slot"
+        );
+        assert_eq!(
+            observing(&t, target),
+            Some(false),
+            "it keeps the dropping source"
+        );
     }
 }
