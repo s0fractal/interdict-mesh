@@ -795,12 +795,6 @@ impl<B: Blocklist> BlockTable<B> {
         self.share_own = share;
     }
 
-    /// Whether this node's own claims are offered to the mesh.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn shares_own(&self) -> bool {
-        self.share_own
-    }
-
     /// Sets each named source's mode and the mode of every other source (ADR-0035). At most
     /// MAX_SOURCE_NAMES names, distinct; refused otherwise, with nothing changed. Kernel
     /// entries follow at their next reconcile; the node sets this once, before it restores.
