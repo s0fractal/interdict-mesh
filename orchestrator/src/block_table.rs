@@ -7935,7 +7935,9 @@ mod source_mode_tests {
         assert!(reasons(&t, target).iter().all(|(id, _)| *id));
         signal_from(&mut t, "ids", None, target, T0 + S, 600);
         let list = reasons(&t, target);
-        assert_eq!(list.len(), MAX_SUPPORT_PER_TARGET, "{list:?}");
+        // Eviction makes room by turning the earliest-ending reasons into the anonymous slot;
+        // the new reason joins that slot instead of adding a second one.
+        assert_eq!(list.len(), MAX_SUPPORT_PER_TARGET - 1, "{list:?}");
         assert_eq!(
             list.iter().filter(|(id, _)| !id).count(),
             1,
