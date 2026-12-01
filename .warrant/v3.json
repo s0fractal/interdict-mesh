@@ -21,6 +21,15 @@
    "pr/owner": [
     "s0fractal"
    ],
+   "roadmap/acceptor": [
+    "antigravity",
+    "codex"
+   ],
+   "roadmap/owner": [
+    "claude",
+    "codex",
+    "s0fractal"
+   ],
    "schema/author": [
     "claude",
     "codex"
