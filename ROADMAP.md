@@ -1,241 +1,37 @@
-# interdict-mesh: production roadmap
+# interdict-mesh: roadmap
 
-**Оновлено:** 2026-10-12. **Початкова лабораторна база:** `a313062`.
-**Статус:** рекомендована стратегія, що потребує прийняття відповідальними за deployment.
-Основний вектор — **production grade для визначеного профілю**. Другорядний — живість:
-завершення реакцій, відновлення корисного обміну та пам'ять наслідків.
+The roadmap is a set of records in the review store (`.warrant/records.jsonl`), not this file. Since 2026-12-01 its
+goals are `goal@1` records and the work they need is `obligation@2` records, as in warrant and minds:
 
-## Рішення про наступну роботу — 2026-10-05
+```shell
+warrant roadmap view         # the goals and their obligations, with each one's state and reliance
+warrant roadmap reconcile    # where the plan and the merged work parted: the items a sweep decides
+```
 
-[ADR-0020](docs/adr/0020-flowspec-profile-and-backend.md) фіксує CLI-профіль на
-технічній базі `608fcc9` і прийняті межі; передумови deployment підтверджує оператор.
-Подальше розширення FlowSpec не є автономним вектором за замовчуванням: потрібен
-відтворений дефект підтримуваного контракту або конкретна потреба пілоту.
-gRPC — окремий обмежений експеримент за потреби identifiers або виміряної ціни CLI,
-не готовий CAS і не автоматичний production-перехід.
-Наступний пріоритет — цільова native NIC, навантаження, оператор і прийняті пороги
-P4. `main` захищено ruleset `protect-main` (обов'язкові CI-перевірки, без approve).
-Межі реалізованих кроків FLOWSPEC-R1–R13 і подальших виправлень — у
-[реєстрі інваріантів](docs/INVARIANTS.md) з назвами тестів; покрокова історія — у git
-і PR #131–#145. Нижче — датована лабораторна базова лінія.
+The rules come from the schema records and the roles in `.warrant/v3.json`:
+- A pull request names the obligation it serves (`warrant.review open --serves ID`).
+- An obligation is closed with evidence, and a `roadmap/acceptor` other than its closer accepts the closure.
+- Part of the plan is dropped by `release`, with its reason and the condition for taking it up again, and a second
+  actor accepts the release.
+- What was put off is taken up again by `revise`.
 
-## Зовнішній аудит (Qwen, 2026-10-07): що взято
+A sweep (`reconcile`, at least weekly and after a batch of merges) decides every item and files the decisions as
+records in one pull request.
 
-Фактичні твердження аудиту збігаються з кодом (семплінг подій 1/256, оновлення захищеного
-набору кожні 2 с, `DEGRADED`/`AUDIT_LOST`, ядро 5.15+). Рішення за пропозиціями:
+The narrative roadmap this file held until then, with the status of packages P0–P4, is at
+`git show 4210510383e4:ROADMAP.md` (`docs/RETIRED.md`, records of 2026-12-01).
 
-| Пропозиція | Рішення |
-|---|---|
-| Масовий false positive детектора застосовується миттєво | **Зроблено (видимість):** `interdict_detections_total{source,result}`, алерт `InterdictDetectorSurge`, RUNBOOK §5.1. Обмежувати самі рішення детектора — нове повноваження, лише після даних пілоту і рішення власників |
-| Формальна верифікація критичних шляхів | **Зроблено для `common`:** Kani-доведення заголовка й кроку `audit_log` та валідатора `canonical` ([VERIFICATION](docs/VERIFICATION.md)), job `kani` у CI. Знайдено переповнення номера запису на `u64::MAX` (виправлено). `tcp_flags` лишився за тестами з переліком дозволених і недопустимих комбінацій: доведення лише повторило б ту саму формулу |
-| Fallback на TC eBPF | Не потрібно: `generic` XDP працює на будь-якому інтерфейсі, `auto` переходить на нього сам (SUPPORT §2) |
-| `lookup_and_delete`, динамічний ringbuf | Не потрібно: події вже йдуть через `RingBuf` з per-CPU бюджетом |
-| Helm/DaemonSet, Ansible | Не зараз: цільовий профіль — bare-metal вузол із systemd (RUNBOOK §1); пакування — після пілоту |
-| Самоусунення вузла з мешу при розбіжності | Нове повноваження — ні за замовчуванням (див. «Після qualification»). Розбіжність уже сходиться через repair/digest |
-| Edge firewall as a service, комплаєнс | Рішення власників |
+## Release and responsibility
 
-## Замикання, цільова функція, адаптивність (2026-10-08)
+Merge, green CI and an artifact do not make an accepted release. Acceptance needs:
+- the exact SHA;
+- a fresh review;
+- failure and recovery evidence;
+- a support profile;
+- a responsible operator;
+- a tested rollback.
 
-З розмови про вузол як адаптивну систему (фіксовані точки, перколяція, «тінь → дія», вільна
-енергія). Взято лише те, що лишає вузол таким же суворим: кожен пункт має вимірну властивість
-або тест, і жоден не дає вузлу нового повноваження за замовчуванням.
-
-| Ідея | Що з неї взято | Стан |
-|---|---|---|
-| Фіксована точка: стан вузла сходиться зі станом мешу | Властивість: після будь-якої історії доставки (затримки, повтори, втрати, відкликання, плин часу) один раунд repair дає кожному вузлу точний вигляд кожного видавця і однакові блоки; другий раунд нічого не змінює (`one_repair_is_a_fixed_point_of_any_delivery_history`) | **зроблено** |
-| Цільова функція («здивування» як помилка передбачення) | **Жаль рішення** (regret), виміряний, не оптимізований: блок, який оператор зняв, поки той діяв, або який не відкинув жодного пакета (ADR-0014), — за джерелом. Частка жалю джерела — та сама цільова функція, якою потім можна оцінювати будь-яку адаптацію (T4–T5). Рахується з аудиту: `interdict-mon --regret` (зняте оператором рано / пізно, рецидив, холосте, відкликане, flush; поряд — відкинуті пакети, бо жаль без користі обманюється бездіяльністю) | **зроблено (вимір)**; поріг і ціна хибного блоку — рішення власників |
-| «Тінь → дія» як перехід з різниці потенціалів | Поступовий, але не імовірнісний: арифметика оцінки готовності джерела без плаваючої коми й переповнення винесена в `common::shadow` (3 Kani-доведення: анти-Goodhart поріг користі, Rule 3 для `unknown`, точне `u128`-відношення) та підключена до `monitor --regret --shadow-gate`; автоматичного права блокування не додає — рішення про переведення джерела в дію лишається за власниками; прапорець `observe-source <ім'я>` на вузлі — окремий крок | **зроблено (оцінка готовності `common::shadow`)**; прапорець `observe-source` — після пілоту |
-| Аксіоми типами замість if-else | `ProtectionReason` і вичерпний `SourceRole`: `signal::target` читає роль, а не текст пояснення. `ProtectionTypes` перевіряє E0004 для нової причини без ролі й production-контекст без рядкового конструктора; явні рішення проходять позитивні контролі. Чинні діагностичні тексти й owner-pinned свідки збережені | **зроблено**, POLICY-T1 (#17, прийнято власником) |
-| Перколяція: поширення отруєного рішення мешем | Межа вже є (envelope, кворум для широких префіксів). Видимість, як для детекторів: `interdict_mesh_claims_total{issuer,result}`, алерт `InterdictPeerClaimSurge` | **зроблено (видимість)** |
-
-**Не взято, з причинами.**
-- **Імовірнісне («сигмоїдне») відкидання заблокованої адреси**: частково заблокований атакувальник
-  лишається атакувальником, а наслідки блоку (ADR-0014) стають невимірними.
-- **Самоізоляція вузла біля порогу перколяції**: нове повноваження; і атакувальник, що імітує
-  «ізольованість», вимкнув би вузол із мешу сам.
-- **«Організм, що харчується атаками»** (автоматичне навчання на атаках): без виміряного жалю
-  немає сигналу, на чому вчитися; спершу вимірювання.
-- **Шари коду за віддаленістю від SKI**: немає вимірної користі для вузла; практична частина —
-  інваріанти в типах на межах (рядок вище).
-
-## Поточний стан
-
-Технічна стабілізація P1–P3 завершена в коді; P0 і P4 чекають на рішення власників і на
-залізо. Усе нижче перевірено на `a313062` у CI (x86 і arm64: тести, smoke, демо,
-репетиція RUNBOOK) і в лабораторії (arm64 VM, XDP `generic`). Це ще не кваліфікація
-native-NIC і не польовий пілот.
-
-Лабораторні прогони знаходять справжні вади, а не лише підтверджують очікуване. Усі
-знайдені виправлено з тестом, що спершу падав:
-- удари по цілях не мали межі кількості (підроблені джерела → гігабайти);
-- напівзакрите з'єднання мешу не давало піру перепідключитися;
-- один спільний кеш повторів відмовляв усім пірам, щойно троє його заповнювали;
-- кроки годинника зсували чинні блоки (ADR-0017);
-- пір із двома з'єднаннями рахувався двічі.
-
-## Пакети стабілізації
-
-| Пакет | Стан | Докази |
-|---|---|---|
-| P0 · RC, публічні ADR, support profile | **RC-1 допущено 2026-10-29** (`v0.1.0-rc.1`, aarch64) | ADR 0001–0017, ADR-0031 (власник release та incident response — `s0fractal`); [SUPPORT](docs/SUPPORT.md), [RUNBOOK](docs/RUNBOOK.md) і його репетиція в CI та з пакета; build id у `--version` і метриках; [запис допуску](docs/measurements/2026-10-29-rc1-candidate-ee16318/README.md). Користувачів і міграцій ще немає |
-| P1 · Конфігурація й identity | **Завершено** | Unicode/malformed input, невдалий reload лишає довіру, міграція ключа не затирає байти (ADR-0010, R27) |
-| P2 · Storage і maintenance | **Завершено** | Writer стану не блокує expiry; пошкоджений стан видно (`*_restore_ok`, `.corrupt`, `ACCEPT_STATE_LOSS`); контракт generation/ack (ADR-0004/0005) |
-| P3 · Replay та мережеві зміни | **Завершено** | Event IDs і пам'ять подій (ADR-0009); захищені адреси, шлюзи й WireGuard-endpoint'и стежать за хостом (ADR-0012); монотонні кінці блоків (ADR-0017); відтворення рішень з аудиту (ADR-0016) |
-| P4 · Deployment profile і пілот | **Лабораторна частина готова; native NIC і пілот — ні** | [Виміри 09-27](docs/measurements/2026-09-27-lab/README.md), [09-28](docs/measurements/2026-09-28-lab/README.md): меш до 30 вузлів, заповнення 65 536, soak 5 год, контракт відновлення L1–L5, годинники C1–C9. Відкрито: вимір на цільовій NIC у `native` (pps, затримка, CPU), оператор пілоту, пороги SLO/RPO/RTO |
-
-## Що далі
-
-0. **RC-1 ADMITTED 2026-10-29: the owner's signed tag `v0.1.0-rc.1` (object `6565c820`) on `ee16318`,
-   aarch64 archive `03bae666…`; supported until RC-2 or 2027-01-27.** Rules 1–6 of ADR-0031: campaign `--profile rc1` LIMITED_PASS (chaos 60 min, plateau
-   120 min), S1–S7 and `restart` within the targets, runbook rehearsal from the package with an
-   attested upgrade/rollback build: [docs/measurements/2026-10-29-rc1-candidate-ee16318](docs/measurements/2026-10-29-rc1-candidate-ee16318/README.md).
-   The earlier runs (2026-10-15…21, stopped by the harness and the VM's apt timer) are in
-   [2026-10-19-campaign-rc1](docs/measurements/2026-10-19-campaign-rc1/README.md) and
-   [2026-10-20-rc1-candidate-776861e](docs/measurements/2026-10-20-rc1-candidate-776861e/README.md).
-   The daily and 72-hour campaigns are for RC-2.
-0a. **RC-2: the state write at the bounds within S7** (ADR-0031, amendment 2026-10-29; an RC-2
-   admission condition, owner decision 2026-10-29). With every block-table bound full,
-   `take_persisted` held the table lock 0.57 s inside the tick (S7: 500 ms); RC-1 names it as a
-   limit. **Measured half done 2026-11-06:** most of it was a per-byte allocation in `to_hex`
-   and sorts that need no lock; now 0.2 s at 100 % on the reference VM
-   ([measurement](docs/measurements/2026-11-06-state-write-at-bounds/README.md), ADR-0031
-   amendment). **Second half measured 2026-11-06, not met:** a node held at its claim bound while a detector
-   retracted 7.7 times a second ticked up to 0.88 s, past S7, because each retraction's answer copies
-   the whole state under the table lock ([measurement](docs/measurements/2026-11-06-tick-at-bounds/README.md)).
-   **One copy per state write, 2026-11-07:** `persist_now` and the tick copy only into a free
-   handoff slot, so callers waiting together share a copy. On the same run, ticks over 0.5 s went
-   from 82 to 1 of about 600 and RSS from 1.92 to 1.50 GB, but the longest tick was still 0.631 s
-   (measurement §3a). **Spaced copies, 2026-11-07:** a copy starts at least 4 times the last one's
-   length after it (`COPY_SPACING`). With the claim table full under retractions, no tick reached
-   S7, and the longest was 0.392 s (measurement §3b). Every bound at once is estimated at
-   ≈ 0.54 s, not measured. **The digest off the tick, 2026-11-07:** every tick over 0.25 s was the
-   digest plus one state copy. Now only the ids are taken under the lock, and the sorting, hashing
-   and sending run off the tick. The longest tick at the claim bound fell to 0.172 s (measurement
-   §3c). At every bound it is estimated at 0.36–0.42 s, within S7. **With a peer and lifted claims,
-   2026-11-07:** two meshed nodes, the measured one driven to its known-claim (own and one peer's
-   whole share), event-id, strike and support bounds and up to 128 697 lease records while 16
-   detector connections a node lifted and replaced claims (kernel IPv4 map continuously at
-   65 426–65 536 over the 600 s `r2` hold, dipping to 31 248–38 199 after ~10 min of event-id
-   eviction during the 1 733–1 740 s recorded holds of `r1`/`r3`/`r4`; continuous 1 800 s full-map
-   saturation remains unverified): the longest tick over four runs was 0.328 s, none reached S7
-   ([measurement](docs/measurements/2026-11-07-tick-at-every-bound/README.md)). The node's RSS went
-   to 2.11 GB, over the RUNBOOK's 1.5 GiB (per-thread allocator arenas; RUNBOOK §4 now plans 2.2
-   GiB). Left:
-   - retraction and lease records at their own bounds are measured only in process (in the runs
-     lifts stopped past 65 536 own targets: the table keeps reasons for one blocklist of targets,
-     so a retraction of a newer own claim finds none; the event-id memory is not the cause,
-     `a_retraction_lifts_its_block_after_the_event_memory_forgot_the_signal`);
-   - a peer that refused part of another's claims made it resend its whole table on every digest
-     (measurement §4); since 2026-11-30 the refused claims count in its view while it has no
-     room (`a_full_share_of_a_peer_matches_its_digest_until_room_frees`), not yet re-run in a mesh;
-   - then the RC-2 campaign (`--profile long`).
-1. **Native NIC** на цільовому залізі — єдине, що лишилося в P4 з технічного боку:
-   pps, затримка, CPU і поведінка `auto` на драйвері карти. Потрібна фізична
-   Linux-машина з XDP-native картою (ixgbe, i40e, ice, mlx5) і джерело трафіку.
-2. **Рішення власників для пілоту:** оператор, допустимі пороги (SLO/RPO/RTO, шкода
-   false positive), політика evidence і даних, підтримка. Ліцензію прийнято: AGPL-3.0 / GPL-2.0-or-later
-   (#160, [COPYRIGHT.md](COPYRIGHT.md)).
-3. **Після базової лінії пілоту — адаптація без нових повноважень** (T4–T5 оцінки переносу
-   2026-09-28, архів: `docs/RETIRED.md`):
-   - **T4.** Локальний спостерігач навантаження: спершу офлайн на записаних даних, потім
-     opt-in shadow. Gate: визначена ціна, обмежений стан, відновлення після сплеску,
-     жодного нового рішення про блокування.
-   - **T5.** Shadow-пропозиції для одного вузького параметра (наприклад, частота
-     телеметрії). Gate: порівняння з базовою лінією на окремому наборі даних, rollback,
-     явно прийняті межі.
-   - **Зупинити або відкотити**, якщо експеримент:
-     - збільшує час тіку понад бюджет;
-     - губить provenance;
-     - відновлюється лише рестартом;
-     - потребує необмеженої пам'яті;
-     - обходить policy.
-   - Якщо shadow не дає виміряної користі проти простої базової лінії, лишити метрики й
-     прибрати модель.
-4. **Числові контракти** (числове рев'ю 2026-09-28, §6): для критичних параметрів — стабільний
-   ID, одиниця, область дії, джерело, що параметр обіцяє і чого не обіцяє. Таблиця
-   документації генерується з коду. Рішення про процес — за власниками.
-5. **Запис агентного рев'ю.** Рецензія кожного PR — записи Warrant 3 (`pr-head@1`, `finding@1`,
-   прийняття Codex), прив'язані до head (AGENTS.md, ADR-0033); Codex будить waker.
-6. **Незалежне рев'ю модулів — тепер пошуком контрприкладів.** П'ять раундів (2026-10-10…12,
-   PR #5–#7, #12–#15, #19, #20) атакували адаптери Suricata/CrowdSec/FastNetMon, `state_store`,
-   `replay`, `shutdown`, `flowspec`, `audit_log`, `block_table`, IPC, storm, ABI ядра, годинник,
-   меш-транспорт і метрики. Метод: агент атакує контракт; знахідка — тест, що падає на
-   assertion; виправлення з мутаційною перевіркою; межа — пропозиція контракту, рядок діє
-   лише після прийняття й підпису власника (ADR-0023/0024, `--every-pin` на `main`).
-   Результат: близько 30 виправлених дефектів, таблиця з 32 перенесених рядків виросла до 57.
-   Не покрито цілісно: продакшн-шлях FlowSpec на справжньому маршрутизаторі. Runtime тут
-   закриває правило зупинки ADR-0020; знахідка 2026-10-15 — передумова deployment: правила
-   лише source prefix, а RFC 8955 §6 за замовчуванням вимагає destination prefix, тож
-   маршрутизатор із типовою перевіркою їх не встановить (INTEGRATIONS, ADR-0020). Перевірити
-   можна лише на маршрутизаторі пілоту. `interdict-ctl` і
-   `trident_trap` — раунд 8; `control` — 2026-10-15: два одночасні `RELOAD_PEERS` лишали
-   таблицю й реєстр на різних сховищах довіри, а бан, що перевірив політику до замка, обходив
-   оновлення захищеного набору (той самий шлях — у локальних рішень і заявок пірів, ADR-0012). Відкриті кандидати без
-   контракту — пункт 10.
-7. **Якір голів аудиту поза мешем — реалізовано опційно** (ADR-0022, OpenTimestamps, вимкнено
-   за замовчуванням). Увімкнення на вузлах пілоту — рішення власників.
-8. **Швидкість gate — зроблено без кешу.** 8 с на 186 свідків виявились квадратичним розбором
-   Rust (склеювання рядка посимвольно); лінійний розбір з тим самим виходом (усі 41 файл,
-   20 000 випадкових фрагментів) — 0,6 с разом із замиканнями свідків. Кеш не потрібен.
-9. **Kani на чисту логіку `orchestrator`** — **зроблено** для обох кандидатів. Storm-латч
-   (STORM-S1): арифметика в `common::storm`, три доведення (`storm::proofs`): відкидання, які
-   додає сам шторм, нічого не додають до сигналу атаки; кожна інша причина рахується повністю;
-   шторм додає лише свої прапорці. Lease (LEASE-C1): арифметика в `common::lease`, три
-   доведення (`lease::proofs`): повторно надіслана заявка не переживає свого першого lease;
-   запис lease зсувається лише раніше; після кроку годинника назад менше FORGET_GRACE жива
-   копія завжди знаходить свій запис (той самий строк, що й для запису зняття). Специфікація в
-   доведеннях записана окремо від реалізації; `proof-task.py` калібрує кожне своєю вадою.
-   Далі той самий вихід для мешу до автентифікації: розбір конверта (`common::wire`: будь-який
-   кадр розбирається без паніки, прийнятий — до байта на заголовок, payload і підпис, записане
-   розбирається назад) і вікно replay (`common::replay`). Після рев'ю #26 (повтор проходив, коли nonce
-   вичистив пізніший конверт того ж піра, а годинник крокнув назад) — поріг вичищеного:
-   мітка вичищеного nonce піднімає поріг піра, конверт не вище порогу відкидається
-   (`before_window`), а новий процес починає поріг з моменту старту. Доведено: прийнятий
-   конверт відкидається повторно за будь-якої історії годинника; чесний свіжий конверт не
-   потрапляє під поріг вичищеного, поки годинник вузла не крокує назад; рестарт відсікає
-   підписане до старту, а чесних пірів з відсталим годинником — щонайбільше перші
-   MAX_CLOCK_SKEW_MS після старту (MESH-N1, рев'ю #27). Конверт, який попередній процес
-   прийняв з пізнішою міткою, тепер відкидає поріг відправника, збережений у файлі стану
-   (ADR-0029, MESH-N2 `[provisional]`); лишається те, що прийнято після останнього запису на диск. Старіння кешу за монотонним часом (варіант C) не знадобилось: повнота від
-   моменту очищення не залежить. Разом 19 доведень, усі в `common`.
-10. **Кандидати мешу з раунду 5** — виправлено з тестом, що спершу падав; кожна межа записана
-    пропозицією контракту (тепер — версією його лінії, ADR-0033), яку приймає власник:
-    - replay-мютекс під час ML-DSA-перевірки — підпис перевіряється без замка (MESH-V1);
-    - відкликаний або перенесений пір отримував розсилки до свого наступного повідомлення —
-      reload одразу прибирає його з'єднання з реєстру, `PEERS_RELOADED` їх називає (MESH-R1);
-    - `mesh_dispatch` брав час до блокування таблиці — час читається під замком (LEASE-W1);
-    - сплеск прийнятих заявок одного піра (рядок «Перколяція» вище) — видимість:
-      `interdict_mesh_claims_total{issuer,result}` і алерт `InterdictPeerClaimSurge`.
-    Спостережуваність: невдале читання STATS публікувало нулі, а наступне вдале — всю історію
-    в одне вікно перевірки швидкості й сигналу атаки шторму; тепер лишаються останні значення,
-    невдачі рахує `interdict_xdp_stats_read_failures_total` (XDP-C1). `rx_packets_total` рахує
-    пропущені при помилці розбору (перевірка в XDP smoke). Адаптер, що називає себе `trap` чи
-    `telemetry`, рахується як `other` (IPC-L1).
-
-**Що з оглядів не взято (2026-10-12).** «Shadow → канон»: уже так за ADR-0024 (таблиця
-генерується з контрактів), перейменування `.shadow.json` змінило б підписані шляхи заради
-косметики. «Формально доведено»: доведено 19 властивостей `common` (з них 3 — storm-латч, 3 — lease, 8 — конверт і replay), решта — тести й мутації;
-native NIC і пілот (пункт 1) лишаються головним.
-11. **Обмеження повторного використання:** Omega (AGPL-3.0-or-later) і прототипи без ліцензії —
-   джерело ідей і вимог, не коду. Ліцензійно AGPL-код тепер сумісний, але він зробив би interdict-mesh
-   залежним від чужих прав і закрив би власникам інші умови ([COPYRIGHT.md](COPYRIGHT.md)); тому
-   `deny.toml` і далі дозволяє лише перелічені permissive-ліцензії.
-
-## Після qualification: живість без розширення влади за замовчуванням
-
-- Зв'язати event → decision → applied outcome → expiry/lift → observed benefit/harm/unknown.
-  Перша частина є: наслідок кожного блоку з причиною (ADR-0014) і відтворення рішень з
-  аудиту тим самим кодом (ADR-0016). Бракує оцінки користі чи шкоди — це вже дані пілоту.
-- Адаптація TTL/порогів: спершу shadow, потім лише погоджений canary із budget та rollback.
-- Автоматика не змінює власні trust roots чи protected set.
-
-## Release та відповідальність
-
-Merge, зелений CI і наявність artifact не дорівнюють прийнятому release. Потрібні точний
-SHA, свіжий review, failure/recovery evidence, support profile, відповідальний оператор і
-перевірений rollback. Native/generic, ARM/x86 та різні kernels кваліфікуються окремо.
-
-Відповідальний за release та інциденти — власник (`s0fractal`); SLO/RPO/RTO, шкода false
-positive, правило допуску RC і горизонт підтримки — ADR-0031 (виведено з вимірів, переглядається
-моделями). За власником лишаються оператор першого пілоту, політика evidence/даних і прийняття
-нових повноважень.
+Native and generic XDP, ARM and x86, and each kernel qualify separately. The owner (`s0fractal`) is responsible for
+releases and incidents. ADR-0031 sets SLO/RPO/RTO, false-positive harm, the RC admission rule and the support
+horizon. The owner keeps three things: the first pilot's operator, the evidence and data policy, and accepting any
+new power.
