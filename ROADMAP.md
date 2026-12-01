@@ -9,7 +9,7 @@ warrant roadmap reconcile    # where the plan and the merged work parted: the it
 ```
 
 The rules come from the schema records and the roles in `.warrant/v3.json`:
-- A pull request names the obligation it serves (`warrant.review open --serves ID`).
+- A pull request names the obligation it serves (the serves list of `warrant.review open`).
 - An obligation is closed with evidence, and a `roadmap/acceptor` other than its closer accepts the closure.
 - Part of the plan is dropped by `release`, with its reason and the condition for taking it up again, and a second
   actor accepts the release.
