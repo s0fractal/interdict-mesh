@@ -532,7 +532,7 @@ mod source_tests {
         assert!(with(&format!(r#","sources":[{}]"#, names.join(","))).is_err());
         let long = "x".repeat(MAX_SOURCE_BYTES + 1);
         assert!(with(&format!(r#","sources":["{long}"]"#)).is_err());
-        let nine = vec!["1"; block_table::MAX_SUPPORT_PER_TARGET + 1].join(",");
+        let nine = ["1"; block_table::MAX_SUPPORT_PER_TARGET + 1].join(",");
         assert!(with(&format!(
             r#","support_sources":[["203.0.113.7/32",[{nine}]]]"#
         ))

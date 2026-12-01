@@ -677,6 +677,11 @@ enum Enforce {
     Observe,
 }
 
+/// Whether `--enforce` makes every block only observe (ADR-0018).
+fn observes_everything(enforce: Enforce) -> bool {
+    enforce == Enforce::Observe
+}
+
 impl Enforce {
     fn source_mode(self) -> block_table::SourceMode {
         match self {
@@ -706,6 +711,16 @@ fn parse_source_mode(text: &str) -> Result<(String, Enforce), String> {
         _ => return Err(format!("{mode:?}: the mode is observe or drop")),
     };
     Ok((name.to_string(), mode))
+}
+
+/// What a removed block did, for its BLOCK_OUTCOME (ADR-0035): a node in observe dropped
+/// nothing, whatever its sources' modes.
+fn outcome_mode(observe_node: bool, modes: block_table::EntryModes) -> &'static str {
+    if observe_node {
+        "observe"
+    } else {
+        modes.label()
+    }
 }
 
 /// The audit records of the configured source modes (ADR-0035), the default last.
@@ -1124,7 +1139,7 @@ async fn enforce_block_local<B: block_table::Blocklist>(
     let detected = table.detect_from(ip, reason, now, Some(source), event, requested);
     // An own claim only observing sources hold stays off the mesh (ADR-0035); one a dropping
     // source joins now is offered then, though it is not new.
-    let shares_own = table.shares_own() && !table.observes_target(ip, now);
+    let shares_own = table.offers_own(ip, now);
     let added = match detected {
         block_table::Detected::Duplicate => {
             // The exact wording is an operator-facing contract (xdp-smoke greps it).
@@ -2293,7 +2308,7 @@ async fn main() -> Result<(), anyhow::Error> {
     };
     let mut last_tick = std::time::Instant::now();
     let mut clock_watch = clock_watch::ClockWatch::default();
-    let observe_node = args.enforce == Enforce::Observe;
+    let observe_node = observes_everything(args.enforce);
 
     loop {
         tokio::select! {
@@ -2344,8 +2359,7 @@ async fn main() -> Result<(), anyhow::Error> {
                         seconds,
                         o.applied_ms,
                         o.removed_ms,
-                        // A node in observe dropped nothing, whatever its sources' modes.
-                        if observe_node { "observe" } else { o.modes.label() },
+                        outcome_mode(observe_node, o.modes),
                         o.cause.replace('|', "/")
                     ));
                     match o.hits {
@@ -4066,6 +4080,16 @@ mod source_mode_flag_tests {
         ] {
             assert!(parse_source_mode(bad).is_err(), "{bad:?} was accepted");
         }
+    }
+
+    #[test]
+    fn an_outcome_on_a_node_in_observe_says_observe_whatever_its_entry_did() {
+        let dropped = block_table::EntryModes::default().with(false);
+        assert!(observes_everything(Enforce::Observe));
+        assert!(!observes_everything(Enforce::Drop));
+        assert_eq!(outcome_mode(true, dropped), "observe");
+        assert_eq!(outcome_mode(false, dropped), "drop");
+        assert_eq!(outcome_mode(false, dropped.with(true)), "mixed");
     }
 
     #[test]

@@ -254,7 +254,7 @@ pub(crate) async fn retract_detection<B: block_table::Blocklist>(
         let out = table.retract_detection(&r.source, &r.id, r.target, now);
         c.db.append(retraction_record(&shown, &out, now, r));
         // A shorter claim only observing sources hold stays off the mesh (ADR-0035).
-        let shares = table.shares_own() && !table.observes_target(r.target, now);
+        let shares = table.offers_own(r.target, now);
         (out, shares, table.still_blocks(r.target, now))
     };
     let mut reply = retraction_reply(&out, still_blocked);

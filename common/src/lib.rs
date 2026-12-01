@@ -58,6 +58,21 @@ pub const OBSERVE_ENTRY: u32 = 1 << 31;
 /// The counter slot of a blocklist entry's value.
 pub const ENTRY_SLOT_MASK: u32 = !OBSERVE_ENTRY;
 const _: () = assert!(BLOCK_HIT_SLOTS <= ENTRY_SLOT_MASK);
+
+#[cfg(test)]
+mod observe_entry_tests {
+    use super::*;
+
+    #[test]
+    fn the_observe_bit_is_the_top_bit_and_no_counter_slot_uses_it() {
+        assert_eq!(OBSERVE_ENTRY, 0x8000_0000);
+        assert_eq!(ENTRY_SLOT_MASK, 0x7fff_ffff);
+        assert_eq!(OBSERVE_ENTRY & ENTRY_SLOT_MASK, 0);
+        assert_eq!((BLOCK_HIT_SLOTS - 1) & OBSERVE_ENTRY, 0);
+        let last = BLOCK_HIT_SLOTS - 1;
+        assert_eq!((last | OBSERVE_ENTRY) & ENTRY_SLOT_MASK, last);
+    }
+}
 /// Ring-buffer events allowed per CPU per second; the rest are only counted. Per CPU: a node
 /// with P busy CPUs can emit 64 × P events/s (numerical review N03).
 pub const MAX_EVENTS_PER_CPU_PER_SEC: u64 = 64;
