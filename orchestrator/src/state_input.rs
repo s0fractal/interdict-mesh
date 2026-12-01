@@ -513,14 +513,15 @@ mod tests {
 mod source_tests {
     use super::*;
 
-    fn with(extra: &str) -> Result<Persisted, String> {
+    fn sm_state_with(extra: &str) -> Result<Persisted, String> {
         parse(format!(r#"{{"claims":[],"operator_lifts":[],"retracted":[]{extra}}}"#).as_bytes())
     }
 
     #[test]
     fn reason_sources_are_read_within_their_bounds() {
         let ok =
-            with(r#","sources":["ids"],"support_sources":[["203.0.113.7/32",[0,255]]]"#).unwrap();
+            sm_state_with(r#","sources":["ids"],"support_sources":[["203.0.113.7/32",[0,255]]]"#)
+                .unwrap();
         assert_eq!(ok.sources, vec!["ids".to_string()]);
         assert_eq!(
             ok.support_sources,
@@ -529,18 +530,18 @@ mod source_tests {
         let names: Vec<String> = (0..=block_table::MAX_SOURCE_NAMES)
             .map(|i| format!("\"s{i}\""))
             .collect();
-        assert!(with(&format!(r#","sources":[{}]"#, names.join(","))).is_err());
+        assert!(sm_state_with(&format!(r#","sources":[{}]"#, names.join(","))).is_err());
         let long = "x".repeat(MAX_SOURCE_BYTES + 1);
-        assert!(with(&format!(r#","sources":["{long}"]"#)).is_err());
+        assert!(sm_state_with(&format!(r#","sources":["{long}"]"#)).is_err());
         let nine = ["1"; block_table::MAX_SUPPORT_PER_TARGET + 1].join(",");
-        assert!(with(&format!(
+        assert!(sm_state_with(&format!(
             r#","support_sources":[["203.0.113.7/32",[{nine}]]]"#
         ))
         .is_err());
-        assert!(with(r#","support_sources":[["203.0.113.7/32",[256]]]"#).is_err());
+        assert!(sm_state_with(r#","support_sources":[["203.0.113.7/32",[256]]]"#).is_err());
     }
 
-    /// The bytes the sources add to the largest file: every support target listed with
+    /// The bytes the sources add to the largest file: every support target listed sm_state_with
     /// MAX_SUPPORT_PER_TARGET of the widest index, and every name at its longest. Added to the
     /// rest of the largest file (the pinned `maximal_writer_records_roundtrip_...` profile,
     /// recomputed here), the total stays within MAX_STATE_BYTES.
@@ -559,10 +560,10 @@ mod source_tests {
         let added = block_table::MAX_SUPPORT_TARGETS * row_bytes
             + block_table::MAX_SOURCE_NAMES * name
             + 64; // the two field names, colons and brackets
-        let rest = super::tests_profile::maximal_writer_bytes();
+        let rest = super::sm_profile::sm_maximal_writer_bytes();
         assert!(
             rest + added <= MAX_STATE_BYTES,
-            "the writer profile with sources needs {} bytes",
+            "the writer profile sm_state_with sources needs {} bytes",
             rest + added
         );
     }
@@ -572,10 +573,10 @@ mod source_tests {
 /// of the pinned witness `maximal_writer_records_roundtrip_with_escaped_reasons_and_all_tables`,
 /// repeated so a new test can add to it without changing that witness.
 #[cfg(test)]
-mod tests_profile {
+mod sm_profile {
     use super::*;
 
-    pub fn maximal_writer_bytes() -> usize {
+    pub fn sm_maximal_writer_bytes() -> usize {
         let target = "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff/128";
         let claim = Claim {
             issuer: u64::MAX,
@@ -605,14 +606,17 @@ mod tests_profile {
             ..Persisted::default()
         };
         let mut full = serde_json::to_vec(&saved).unwrap().len();
-        let one = |v: &dyn erased::Json| v.bytes();
+        let sm_one = |v: &dyn sm_erased::SmJson| v.sm_bytes();
         let tables = [
-            (block_table::MAX_KNOWN_CLAIMS, one(&saved.claims[0])),
-            (block_table::MAX_KNOWN_CLAIMS, one(&saved.operator_lifts[0])),
-            (block_table::MAX_KNOWN_CLAIMS, one(&saved.retracted[0])),
-            (block_table::MAX_KNOWN_CLAIMS, one(&saved.peer_ends[0])),
-            (block_table::MAX_EVENTS, one(&saved.events[0])),
-            (block_table::MAX_MESH_FLOORS, one(&saved.mesh_floors[0])),
+            (block_table::MAX_KNOWN_CLAIMS, sm_one(&saved.claims[0])),
+            (
+                block_table::MAX_KNOWN_CLAIMS,
+                sm_one(&saved.operator_lifts[0]),
+            ),
+            (block_table::MAX_KNOWN_CLAIMS, sm_one(&saved.retracted[0])),
+            (block_table::MAX_KNOWN_CLAIMS, sm_one(&saved.peer_ends[0])),
+            (block_table::MAX_EVENTS, sm_one(&saved.events[0])),
+            (block_table::MAX_MESH_FLOORS, sm_one(&saved.mesh_floors[0])),
         ];
         for (count, bytes) in tables {
             full += (count - 1) * (bytes + 1);
@@ -626,12 +630,12 @@ mod tests_profile {
         full
     }
 
-    mod erased {
-        pub trait Json {
-            fn bytes(&self) -> usize;
+    mod sm_erased {
+        pub trait SmJson {
+            fn sm_bytes(&self) -> usize;
         }
-        impl<T: serde::Serialize> Json for T {
-            fn bytes(&self) -> usize {
+        impl<T: serde::Serialize> SmJson for T {
+            fn sm_bytes(&self) -> usize {
                 serde_json::to_vec(self).unwrap().len()
             }
         }
