@@ -27,7 +27,7 @@ Linux only: `aya` does not build for macOS. On a Mac, use a Linux VM (the lab us
 `vz`, Ubuntu 24.04; `limactl shell <vm>`), install rustup there and clone the repository.
 
 ```shell
-cargo test --locked --bins -p orchestrator   # unit tests; no eBPF object or bpf-linker needed
+cargo test --locked --lib --bins -p orchestrator   # unit tests; no eBPF object or bpf-linker needed
 cargo test --locked -p common
 cargo clippy --locked --all-targets -- -D warnings   # needs the eBPF object (below)
 cargo fmt --all -- --check
