@@ -42,10 +42,7 @@ use std::io::Read;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-#[path = "../delivery.rs"]
-// One report per call: the hook never asks for the queue length (`Outbox::pending`).
-#[allow(dead_code)]
-mod delivery;
+use orchestrator::delivery;
 
 /// How long the hook keeps trying to deliver one report before it gives up. FastNetMon waits
 /// for the script, so this is short; a longer outage loses the report (it says so and exits

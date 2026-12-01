@@ -7,8 +7,9 @@
   "bounds": {
     "MAX_EVENTS": 65536,
     "MAX_STRIKES": 65536,
-    "MAX_SUPPORT_TARGETS": 65536,
+    "MAX_SUPPORT_TARGETS": 262144,
     "MAX_SUPPORT_PER_TARGET": 8,
+    "MAX_SUPPORT_REASONS": 524288,
     "MAX_KNOWN_CLAIMS": 262144,
     "MAX_REASON_BYTES": 512,
     "MAX_MESH_FLOORS": 4096,
@@ -34,16 +35,16 @@
     "mesh floor": 44
   },
   "all_bounds": {
-    "heap_bytes": 465735812,
-    "rss_kb": 530876,
-    "state_bytes": 238859397,
-    "take_persisted_locked_ms": 572,
-    "save_state_ms": 369
+    "heap_bytes": 505974916,
+    "rss_kb": 573168,
+    "state_bytes": 242819205,
+    "take_persisted_locked_ms": 192,
+    "save_state_ms": 354
   },
   "replay_guard_bytes_per_peer": 2800000,
   "eviction_margin": 4096,
   "notes": {
-    "all_bounds": "One table with every bound full: 262144 own claims with 512-byte reasons, 262144 retraction and lease records, 65536 event ids and strikes, 65536 targets with 8 reasons each. rss_kb is the process's VmRSS growth over the fill in a fresh test process.",
+    "all_bounds": "One table with every bound full: 262144 own claims with 512-byte reasons, 262144 retraction and lease records, 65536 event ids and strikes, 262144 targets with 2 reasons each (524288 reasons in all: the most targets the reasons bound allows). rss_kb is the process's VmRSS growth over the fill in a fresh test process. Re-measured 2026-11-30 for the reasons bound (before: 65536 targets x 8, heap 465735812, rss_kb 530876, state 238859397 bytes; main reproduced those exactly on the same host).",
     "save_state_ms": "The state writer thread: serialize, write, fsync, rename, fsync of the directory.",
     "mesh floor": "A (u64, u64) pair at its widest: 2 x 20 digits, brackets, comma and separator.",
     "replay_guard_bytes_per_peer": "ADR-0013: about 40 bytes x 70000 nonces of a peer at its frame limit; analytic, not measured.",

@@ -44,8 +44,7 @@ use std::time::{Duration, Instant};
 
 use clap::Parser;
 
-#[path = "../delivery.rs"]
-mod delivery;
+use orchestrator::delivery;
 
 #[derive(Parser, Debug)]
 #[command(about = "Forward CrowdSec ban decisions to interdictd as block signals")]
