@@ -1935,7 +1935,15 @@ impl<B: Blocklist> BlockTable<B> {
         if self.mode_of(source) == SourceMode::Observe && self.support_refuses(&canonical(net)) {
             return Err(NO_ROOM_FOR_OBSERVE);
         }
-        self.add_claim(net, ClaimKind::Detector, reason, now_ms, event, source, requested)
+        self.add_claim(
+            net,
+            ClaimKind::Detector,
+            reason,
+            now_ms,
+            event,
+            source,
+            requested,
+        )
     }
 
     /// This node's own effective claims of `kind` on `net`, with their local ends.
@@ -7557,7 +7565,10 @@ mod source_mode_tests {
         ));
         assert_eq!(observing(&t, "203.0.113.7"), Some(true));
         assert!(t.observes_target(net("203.0.113.7"), T0));
-        assert!(t.acting_ips().is_empty(), "FlowSpec announces no observing entry");
+        assert!(
+            t.acting_ips().is_empty(),
+            "FlowSpec announces no observing entry"
+        );
         signal_from(&mut t, "crowdsec", Some("2"), "203.0.113.8", T0, 300);
         assert_eq!(observing(&t, "203.0.113.8"), Some(false));
         assert_eq!(t.acting_ips(), HashSet::from([net("203.0.113.8")]));
@@ -7576,7 +7587,14 @@ mod source_mode_tests {
             "the dropping reason ended; only the observing one holds"
         );
         // A retraction of the dropping source's event has the same effect.
-        signal_from(&mut t, "crowdsec", Some("3"), "203.0.113.7", T0 + 63 * S, 60);
+        signal_from(
+            &mut t,
+            "crowdsec",
+            Some("3"),
+            "203.0.113.7",
+            T0 + 63 * S,
+            60,
+        );
         assert_eq!(observing(&t, "203.0.113.7"), Some(false));
         t.retract_detection("crowdsec", "3", net("203.0.113.7"), T0 + 64 * S);
         assert_eq!(observing(&t, "203.0.113.7"), Some(true));
@@ -7598,8 +7616,19 @@ mod source_mode_tests {
         signal_from(&mut t, "ids", Some("1"), "203.0.113.7", T0, 600);
         assert!(t.snapshot(T0 + S).0.is_empty());
         assert_eq!(t.digest(T0 + S), empty);
-        signal_from(&mut t, "crowdsec", Some("2"), "203.0.113.7", T0 + 2 * S, 600);
-        assert_eq!(t.snapshot(T0 + 3 * S).0.len(), 1, "a dropping source joined");
+        signal_from(
+            &mut t,
+            "crowdsec",
+            Some("2"),
+            "203.0.113.7",
+            T0 + 2 * S,
+            600,
+        );
+        assert_eq!(
+            t.snapshot(T0 + 3 * S).0.len(),
+            1,
+            "a dropping source joined"
+        );
         assert_ne!(t.digest(T0 + 3 * S), empty);
     }
 

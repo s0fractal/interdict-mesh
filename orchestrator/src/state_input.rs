@@ -144,9 +144,13 @@ fn sources<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
 /// Per target, its reasons' sources (ADR-0035): at most MAX_SUPPORT_TARGETS targets, each with
 /// at most MAX_SUPPORT_PER_TARGET sources.
 fn support_sources<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<(String, Vec<u8>)>, D::Error> {
-    entries(d, block_table::MAX_SUPPORT_TARGETS, |v: &(String, Vec<u8>)| {
-        v.0.len() <= MAX_TARGET_BYTES && v.1.len() <= block_table::MAX_SUPPORT_PER_TARGET
-    })
+    entries(
+        d,
+        block_table::MAX_SUPPORT_TARGETS,
+        |v: &(String, Vec<u8>)| {
+            v.0.len() <= MAX_TARGET_BYTES && v.1.len() <= block_table::MAX_SUPPORT_PER_TARGET
+        },
+    )
 }
 fn schema<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
     let schema = u32::deserialize(d)?;
@@ -515,10 +519,13 @@ mod source_tests {
 
     #[test]
     fn reason_sources_are_read_within_their_bounds() {
-        let ok = with(r#","sources":["ids"],"support_sources":[["203.0.113.7/32",[0,255]]]"#)
-            .unwrap();
+        let ok =
+            with(r#","sources":["ids"],"support_sources":[["203.0.113.7/32",[0,255]]]"#).unwrap();
         assert_eq!(ok.sources, vec!["ids".to_string()]);
-        assert_eq!(ok.support_sources, vec![("203.0.113.7/32".into(), vec![0, 255])]);
+        assert_eq!(
+            ok.support_sources,
+            vec![("203.0.113.7/32".into(), vec![0, 255])]
+        );
         let names: Vec<String> = (0..=block_table::MAX_SOURCE_NAMES)
             .map(|i| format!("\"s{i}\""))
             .collect();
@@ -526,7 +533,10 @@ mod source_tests {
         let long = "x".repeat(MAX_SOURCE_BYTES + 1);
         assert!(with(&format!(r#","sources":["{long}"]"#)).is_err());
         let nine = vec!["1"; block_table::MAX_SUPPORT_PER_TARGET + 1].join(",");
-        assert!(with(&format!(r#","support_sources":[["203.0.113.7/32",[{nine}]]]"#)).is_err());
+        assert!(with(&format!(
+            r#","support_sources":[["203.0.113.7/32",[{nine}]]]"#
+        ))
+        .is_err());
         assert!(with(r#","support_sources":[["203.0.113.7/32",[256]]]"#).is_err());
     }
 
@@ -537,9 +547,15 @@ mod source_tests {
     #[test]
     fn the_largest_file_with_reason_sources_fits_the_input_bound() {
         let target = "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff/128";
-        let row = (target.to_string(), vec![254u8; block_table::MAX_SUPPORT_PER_TARGET]);
+        let row = (
+            target.to_string(),
+            vec![254u8; block_table::MAX_SUPPORT_PER_TARGET],
+        );
         let row_bytes = serde_json::to_vec(&row).unwrap().len() + 1;
-        let name = serde_json::to_vec(&"x".repeat(MAX_SOURCE_BYTES)).unwrap().len() + 1;
+        let name = serde_json::to_vec(&"x".repeat(MAX_SOURCE_BYTES))
+            .unwrap()
+            .len()
+            + 1;
         let added = block_table::MAX_SUPPORT_TARGETS * row_bytes
             + block_table::MAX_SOURCE_NAMES * name
             + 64; // the two field names, colons and brackets

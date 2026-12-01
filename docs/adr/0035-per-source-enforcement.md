@@ -51,13 +51,18 @@ observe.
     a drop source holds the target; then it is shared like any new claim;
   - no FlowSpec announcement is made for it;
   - its hits do not count as attack signal in storm telemetry.
+- **At the bound.** An observing source's signal whose reason finds no room (MAX_SUPPORT_TARGETS
+  or MAX_SUPPORT_REASONS reached) is refused (`NO_ROOM_FOR_OBSERVE`). Kept without its reason,
+  the target would look held by nobody in particular and take the default mode: an observing
+  source could then drop. A dropping source's block still stands without its reason, as before.
 - **Visible:**
-  - one audit record per configured source at start, `SOURCE_MODE|Source:NAME|Mode:observe|drop`;
-  - each block's outcome carries `Mode:observe|drop|mixed`, for what the entry did over its life,
-    so the shadow gate can count observe blocks per source;
-  - the metric `interdict_source_mode{source,mode}`.
-- **Replay (ADR-0016)** reads `SOURCE_MODE` records and decides as the node did. The decision
-  (block or not, its end) does not depend on the mode; only the kernel effect does.
+  - one audit record per configured source at start, and one for the rest,
+    `SOURCE_MODE|Source:NAME|Mode:observe|drop` (`Source:*` for the default);
+  - each block's outcome carries `Mode:observe|drop|mixed`, for what the entry did over its
+    life, so the shadow gate can tell observed blocks of a source from dropping ones. On a node
+    in `--enforce observe` it is `observe` whatever the sources' modes.
+- **Replay (ADR-0016)** is unchanged. The decision (block or not, its end) does not depend on the
+  mode; only the kernel effect does, and replay does not model the kernel.
 
 ## Limits
 
@@ -71,17 +76,29 @@ observe.
 
 ## Verification
 
-- **Unit tests, each failing on its assertion first:**
-  - a target held only by an observe source is an observe entry;
-  - a drop reason on the same target makes it act, and its end makes it observe again;
-  - an observe-only own claim is offered neither in the snapshot nor in the digest;
-  - a reason read from a state file without a source index counts as the default source;
-  - the source table is bounded at `MAX_SOURCES`.
-- **Mutants:**
-  - the acting predicate that ignores the reason's source;
-  - XDP that ignores `OBSERVE_ENTRY`: the smoke's kernel checks must fail, as in ADR-0018.
-- **XDP smoke:** a node with `--source-mode smoke-observe=observe`. A signal from that source on
-  an address: the address is pinged, observed is at least 2, dropped is 0. Then a signal from a
-  drop source on the same address: pings stop and dropped grows.
-- **Mesh (bench):** a peer never holds the observe-only claim, and holds it once a drop source
-  joins.
+- **Unit tests** (`block_table::source_mode_tests`, `state_input::source_tests`, `main.rs`):
+  - `a_target_only_an_observing_source_holds_observes_in_the_kernel`: also none of it is
+    announced to FlowSpec;
+  - `a_dropping_source_joining_makes_the_entry_drop_and_its_end_observe_again`: by the end of
+    its reason, and by its retraction;
+  - `an_operator_ban_on_an_observed_target_drops`;
+  - `an_own_claim_only_observing_sources_hold_is_not_offered_to_the_mesh`: neither in the
+    snapshot nor in the digest, until a dropping source joins;
+  - `an_observing_sources_signal_that_finds_no_room_is_refused`;
+  - `a_shared_slot_keeps_the_dropping_source`;
+  - `reason_sources_survive_a_restart_and_unsourced_reasons_take_the_default`;
+  - `source_names_are_bounded_and_later_ones_take_the_default_mode`;
+  - `an_outcome_says_whether_its_entry_observed_dropped_or_both`;
+  - `reason_sources_are_read_within_their_bounds` and
+    `the_largest_file_with_reason_sources_fits_the_input_bound`;
+  - `a_source_mode_names_a_source_and_observe_or_drop` and
+    `each_configured_source_mode_is_recorded_then_the_default`.
+- **Mutants** of the changed lines (`scripts/mutants-diff.sh`, CI job `mutants`): each is caught
+  or excluded with its reason in the pull request.
+- **XDP smoke** (`scripts/xdp-smoke.sh`, native on veth): a node with
+  `--source-mode smoke-observe=observe` records the mode. A signal from that source on an
+  address: the address is pinged, observed is at least 2, dropped is 0. Then a signal from a
+  dropping source on the same address: it is dropped. XDP that ignored `OBSERVE_ENTRY` would
+  fail the second and third checks, as ADR-0018's mutant did.
+- **Not yet checked:** a peer in a running mesh never holding the observe-only claim (the unit
+  test checks what the node offers; `bench/mesh.sh` has no per-source case yet).

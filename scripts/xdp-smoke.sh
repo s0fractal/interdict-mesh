@@ -911,6 +911,24 @@ check "observe mode: what would have been dropped is counted, nothing is dropped
     drop=\$(curl -s http://127.0.0.1:9469/metrics | awk '\$1 ~ /^interdict_xdp_dropped_packets_total/ {s += \$2} END {print s + 0}')
     echo \"      observed \$obs, dropped \$drop\"; test \"\$obs\" -ge 2 && test \"\$drop\" = 0"
 stop_orchestrator
+# ADR-0035: one source observes while the others drop. Its block passes the packets it matches
+# and counts them as observed, in the kernel entry itself; a dropping source on the same address
+# makes the entry drop.
+start_orchestrator --xdp-mode native --source-mode smoke-observe=observe
+check "a source's mode is recorded in the audit" \
+    grep -aq 'SOURCE_MODE|Source:smoke-observe|Mode:observe' "$WORK/events.sntl"
+ipc_ack "SIGNAL#so-1:smoke-observe|$ALLOWED_IP|-|observed only" >/dev/null
+check "per-source observe: $ALLOWED_IP, held only by an observing source, is not dropped" \
+    ping_from "$ALLOWED_IP"
+sleep 1.2
+check "per-source observe: what the entry would have dropped is counted, nothing is dropped" bash -c "
+    obs=\$(curl -s http://127.0.0.1:9469/metrics | awk '\$1 ~ /^interdict_xdp_observed_packets_total/ {s += \$2} END {print s + 0}')
+    drop=\$(curl -s http://127.0.0.1:9469/metrics | awk '\$1 ~ /^interdict_xdp_dropped_packets_total/ {s += \$2} END {print s + 0}')
+    echo \"      observed \$obs, dropped \$drop\"; test \"\$obs\" -ge 2 && test \"\$drop\" = 0"
+ipc_ack "SIGNAL#sd-1:smoke-drop|$ALLOWED_IP|-|a dropping source joins" >/dev/null
+check "per-source observe: a dropping source's signal on the same address drops it" \
+    xdp_drop "$ALLOWED_IP" 1
+stop_orchestrator
 start_orchestrator --xdp-mode native
 
 # BGP Flowspec: this node's gobgpd (AS 65001) peers with an "upstream" gobgpd (AS 65002).

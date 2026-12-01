@@ -11,8 +11,8 @@ use core::mem;
 
 use common::{
     config_flags, drop_reason, DropEvent, PacketStats, BLOCKLIST_CAPACITY, BLOCK_HIT_SLOTS,
-    ENTRY_SLOT_MASK, OBSERVE_ENTRY,
-    DROP_REASON_SLOTS, EVENTS_RING_BYTES, MAX_EVENTS_PER_CPU_PER_SEC, MAX_PAYLOAD,
+    DROP_REASON_SLOTS, ENTRY_SLOT_MASK, EVENTS_RING_BYTES, MAX_EVENTS_PER_CPU_PER_SEC, MAX_PAYLOAD,
+    OBSERVE_ENTRY,
 };
 
 /// The license the kernel sees (GPL-2.0-or-later, `ebpf/LICENSE`); it admits GPL-only helpers.
