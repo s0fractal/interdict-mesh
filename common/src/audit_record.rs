@@ -122,6 +122,9 @@ kinds! {
     StateRestoreFailed = "STATE_RESTORE_FAILED";
     /// `--enforce` at start: drop or observe.
     EnforceMode = "ENFORCE_MODE";
+    /// At start, one per configured source and one for the rest (`Source:*`): its mode
+    /// (ADR-0035).
+    SourceMode = "SOURCE_MODE";
     /// The storm latch moved (strict or normal parsing).
     DefenseMode = "DEFENSE_MODE";
     /// The mesh-wide storm latch engaged.

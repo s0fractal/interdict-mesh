@@ -10,6 +10,8 @@ use std::io::{self, BufReader, Read};
 pub const MAX_TARGET_BYTES: usize = 43; // longest canonical IPv6 prefix, including /128
 pub const MAX_ID_BYTES: usize = 64;
 pub const MAX_EVENT_BYTES: usize = 32;
+/// A source name, as an adapter may name it (ADR-0035, `detections`).
+pub const MAX_SOURCE_BYTES: usize = 64;
 pub const MAX_JSON_STRING_BYTES: usize = 6 * block_table::MAX_REASON_BYTES;
 pub const MAX_JSON_ATOM_BYTES: usize = 32; // u64 uses at most 20 decimal bytes
 pub const READ_BUFFER_BYTES: usize = 65_536; // 64 KiB prefetch, independent of admission
@@ -133,6 +135,19 @@ fn support<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Support>, D::Error> {
         v.0.len() <= MAX_TARGET_BYTES && reasons.get() <= block_table::MAX_SUPPORT_REASONS
     })
 }
+/// Source names (ADR-0035): at most MAX_SOURCE_NAMES, each at most MAX_SOURCE_BYTES.
+fn sources<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    entries(d, block_table::MAX_SOURCE_NAMES, |v: &String| {
+        v.len() <= MAX_SOURCE_BYTES
+    })
+}
+/// Per target, its reasons' sources (ADR-0035): at most MAX_SUPPORT_TARGETS targets, each with
+/// at most MAX_SUPPORT_PER_TARGET sources.
+fn support_sources<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<(String, Vec<u8>)>, D::Error> {
+    entries(d, block_table::MAX_SUPPORT_TARGETS, |v: &(String, Vec<u8>)| {
+        v.0.len() <= MAX_TARGET_BYTES && v.1.len() <= block_table::MAX_SUPPORT_PER_TARGET
+    })
+}
 fn schema<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
     let schema = u32::deserialize(d)?;
     if schema != block_table::STATE_SCHEMA {
@@ -162,6 +177,10 @@ struct State {
     events: Vec<(String, u64)>,
     #[serde(default, deserialize_with = "support")]
     support: Vec<Support>,
+    #[serde(default, deserialize_with = "sources")]
+    sources: Vec<String>,
+    #[serde(default, deserialize_with = "support_sources")]
+    support_sources: Vec<(String, Vec<u8>)>,
     #[serde(default)]
     saved_ms: Option<u64>,
     #[serde(default, deserialize_with = "floors")]
@@ -189,6 +208,8 @@ pub fn parse<R: Read>(input: R) -> Result<Persisted, String> {
         peer_ends: state.peer_ends,
         events: state.events,
         support: state.support.into_iter().map(|v| (v.0, v.1)).collect(),
+        sources: state.sources,
+        support_sources: state.support_sources,
         saved_ms: state.saved_ms,
         mesh_floors: state.mesh_floors,
     })
@@ -479,5 +500,124 @@ mod tests {
         let mut over = full;
         over.mesh_floors.push((u64::MAX, 0));
         assert!(parse(serde_json::to_vec(&over).unwrap().as_slice()).is_err());
+    }
+}
+
+/// ADR-0035: the reason sources a state file keeps are read within their bounds, and the
+/// largest file they allow still fits MAX_STATE_BYTES.
+#[cfg(test)]
+mod source_tests {
+    use super::*;
+
+    fn with(extra: &str) -> Result<Persisted, String> {
+        parse(format!(r#"{{"claims":[],"operator_lifts":[],"retracted":[]{extra}}}"#).as_bytes())
+    }
+
+    #[test]
+    fn reason_sources_are_read_within_their_bounds() {
+        let ok = with(r#","sources":["ids"],"support_sources":[["203.0.113.7/32",[0,255]]]"#)
+            .unwrap();
+        assert_eq!(ok.sources, vec!["ids".to_string()]);
+        assert_eq!(ok.support_sources, vec![("203.0.113.7/32".into(), vec![0, 255])]);
+        let names: Vec<String> = (0..=block_table::MAX_SOURCE_NAMES)
+            .map(|i| format!("\"s{i}\""))
+            .collect();
+        assert!(with(&format!(r#","sources":[{}]"#, names.join(","))).is_err());
+        let long = "x".repeat(MAX_SOURCE_BYTES + 1);
+        assert!(with(&format!(r#","sources":["{long}"]"#)).is_err());
+        let nine = vec!["1"; block_table::MAX_SUPPORT_PER_TARGET + 1].join(",");
+        assert!(with(&format!(r#","support_sources":[["203.0.113.7/32",[{nine}]]]"#)).is_err());
+        assert!(with(r#","support_sources":[["203.0.113.7/32",[256]]]"#).is_err());
+    }
+
+    /// The bytes the sources add to the largest file: every support target listed with
+    /// MAX_SUPPORT_PER_TARGET of the widest index, and every name at its longest. Added to the
+    /// rest of the largest file (the pinned `maximal_writer_records_roundtrip_...` profile,
+    /// recomputed here), the total stays within MAX_STATE_BYTES.
+    #[test]
+    fn the_largest_file_with_reason_sources_fits_the_input_bound() {
+        let target = "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff/128";
+        let row = (target.to_string(), vec![254u8; block_table::MAX_SUPPORT_PER_TARGET]);
+        let row_bytes = serde_json::to_vec(&row).unwrap().len() + 1;
+        let name = serde_json::to_vec(&"x".repeat(MAX_SOURCE_BYTES)).unwrap().len() + 1;
+        let added = block_table::MAX_SUPPORT_TARGETS * row_bytes
+            + block_table::MAX_SOURCE_NAMES * name
+            + 64; // the two field names, colons and brackets
+        let rest = super::tests_profile::maximal_writer_bytes();
+        assert!(
+            rest + added <= MAX_STATE_BYTES,
+            "the writer profile with sources needs {} bytes",
+            rest + added
+        );
+    }
+}
+
+/// The largest state file the writer profile allows without reason sources: the computation
+/// of the pinned witness `maximal_writer_records_roundtrip_with_escaped_reasons_and_all_tables`,
+/// repeated so a new test can add to it without changing that witness.
+#[cfg(test)]
+mod tests_profile {
+    use super::*;
+
+    pub fn maximal_writer_bytes() -> usize {
+        let target = "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff/128";
+        let claim = Claim {
+            issuer: u64::MAX,
+            kind: block_table::ClaimKind::Detector,
+            target: target.into(),
+            issued_ms: u64::MAX,
+            expires_ms: Some(u64::MAX),
+            reason: "\0".repeat(block_table::MAX_REASON_BYTES),
+        };
+        let id = "f".repeat(MAX_ID_BYTES);
+        let event = "f".repeat(MAX_EVENT_BYTES);
+        let pair = (id.clone(), Some(u64::MAX));
+        let end = (id, u64::MAX, Some(u64::MAX));
+        let reason = (Some(event.clone()), Some(u64::MAX));
+        let saved = Persisted {
+            claims: vec![claim],
+            operator_lifts: vec![pair.clone()],
+            retracted: vec![pair],
+            peer_ends: vec![end],
+            events: vec![(event, u64::MAX)],
+            support: vec![(
+                target.into(),
+                vec![reason; block_table::MAX_SUPPORT_PER_TARGET],
+            )],
+            saved_ms: Some(u64::MAX),
+            mesh_floors: vec![(u64::MAX, u64::MAX)],
+            ..Persisted::default()
+        };
+        let mut full = serde_json::to_vec(&saved).unwrap().len();
+        let one = |v: &dyn erased::Json| v.bytes();
+        let tables = [
+            (block_table::MAX_KNOWN_CLAIMS, one(&saved.claims[0])),
+            (block_table::MAX_KNOWN_CLAIMS, one(&saved.operator_lifts[0])),
+            (block_table::MAX_KNOWN_CLAIMS, one(&saved.retracted[0])),
+            (block_table::MAX_KNOWN_CLAIMS, one(&saved.peer_ends[0])),
+            (block_table::MAX_EVENTS, one(&saved.events[0])),
+            (block_table::MAX_MESH_FLOORS, one(&saved.mesh_floors[0])),
+        ];
+        for (count, bytes) in tables {
+            full += (count - 1) * (bytes + 1);
+        }
+        let reason = &saved.support[0].1[0];
+        let first = serde_json::to_vec(&(target, vec![reason])).unwrap().len();
+        let each = serde_json::to_vec(reason).unwrap().len() + 1;
+        full -= (block_table::MAX_SUPPORT_PER_TARGET - 1) * each;
+        full += (block_table::MAX_SUPPORT_TARGETS - 1) * (first + 1);
+        full += (block_table::MAX_SUPPORT_REASONS - block_table::MAX_SUPPORT_TARGETS) * each;
+        full
+    }
+
+    mod erased {
+        pub trait Json {
+            fn bytes(&self) -> usize;
+        }
+        impl<T: serde::Serialize> Json for T {
+            fn bytes(&self) -> usize {
+                serde_json::to_vec(self).unwrap().len()
+            }
+        }
     }
 }

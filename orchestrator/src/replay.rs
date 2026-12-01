@@ -252,6 +252,7 @@ fn role(kind: Kind) -> Role {
         | Kind::ProtectedChanged
         | Kind::StateRestoreFailed
         | Kind::EnforceMode
+        | Kind::SourceMode
         | Kind::DefenseMode
         | Kind::ClusterStormEngaged
         | Kind::ClusterStormCleared

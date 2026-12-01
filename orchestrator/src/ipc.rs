@@ -253,7 +253,9 @@ pub(crate) async fn retract_detection<B: block_table::Blocklist>(
         let now = block_table::local_ms();
         let out = table.retract_detection(&r.source, &r.id, r.target, now);
         c.db.append(retraction_record(&shown, &out, now, r));
-        (out, table.shares_own(), table.still_blocks(r.target, now))
+        // A shorter claim only observing sources hold stays off the mesh (ADR-0035).
+        let shares = table.shares_own() && !table.observes_target(r.target, now);
+        (out, shares, table.still_blocks(r.target, now))
     };
     let mut reply = retraction_reply(&out, still_blocked);
     // Everything but a duplicate or a capacity refusal changed what a restart restores.

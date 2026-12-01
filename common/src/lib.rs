@@ -51,6 +51,13 @@ pub const DROP_REASON_SLOTS: usize = 16;
 pub const BLOCKLIST_CAPACITY: u32 = 65_536;
 /// Drop-counter slots: one per possible blocklist entry, IPv4 and IPv6 together.
 pub const BLOCK_HIT_SLOTS: u32 = 2 * BLOCKLIST_CAPACITY;
+/// Bit of a blocklist entry's value that marks an entry which only observes (ADR-0035): the
+/// XDP program passes a packet it matches and counts it as observed, in the entry's own counter
+/// slot (the value without this bit) and in `observed_by_reason`.
+pub const OBSERVE_ENTRY: u32 = 1 << 31;
+/// The counter slot of a blocklist entry's value.
+pub const ENTRY_SLOT_MASK: u32 = !OBSERVE_ENTRY;
+const _: () = assert!(BLOCK_HIT_SLOTS <= ENTRY_SLOT_MASK);
 /// Ring-buffer events allowed per CPU per second; the rest are only counted. Per CPU: a node
 /// with P busy CPUs can emit 64 × P events/s (numerical review N03).
 pub const MAX_EVENTS_PER_CPU_PER_SEC: u64 = 64;
