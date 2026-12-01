@@ -5,8 +5,12 @@ goals are `goal@1` records and the work they need is `obligation@2` records, as 
 
 ```shell
 warrant roadmap view         # the goals and their obligations, with each one's state and reliance
-warrant roadmap reconcile    # where the plan and the merged work parted: the items a sweep decides
 ```
+
+`reconcile` (where the plan and the merged work parted: the items a sweep decides) is not in the warrant-graph
+3.0.0a10 that CI pins; it comes with warrant pull request 663. Until a release carries it, a sweep runs it from a
+warrant checkout of that change, `PYTHONPATH=<checkout> python3 -m warrant.roadmap reconcile`, and this repository
+pins that release once it is published.
 
 The rules come from the schema records and the roles in `.warrant/v3.json`:
 - A pull request names the obligation it serves (the serves list of `warrant.review open`).
@@ -15,7 +19,7 @@ The rules come from the schema records and the roles in `.warrant/v3.json`:
   actor accepts the release.
 - What was put off is taken up again by `revise`.
 
-A sweep (`reconcile`, at least weekly and after a batch of merges) decides every item and files the decisions as
+A sweep (at least weekly and after a batch of merges) decides every item and files the decisions as
 records in one pull request.
 
 The narrative roadmap this file held until then, with the status of packages P0–P4, is at
