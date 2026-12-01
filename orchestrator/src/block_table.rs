@@ -3764,14 +3764,16 @@ mod tests {
                     cause: "detector: test".into(),
                     hits: Some(42),
                     applied_ms: T0,
-                    removed_ms: T0 + 11 * S
+                    removed_ms: T0 + 11 * S,
+                    modes: EntryModes::default().with(false),
                 },
                 Outcome {
                     net: idle,
                     cause: "detector: test".into(),
                     hits: Some(0),
                     applied_ms: T0,
-                    removed_ms: expired_at
+                    removed_ms: expired_at,
+                    modes: EntryModes::default().with(false),
                 },
             ]
         );
