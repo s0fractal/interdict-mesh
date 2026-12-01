@@ -60,7 +60,8 @@ pub type SavedReasons = Vec<(Option<String>, Option<u64>)>;
 pub const DEFAULT_SOURCE: u8 = u8::MAX;
 /// Source names the table tells apart (ADR-0035): as many as the detection metric labels. A
 /// later name's reasons count as the default source's, in the default mode.
-pub const MAX_SOURCE_NAMES: usize = crate::detections::MAX_SOURCES;
+pub const MAX_SOURCE_NAMES: usize = 16;
+const _: () = assert!(MAX_SOURCE_NAMES == crate::detections::MAX_SOURCES);
 const _: () = assert!(MAX_SOURCE_NAMES < DEFAULT_SOURCE as usize);
 /// Refusal of an observe source's signal when its reason finds no room (ADR-0035): without the
 /// reason the table could not tell that only an observing source holds the target.
