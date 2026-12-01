@@ -122,9 +122,10 @@ native-NIC і не польовий пілот.
    to 2.11 GB, over the RUNBOOK's 1.5 GiB (per-thread allocator arenas; RUNBOOK §4 now plans 2.2
    GiB). Left:
    - retraction and lease records at their own bounds are measured only in process (in the runs
-     lifts stopped past 65 536 own targets: the table keeps reasons for one blocklist of targets,
-     so a retraction of a newer own claim finds none; the event-id memory is not the cause,
-     `a_retraction_lifts_its_block_after_the_event_memory_forgot_the_signal`);
+     lifts stopped past 65 536 own targets: reasons were kept for one blocklist of targets, so a
+     retraction of a newer own claim found none; since 2026-11-30 for every target the table can
+     hold, within the same 524 288 reasons,
+     `an_own_detector_claim_past_a_blocklist_of_targets_can_still_be_retracted`);
    - a peer that refused part of another's claims made it resend its whole table on every digest
      (measurement §4); since 2026-11-30 the refused claims count in its view while it has no
      room (`a_full_share_of_a_peer_matches_its_digest_until_room_frees`), not yet re-run in a mesh;

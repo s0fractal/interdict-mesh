@@ -11,9 +11,9 @@ Linux only, like the unit tests (see [AGENTS.md](../AGENTS.md)). `cargo-mutants`
 
 ```shell
 cargo install --locked cargo-mutants
-# The node: --bins keeps the build away from the targets that embed the eBPF object.
-cargo mutants -j 3 --cargo-arg=--locked --cargo-arg=--bins -p orchestrator \
-  -f orchestrator/src/block_table.rs -f orchestrator/src/p2p.rs \
+# The node: --lib --bins keeps the build away from the targets that embed the eBPF object.
+cargo mutants -j 3 --cargo-arg=--locked --cargo-arg=--lib --cargo-arg=--bins -p orchestrator \
+  -f orchestrator/src/block_table.rs -f orchestrator/src/p2p.rs -f orchestrator/src/delivery.rs \
   -f orchestrator/src/mesh_dispatch.rs -f orchestrator/src/replay.rs \
   -f orchestrator/src/audit_witness.rs -f orchestrator/src/audit_anchor.rs
 # common (no --bins: it has none)
@@ -23,11 +23,11 @@ cargo mutants --iterate ...same arguments...
 ```
 
 The node set takes about two hours on 10 cores (each mutant rebuilds and runs about 450 unit
-tests); `common` about six minutes. `delivery.rs` is compiled into the adapters with
-`#[path]`, which cargo-mutants does not follow: its mutants are not run. Its own unit tests and the
-adapters' process regressions (`scripts/test_suricata_recovery.py`, `scripts/test_crowdsec_stream.py`)
-cover it; the cross-check against Stargate's frozen delivery model was retired with Stargate
-([RETIRED.md](RETIRED.md)).
+tests); `common` about six minutes. `delivery.rs` is a module of the
+orchestrator library (`orchestrator/src/lib.rs`) since 2026-11-30; before, it was compiled into the
+four adapters with `#[path]`, which cargo-mutants does not follow, so its mutants were never run.
+It has not been swept yet; the adapters' process regressions (`scripts/test_suricata_recovery.py`,
+`scripts/test_crowdsec_stream.py`) cover it beside its unit tests.
 
 A timeout counts as caught: the suite did not pass. A test that only times out is still a slow
 way to fail, so a bound is checked inside the loop that could break it

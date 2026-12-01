@@ -44,8 +44,9 @@ run() {   # run <package> <extra cargo arg>...
         *) echo "FAIL cargo mutants for $package exited $status (baseline or usage)"; exit 1 ;;
     esac
 }
-# The node: --bins keeps the build away from the targets that embed the eBPF object.
-run orchestrator --cargo-arg=--bins
+# The node: --lib --bins keeps the build away from the targets that embed the eBPF object; the
+# library holds the adapters' delivery (orchestrator/src/lib.rs).
+run orchestrator --cargo-arg=--lib --cargo-arg=--bins
 run common
 
 missed=$(cat "$out"/*/mutants.out/missed.txt 2>/dev/null || true)
