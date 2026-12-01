@@ -1,12 +1,15 @@
 # Bounded proofs and executable challenges
 
 `common` keeps Kani harnesses beside its byte parsers, the storm latch's arithmetic
-(`common/src/storm.rs`, used by `orchestrator/src/defense.rs`) a peer claim's lease
+(`common/src/storm.rs`, used by `orchestrator/src/defense.rs`), a peer claim's lease
 arithmetic (`common/src/lease.rs`, used by `orchestrator/src/block_table.rs`), the mesh
 envelope's framing (`common/src/wire.rs`) and its freshness, replay window and per-sender
-floor (`common/src/replay.rs`), both used by `orchestrator/src/p2p.rs`, and the fields of a
-Suricata EVE timestamp (`common/src/civil.rs`, used by `interdict-suricata`:
-`civil::proofs::an_accepted_timestamp_is_a_real_day` and two more), under `#[cfg(kani)]`.
+floor (`common/src/replay.rs`), both used by `orchestrator/src/p2p.rs`, the shadow-to-action
+promotion gate arithmetic (`common/src/shadow.rs`, used by `orchestrator/src/bin/monitor.rs`),
+the fields of a Suricata EVE timestamp (`common/src/civil.rs`, used by `interdict-suricata`:
+`civil::proofs::an_accepted_timestamp_is_a_real_day` and two more), and the split of an audit
+record around its free text (`common/src/audit_record.rs`,
+`audit_record::proofs::the_parts_follow_each_other`), under `#[cfg(kani)]`.
 The executable inventory is [proof-challenges.json](../scripts/proof-challenges.json): each
 entry names a harness, its assertion and a deliberate implementation fault.
 
@@ -40,12 +43,14 @@ not a proof that the specification or challenge set is complete. The catalog is 
 owner acceptance and invariant signatures remain separate.
 
 Bounds come from the harness itself. The JSON validator covers at most eight bytes from a
-ten-character alphabet; audit inputs range over their Rust types. Calibration refuses more
+ten-character alphabet; the shadow gate's floor/no-overflow harness covers full `u64` inputs while
+its two cross-multiplication relational harnesses range over `u8` counts and ratios; audit inputs
+range over their Rust types. Calibration refuses more
 than 32 challenges, ambiguous anchors, patches over 4 KiB, exports/logs over 2 MiB, or more
 than 8,192 checks per harness; execution has a total 1,800-second budget. Input-copy bounds
 are shared with `task_inputs.py`. These limits do not bound compiler disk use or peak RSS;
 external tools and omitted environment inputs are not authenticated. Formal coverage of the
-orchestrator (beyond the storm, lease, framing and replay-window code it calls in `common`), XDP logic and native-NIC
+orchestrator (beyond the storm, lease, framing, replay-window and shadow-gate code it calls in `common`), XDP logic and native-NIC
 production behavior remains outside these proofs.
 
 `python3 scripts/test_proof_task.py` checks the report/refusal boundary with controlled JSON.

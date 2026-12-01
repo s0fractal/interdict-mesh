@@ -1140,7 +1140,26 @@ impl<B: Blocklist> BlockTable<B> {
     /// gateways moved). A claim whose target became protected stops counting now (its kernel
     /// entry is removed, a peer's slot freed); one whose target is no longer protected counts
     /// again (a peer's claim queues for a slot). Returns the targets no longer blocked.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "the node calls recheck_suspending; pinned witnesses call recheck"
+        )
+    )]
     pub fn recheck(&mut self, allowed: impl Fn(IpNet) -> bool, now_ms: u64) -> Vec<IpNet> {
+        self.recheck_suspending(allowed, now_ms).0
+    }
+
+    /// `recheck`, and the targets whose claims stopped counting because they are protected
+    /// now, sorted, also those whose kernel entry could not be removed yet (it is retried):
+    /// the node records each as an operator-side correction (monitor's gate, finding
+    /// 38a8356ac659 on #86), whether or not the kernel let go of it.
+    pub fn recheck_suspending(
+        &mut self,
+        allowed: impl Fn(IpNet) -> bool,
+        now_ms: u64,
+    ) -> (Vec<IpNet>, Vec<IpNet>) {
         let mut changed: Vec<(ClaimId, IpNet, bool)> = Vec::new();
         for (id, h) in self.claims.iter_mut() {
             let ok = allowed(h.net);
@@ -1169,8 +1188,15 @@ impl<B: Blocklist> BlockTable<B> {
                 self.release_slot(id);
             }
         }
+        let mut suspended: Vec<IpNet> = changed
+            .iter()
+            .filter(|(_, _, ok)| !ok)
+            .map(|(_, net, _)| *net)
+            .collect();
+        suspended.sort();
+        suspended.dedup();
         let nets = changed.into_iter().map(|(_, net, _)| net).collect();
-        self.settle(nets, now_ms)
+        (self.settle(nets, now_ms), suspended)
     }
 
     /// Remembers where every enforced peer claim's lease ends, also one whose own end lies
@@ -6925,5 +6951,26 @@ mod tests {
         let out = t.retract_detection("crowdsec", "17", ip("203.0.113.9"), T0 + 2 * S);
         assert!(lifted(&out), "{out:?}");
         assert!(!t.is_blocked(ip("203.0.113.9")));
+    }
+
+    /// A target that turns protected is suspended whether or not its kernel entry could be
+    /// removed now: the node records the correction either way (finding 38a8356ac659 on #86).
+    #[test]
+    fn a_protected_target_is_suspended_also_when_its_deletion_is_pending() {
+        let mut t = table(1, 64);
+        let a = ip("203.0.113.1");
+        let b = ip("203.0.113.2");
+        detect(&mut t, "203.0.113.1", T0);
+        detect(&mut t, "203.0.113.2", T0);
+        t.lists.fail_delete = true;
+        let (unblocked, suspended) = t.recheck_suspending(|net| net != a && net != b, T0 + S);
+        assert!(unblocked.is_empty());
+        assert_eq!(suspended, vec![a, b]);
+        t.lists.fail_delete = false;
+        // Allowed again: nothing is suspended.
+        let (_, suspended) = t.recheck_suspending(|_| true, T0 + 2 * S);
+        assert!(suspended.is_empty());
+        let (unblocked, suspended) = t.recheck_suspending(|net| net != b, T0 + 3 * S);
+        assert_eq!((unblocked, suspended), (vec![b], vec![b]));
     }
 }

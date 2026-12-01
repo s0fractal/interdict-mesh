@@ -47,18 +47,26 @@ sudo env MALLOC_ARENA_MAX=2 docs/measurements/2026-11-07-tick-at-every-bound/run
 sudo env MALLOC_ARENA_MAX=2 docs/measurements/2026-11-07-tick-at-every-bound/run-mesh.sh target/release/orchestrator OUT 1800 16  # r3
 ```
 
-| Run | Build | Allocator | Hold |
+| Run | Build | Allocator | Requested hold (recorded A hold span) |
 |---|---|---|---|
-| r1 | 7976f2a | glibc default | 1 800 s |
-| r2 | 7976f2a | `MALLOC_ARENA_MAX=2` | 600 s |
-| r3 | 374e045 | `MALLOC_ARENA_MAX=2` | 1 800 s |
-| r4 | 374e045 | glibc default | 1 800 s |
+| r1 | 7976f2a | glibc default | 1 800 s (1 733 s: `drive.py` 1 800 s total cap covered fill + hold) |
+| r2 | 7976f2a | `MALLOC_ARENA_MAX=2` | 600 s (600 s) |
+| r3 | 374e045 | `MALLOC_ARENA_MAX=2` | 1 800 s (1 740 s: capped at 1 800 s total) |
+| r4 | 374e045 | glibc default | 1 800 s (1 739 s: capped at 1 800 s total) |
 
 ## 2. Result
 
 A's detector was refused at the known-claims bound after 60–88 s in every run. Through the hold
-the node kept refusing (13 955–26 894 `too many known claims`), the kernel map stayed full
-(65 483–65 536 blocks) and the event ids and strikes at 65 536.
+the node kept refusing (13 955–26 894 `too many known claims`) and the event ids and strikes stayed
+at 65 536. In `r2` (600 s hold), active IPv4 blocks stayed at 65 426–65 536 throughout (0 of 599
+hold samples below 60 000). In the 30-minute runs (`r1`, `r3`, `r4`), once oldest-claim event ids
+began evicting around 10 minutes, active IPv4 blocks dipped below full saturation (minima 38 199 in
+`r1`, 31 248 in `r3`, 36 673 in `r4`, with 174 / 247 / 182 of ~1 733 hold samples below 60 000 and
+1 339 / 1 331 / 1 363 at 65 483–65 536); `run-mesh.sh` also requested an 1 800 s hold without raising
+`drive.py`'s default 1 800 s total-runtime cap, recording 1 733–1 740 s of hold (`run-mesh.sh` now
+raises `drive.py`'s runtime cap to `HOLD + 400` s). Thus the 0.328 s maximum holds for the observed churn
+workload and continuous 600 s saturation (`r2`), while continuous 1 800 s full-map saturation
+remains unverified pending a rerun (Codex finding `627baaf9a6f3` on #85).
 
 | | r1 | r2 | r3 | r4 |
 |---|---|---|---|---|
