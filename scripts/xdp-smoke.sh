@@ -362,7 +362,7 @@ check "a block that saw no traffic records that it dropped none" \
 # found no audit gap, so the record was late, not lost).
 for _ in $(seq 1 25); do grep -aq "BLOCK_OUTCOME|IP:$OUT_BUSY|" "$WORK/events.sntl" && break; sleep 0.2; done
 check "an outcome names the decision behind the block" \
-    grep -aq "BLOCK_OUTCOME|IP:$OUT_BUSY|Dropped:[0-9]*|Seconds:[0-9]*|Cause:operator: operator" "$WORK/events.sntl"
+    grep -aq "BLOCK_OUTCOME|IP:$OUT_BUSY|Dropped:[0-9]*|Seconds:[0-9]*|Applied:[0-9]*|Removed:[0-9]*|Cause:operator: operator" "$WORK/events.sntl"
 check "monitor --outcomes summarises outcomes by cause" bash -c \
     "'$(dirname "$BIN")/monitor' --outcomes '$WORK/events.sntl' | grep -Eq '^ +[0-9]+ +[0-9]+% +[0-9]+ +[0-9]+  operator: '"
 check "outcomes are in the audit log and the metrics" bash -c \

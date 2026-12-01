@@ -309,10 +309,74 @@ fn source_of(text: &str) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Ended {
     Expired,
-    OperatorLift,
+    /// The operator lifted it; the duration (ms, `None`: permanent) of the block it lifted, as
+    /// known at the lift: a later decision on the address must not re-date the correction
+    /// (review of #86, finding 28661d98a486).
+    OperatorLift(Option<u64>),
     SourceRetraction,
     /// Released because its target became protected (BLOCK_RELEASED_PROTECTED).
     Protected,
+}
+
+/// Whether an end is an operator correction, for the gate: any operator lift (early or late:
+/// the lifted block's duration is not known from the log when several sources claim the
+/// target) or a release because the target became protected.
+fn corrects(how: Ended) -> bool {
+    matches!(how, Ended::OperatorLift(_) | Ended::Protected)
+}
+
+/// Flushes remembered for the gate (see `regret`); the oldest go first.
+const MAX_FLUSHES: usize = 4096;
+
+/// Ends remembered per target before their outcomes (see `regret`).
+const MAX_ENDS: usize = 16;
+
+/// Per target: how a block ended, when that was written, and when it happened on the node's
+/// table clock (`At:`), if the record says.
+type Ends = HashMap<String, std::collections::VecDeque<(Ended, u64, Option<u64>)>>;
+
+/// Appends to a queue kept at most `max` long, the oldest dropped first.
+/// Whether an item was dropped to make room.
+fn push_bounded<T>(queue: &mut std::collections::VecDeque<T>, item: T, max: usize) -> bool {
+    let mut dropped = false;
+    while queue.len() >= max {
+        if queue.pop_front().is_none() {
+            break;
+        }
+        dropped = true;
+    }
+    queue.push_back(item);
+    dropped
+}
+
+/// Records how a target's block ended, keeping at most MAX_ENDS per target (the oldest dropped).
+/// How long the gate keeps a correction: an outcome is written within a tick or two of its
+/// block's removal, so a correction older than this covers no outcome still to come.
+const CORRECTION_HORIZON_MS: u64 = 3_600_000;
+
+/// Keeps a correction for the gate (an operator lift or a protected release), forgetting the
+/// target's corrections past CORRECTION_HORIZON_MS; whether one still within it was dropped
+/// for room (MAX_ENDS), which leaves the gate unable to judge.
+fn note_correction(
+    corrections: &mut Ends,
+    ip: String,
+    how: Ended,
+    at: u64,
+    event: Option<u64>,
+) -> bool {
+    let kept = corrections.entry(ip).or_default();
+    while kept
+        .front()
+        .is_some_and(|(_, written, _)| written.saturating_add(CORRECTION_HORIZON_MS) < at)
+    {
+        kept.pop_front();
+    }
+    push_bounded(kept, (how, at, event), MAX_ENDS)
+}
+
+/// Whether an older end was dropped to make room.
+fn push_end(ended: &mut Ends, ip: String, how: Ended, at: u64, event: Option<u64>) -> bool {
+    push_bounded(ended.entry(ip).or_default(), (how, at, event), MAX_ENDS)
 }
 
 /// A flush names no targets. An outcome is taken for a flush's only when it follows it within
@@ -357,22 +421,63 @@ struct Regret {
     expired: u64,
     /// Ended otherwise (quorum, envelope, protected set, a newer decision, a restart).
     other: u64,
+    /// Disjoint 3-way partition of `blocks` for `common::shadow::evaluate`:
+    /// operator-corrected or `Dropped:0`. Corrected, for the gate, means the operator acted on
+    /// the block within its lifetime: any lift of its target, a flush of its kind, or a release
+    /// of its target as protected (`corrects`), whichever end the columns above attribute.
+    shadow_regret: u64,
+    /// Uncorrected blocks with `Dropped:unknown`.
+    shadow_unknown: u64,
+    /// Uncorrected blocks confirmed to have dropped `>= 1` packet.
+    shadow_useful: u64,
 }
 
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "the report reads regret_counted; pinned witnesses call regret"
+    )
+)]
 fn regret<'a>(records: impl Iterator<Item = (u64, &'a str)>) -> Vec<(String, Regret)> {
+    regret_counted(records).0
+}
+
+/// `regret`, and how many records the gate cannot judge a source without: corrections the
+/// reader's history dropped past its bounds (MAX_ENDS, MAX_FLUSHES), and outcomes without
+/// their event times (`Applied`, `Removed`), whose lifetime the write times cannot bound
+/// (review of #86, findings 85b9322423f1 and 6b65bcabbe81).
+fn regret_counted<'a>(
+    records: impl Iterator<Item = (u64, &'a str)>,
+) -> (Vec<(String, Regret)>, u64) {
+    let mut unjudged = 0u64;
     let mut by: std::collections::BTreeMap<String, Regret> = Default::default();
     // Per target: the last decision's duration (ms; None: permanent) and source, the record
     // that ended its block, and when the operator last lifted it.
     let mut decided: HashMap<String, (Option<u64>, String)> = HashMap::new();
-    let mut ended: HashMap<String, (Ended, u64)> = HashMap::new();
+    // Per target, the ends recorded and not yet matched to an outcome, oldest first: a block
+    // ends once and its outcome follows, so an outcome takes the earliest end within its own
+    // lifetime. One end per target let a later block's end overwrite an earlier correction
+    // (review of #86, finding ed2a909e6dd0). At most MAX_ENDS per target, the oldest dropped.
+    let mut ended: Ends = HashMap::new();
+    // The gate's own history of corrections per target, never consumed by an outcome: the
+    // table above takes one end per outcome, and that must not take a correction away from a
+    // later outcome it also covers (finding dd896e83dacc).
+    let mut corrections: Ends = HashMap::new();
     let mut lifted: HashMap<String, (u64, String)> = HashMap::new();
     // The last flush: when, and whether it was FLUSH_ALL.
     let mut flushed_at: Option<(u64, bool)> = None;
+    // Every flush, for the gate: a later flush must not hide an earlier one (finding
+    // f56c9d01ffef). At most MAX_FLUSHES.
+    let mut flushes: std::collections::VecDeque<(u64, bool, Option<u64>)> =
+        std::collections::VecDeque::new();
     for (at, text) in records {
         // One reading of the record (common::audit_record): its fields never come out of the
         // free-text reason, which a detector writes.
         let record = Record::parse(text);
         let ip = record.field("IP").map(str::to_string);
+        // When it happened on the node's table clock, where the record says (`At:`).
+        let event = record.field("At").and_then(|v| v.parse::<u64>().ok());
         match (record.kind().map(|t| t.kind), ip) {
             (Some(Kind::DynamicBlock | Kind::BlockPending), Some(ip)) => {
                 let reason = record.text().unwrap_or("");
@@ -381,7 +486,7 @@ fn regret<'a>(records: impl Iterator<Item = (u64, &'a str)>) -> Vec<(String, Reg
                     .field("TTL")
                     .and_then(|t| t.strip_suffix('s'))
                     .and_then(|s| s.parse::<u64>().ok())
-                    .map(|s| s * 1000);
+                    .map(|s| s.saturating_mul(1000));
                 if let Some((lift_at, by_source)) = lifted.remove(&ip) {
                     if by_source == source && at.saturating_sub(lift_at) <= RELAPSE_MS {
                         by.entry(source.clone()).or_default().relapses += 1;
@@ -390,33 +495,62 @@ fn regret<'a>(records: impl Iterator<Item = (u64, &'a str)>) -> Vec<(String, Reg
                 decided.insert(ip, (ttl, source));
             }
             (Some(Kind::OperatorUnban), Some(ip)) => {
-                ended.insert(ip, (Ended::OperatorLift, at));
+                let ttl = decided.get(&ip).and_then(|(ttl, _)| *ttl);
+                push_end(&mut ended, ip.clone(), Ended::OperatorLift(ttl), at, event);
+                unjudged += u64::from(note_correction(
+                    &mut corrections,
+                    ip,
+                    Ended::OperatorLift(ttl),
+                    at,
+                    event,
+                ));
             }
             (Some(Kind::DetectorRetract), Some(ip)) if record.field("Result") == Some("lifted") => {
-                ended.insert(ip, (Ended::SourceRetraction, at));
+                push_end(&mut ended, ip, Ended::SourceRetraction, at, event);
             }
             // A peer took back its claims on the target (review of #170: ignored before, so a
             // later unrelated flush took the credit).
             (Some(Kind::MeshUnblock), Some(ip)) => {
-                ended.insert(ip, (Ended::SourceRetraction, at));
+                push_end(&mut ended, ip, Ended::SourceRetraction, at, event);
             }
             (Some(Kind::BlockExpired), Some(ip)) => {
-                ended.insert(ip, (Ended::Expired, at));
+                push_end(&mut ended, ip, Ended::Expired, at, event);
             }
             (Some(Kind::BlockReleasedProtected), Some(ip)) => {
-                ended.insert(ip, (Ended::Protected, at));
+                push_end(&mut ended, ip.clone(), Ended::Protected, at, event);
+                unjudged += u64::from(note_correction(
+                    &mut corrections,
+                    ip,
+                    Ended::Protected,
+                    at,
+                    event,
+                ));
             }
-            (Some(kind @ (Kind::OperatorFlush | Kind::OperatorFlushAll)), _)
-                if record.field("Released").is_some_and(|n| n != "0") =>
-            {
-                flushed_at = Some((at, kind == Kind::OperatorFlushAll));
+            (Some(kind @ (Kind::OperatorFlush | Kind::OperatorFlushAll)), _) => {
+                let all = kind == Kind::OperatorFlushAll;
+                // `Released` counts targets the kernel let go of now; the flush lifted the
+                // claims either way, and a deletion that failed is retried later, its outcome
+                // then a corrected block: the gate keeps every flush (finding a464049e15ec).
+                // The table's flush attribution keeps to those that released something.
+                if record.field("Released").is_some_and(|n| n != "0") {
+                    flushed_at = Some((at, all));
+                }
+                unjudged += u64::from(push_bounded(&mut flushes, (at, all, event), MAX_FLUSHES));
             }
             (Some(Kind::BlockOutcome), Some(ip)) => {
                 let Some((dropped, seconds, cause)) = parse_outcome(text) else {
+                    // An outcome that does not read is a block whose effect is unknown, not
+                    // one that never happened: the gate counts it as such.
+                    let s = by
+                        .entry(source_of(record.text().unwrap_or("")))
+                        .or_default();
+                    s.blocks += 1;
+                    s.unknown += 1;
+                    s.shadow_unknown += 1;
                     continue;
                 };
                 let source = source_of(&cause);
-                let since = at.saturating_sub(seconds.saturating_mul(1000) + 1000);
+                let since = at.saturating_sub(seconds.saturating_mul(1000).saturating_add(1000));
                 let s = by.entry(source.clone()).or_default();
                 s.blocks += 1;
                 match dropped {
@@ -424,28 +558,91 @@ fn regret<'a>(records: impl Iterator<Item = (u64, &'a str)>) -> Vec<(String, Reg
                     Some(n) => s.packets += n,
                     None => s.unknown += 1,
                 }
-                match ended.remove(&ip).filter(|(_, when)| *when >= since) {
-                    Some((Ended::OperatorLift, when)) => {
-                        let ttl = decided.get(&ip).and_then(|(ttl, _)| *ttl);
+                let mut corrected = false;
+                // For the gate a correction is not attributed, it is seen: any operator lift of
+                // the target, any flush that releases its kind, or a release because the target
+                // became protected, anywhere within this block's lifetime makes the outcome
+                // regret, whichever end the table below gives it. Which record ended which
+                // block is a guess from the log (findings 28661d98a486, ed2a909e6dd0 and
+                // 7148739ee469 on #86 were three forms of it); the gate must not depend on it.
+                // A flush names no target: one that releases blocks of this cause, within the
+                // block's lifetime, released it (finding 69564aa822c5).
+                // The block's lifetime on the node's table clock (`Applied`..`Removed`), the
+                // clock of every correction's `At:`. An outcome without it is not judged: the
+                // write times lag the events by the tick and the audit queue.
+                let life = record
+                    .field("Applied")
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .zip(record.field("Removed").and_then(|v| v.parse::<u64>().ok()));
+                if life.is_none() {
+                    unjudged += 1;
+                }
+                let within = |when: Option<u64>| {
+                    life.zip(when)
+                        .is_some_and(|((applied, removed), e)| e >= applied && e <= removed)
+                };
+                let flush_seen = flushes
+                    .iter()
+                    .any(|&(_, all, e)| within(e) && flush_releases(all, &cause));
+                // Every correction the node writes carries `At:`. One without it (a writer
+                // before 2026-12-01 for protected releases) cannot be dated against this
+                // lifetime: the gate does not judge on it (finding 3d29311916e2).
+                let correction_seen = flush_seen
+                    || corrections.get(&ip).is_some_and(|ends| {
+                        ends.iter().any(|(how, _, e)| corrects(*how) && within(*e))
+                    });
+                let undated_flush = flushes.iter().any(|&(written, all, e)| {
+                    e.is_none() && written <= at && flush_releases(all, &cause)
+                });
+                if undated_flush
+                    || corrections.get(&ip).is_some_and(|ends| {
+                        ends.iter()
+                            .any(|(_, written, e)| e.is_none() && *written <= at)
+                    })
+                {
+                    unjudged += 1;
+                }
+                let own = ended.get_mut(&ip).and_then(|ends| {
+                    // Ends before this block's start belonged to blocks whose outcome is not in
+                    // the log: dropped, never given to this one.
+                    while ends.front().is_some_and(|(_, when, _)| *when < since) {
+                        ends.pop_front();
+                    }
+                    ends.pop_front()
+                });
+                match own {
+                    Some((Ended::OperatorLift(ttl), when, _)) => {
                         if ttl.is_none_or(|ttl| seconds.saturating_mul(2000) < ttl) {
                             s.lifted_early += 1;
+                            corrected = true;
                         } else {
                             s.lifted_late += 1;
                         }
                         lifted.insert(ip, (when, source));
                     }
-                    Some((Ended::SourceRetraction, _)) => s.retracted += 1,
-                    Some((Ended::Expired, _)) => s.expired += 1,
-                    Some((Ended::Protected, _)) => s.protected += 1,
+                    Some((Ended::SourceRetraction, _, _)) => s.retracted += 1,
+                    Some((Ended::Expired, _, _)) => s.expired += 1,
+                    Some((Ended::Protected, _, _)) => {
+                        s.protected += 1;
+                        corrected = true;
+                    }
                     None if flushed_at.is_some_and(|(f, all)| {
                         f >= since
                             && at.saturating_sub(f) <= FLUSH_WINDOW_MS
                             && flush_releases(all, &cause)
                     }) =>
                     {
-                        s.flushed += 1
+                        s.flushed += 1;
+                        corrected = true;
                     }
                     None => s.other += 1,
+                }
+                if corrected || correction_seen || dropped == Some(0) {
+                    s.shadow_regret += 1;
+                } else if dropped.is_none() {
+                    s.shadow_unknown += 1;
+                } else {
+                    s.shadow_useful += 1;
                 }
             }
             _ => {}
@@ -453,7 +650,7 @@ fn regret<'a>(records: impl Iterator<Item = (u64, &'a str)>) -> Vec<(String, Reg
     }
     let mut out: Vec<(String, Regret)> = by.into_iter().collect();
     out.sort_by(|a, b| b.1.blocks.cmp(&a.1.blocks).then(a.0.cmp(&b.0)));
-    out
+    (out, unjudged)
 }
 
 /// Every record of the retained audit chain, oldest first, with its timestamp. The whole chain
@@ -473,18 +670,96 @@ fn chain_records(path: &str) -> Result<Vec<(u64, String)>, String> {
     Ok(records)
 }
 
-/// `monitor --regret [path]`: by source, what its blocks became; corrections by the operator
-/// and blocks that did nothing, beside the packets they dropped. Measured, not a verdict.
-fn regret_report(path: &str) -> ! {
-    let records = match chain_records(path) {
-        Ok(records) => records,
+impl Regret {
+    fn shadow_counts(&self) -> common::shadow::ShadowCounts {
+        common::shadow::ShadowCounts {
+            blocks: self.blocks,
+            regret_blocks: self.shadow_regret,
+            unknown_blocks: self.shadow_unknown,
+            useful_blocks: self.shadow_useful,
+        }
+    }
+}
+
+/// Parse `[path] [--shadow-gate MIN_DECISIONS MIN_USEFUL NUM/DEN]` after `--regret`.
+fn parse_regret_args(
+    args: &[String],
+) -> Result<(String, Option<common::shadow::ShadowPolicy>), String> {
+    let mut path: Option<String> = None;
+    let mut gate: Option<common::shadow::ShadowPolicy> = None;
+    let mut i = 2usize;
+    while let Some(arg) = args.get(i) {
+        if arg == "--shadow-gate" {
+            if gate.is_some() {
+                return Err("--shadow-gate given more than once".to_string());
+            }
+            let min_dec = args
+                .get(i + 1)
+                .ok_or_else(|| "usage: --shadow-gate MIN_DECISIONS MIN_USEFUL NUM/DEN".to_string())?
+                .parse::<u64>()
+                .map_err(|_| "MIN_DECISIONS must be an unsigned integer".to_string())?;
+            let min_use = args
+                .get(i + 2)
+                .ok_or_else(|| "usage: --shadow-gate MIN_DECISIONS MIN_USEFUL NUM/DEN".to_string())?
+                .parse::<u64>()
+                .map_err(|_| "MIN_USEFUL must be an unsigned integer".to_string())?;
+            let ratio = args.get(i + 3).ok_or_else(|| {
+                "usage: --shadow-gate MIN_DECISIONS MIN_USEFUL NUM/DEN".to_string()
+            })?;
+            let (num_s, den_s) = ratio
+                .split_once('/')
+                .ok_or_else(|| "ratio must be NUM/DEN".to_string())?;
+            let num = num_s
+                .parse::<u64>()
+                .map_err(|_| "NUM must be an unsigned integer".to_string())?;
+            let den = den_s
+                .parse::<u64>()
+                .map_err(|_| "DEN must be an unsigned integer".to_string())?;
+            let pol = common::shadow::ShadowPolicy {
+                min_decisions: min_dec,
+                min_useful_blocks: min_use,
+                max_regret_num: num,
+                max_regret_den: den,
+            };
+            if !common::shadow::valid_policy(pol) {
+                return Err(
+                    "invalid shadow policy: require MIN_DECISIONS>=1, MIN_USEFUL>=1, 0<=NUM<=DEN, DEN>=1"
+                        .to_string(),
+                );
+            }
+            gate = Some(pol);
+            i += 4;
+        } else if !arg.starts_with('-') && path.is_none() {
+            path = Some(arg.clone());
+            i += 1;
+        } else {
+            return Err(format!("unexpected argument: {arg}"));
+        }
+    }
+    Ok((path.unwrap_or_else(|| DB_FILE.to_string()), gate))
+}
+
+/// The shadow gate's verdict for every source when the audit chain declares lost records.
+const AUDIT_GAP: &str = "AUDIT_GAP";
+
+fn run_regret_report(args: &[String], out: &mut impl Write, err: &mut impl Write) -> i32 {
+    let (path, gate) = match parse_regret_args(args) {
+        Ok(parsed) => parsed,
         Err(why) => {
-            eprintln!("no regret report: {}", why);
-            std::process::exit(1);
+            let _ = writeln!(err, "no regret report: {why}");
+            return 2;
         }
     };
-    let rows = regret(records.iter().map(|(at, t)| (*at, t.as_str())));
-    println!(
+    let records = match chain_records(&path) {
+        Ok(records) => records,
+        Err(why) => {
+            let _ = writeln!(err, "no regret report: {why}");
+            return 1;
+        }
+    };
+    let (rows, unjudged) = regret_counted(records.iter().map(|(at, t)| (*at, t.as_str())));
+    let _ = writeln!(
+        out,
         "{:>7} {:>7} {:>11} {:>8} {:>7} {:>8} {:>8} {:>9} {:>8} {:>9} {:>6}  source",
         "blocks",
         "idle %",
@@ -498,8 +773,9 @@ fn regret_report(path: &str) -> ! {
         "protected",
         "other"
     );
-    for (source, r) in rows {
-        println!(
+    for (source, r) in &rows {
+        let _ = writeln!(
+            out,
             "{:>7} {:>6.0}% {:>11} {:>8} {:>7} {:>8} {:>8} {:>9} {:>8} {:>9} {:>6}  {}",
             r.blocks,
             100.0 * r.idle as f64 / r.blocks.max(1) as f64,
@@ -515,11 +791,72 @@ fn regret_report(path: &str) -> ! {
             source
         );
     }
-    println!(
+    let _ = writeln!(
+        out,
         "lifted: by the operator in the first half of the block's duration (a correction); late:\n\
          after it (often a cleanup). Regret is a lower bound: harm nobody reported is not here."
     );
-    std::process::exit(0)
+    if let Some(pol) = gate {
+        // Unknown is unknown: a chain that declares lost records may have lost the corrections
+        // too, so no source is judged on it (review of #86, finding a09d7730048a).
+        let gaps = records
+            .iter()
+            .filter(|(_, t)| {
+                matches!(
+                    Record::parse(t).kind().map(|k| k.kind),
+                    Some(Kind::AuditLost | Kind::AuditQueueOverflow | Kind::OutcomesLost)
+                )
+            })
+            .count() as u64
+            + unjudged;
+        let _ = writeln!(
+            out,
+            "\nshadow-to-action gate (min_decisions={}, min_useful={}, max_regret={}/{}):",
+            pol.min_decisions, pol.min_useful_blocks, pol.max_regret_num, pol.max_regret_den
+        );
+        let _ = writeln!(
+            out,
+            "{:>7} {:>8} {:>8} {:>8}  {:<22}  source",
+            "blocks", "useful", "regret", "unknown", "verdict"
+        );
+        for (source, r) in &rows {
+            let counts = r.shadow_counts();
+            let verdict = if gaps > 0 {
+                AUDIT_GAP
+            } else {
+                common::shadow::evaluate(pol, counts).as_str()
+            };
+            let _ = writeln!(
+                out,
+                "{:>7} {:>8} {:>8} {:>8}  {:<22}  {}",
+                counts.blocks,
+                counts.useful_blocks,
+                counts.regret_blocks,
+                counts.unknown_blocks,
+                verdict,
+                source
+            );
+        }
+        if gaps > 0 {
+            let _ = writeln!(
+                out,
+                "{AUDIT_GAP}: the audit chain declares lost records or outcomes, or holds outcomes the gate cannot date or corrections past its history ({gaps} in all); no source is judged on it."
+            );
+        }
+        let _ = writeln!(
+            out,
+            "advisory only: promotion from observe to active blocking requires an explicit owner change."
+        );
+    }
+    0
+}
+
+/// `monitor --regret [path] [--shadow-gate MIN_DECISIONS MIN_USEFUL NUM/DEN]`: by source, what its
+/// blocks became; corrections by the operator and blocks that did nothing, beside the packets they
+/// dropped. Measured, not an automatic authority change.
+fn regret_report(args: &[String]) -> ! {
+    let code = run_regret_report(args, &mut io::stdout(), &mut io::stderr());
+    std::process::exit(code)
 }
 
 fn main() -> io::Result<()> {
@@ -528,7 +865,7 @@ fn main() -> io::Result<()> {
         Some("--verify") => verify(args.get(2).map(String::as_str).unwrap_or(DB_FILE)),
         Some("--dump") => dump(args.get(2).map(String::as_str).unwrap_or(DB_FILE)),
         Some("--outcomes") => outcomes(args.get(2).map(String::as_str).unwrap_or(DB_FILE)),
-        Some("--regret") => regret_report(args.get(2).map(String::as_str).unwrap_or(DB_FILE)),
+        Some("--regret") => regret_report(&args),
         _ => {}
     }
 
@@ -681,12 +1018,608 @@ mod tests {
     }
     use super::*;
 
+    /// A correction is judged against the block the operator lifted, not against a later
+    /// decision on the same address (review of #86, finding 28661d98a486, case F1).
+    #[test]
+    fn a_later_block_does_not_turn_an_earlier_correction_into_useful_evidence() {
+        let initial = (0, "DYNAMIC_BLOCK_V4|IP:198.51.100.1|TTL:600s|Reason:suricata: scan|Enforced|Claim:new|At:0|Event:suricata/1");
+        let lift = (
+            100_000,
+            "OPERATOR_UNBAN_V4|IP:198.51.100.1|Claims:1|At:100000",
+        );
+        let next = (100_100, "DYNAMIC_BLOCK_V4|IP:198.51.100.1|TTL:1s|Reason:crowdsec: scan|Enforced|Claim:new|At:100100|Event:crowdsec/1");
+        let outcome = (
+            101_000,
+            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:10|Seconds:100|Applied:0|Removed:100000|Cause:detector: suricata: scan",
+        );
+        let policy = common::shadow::ShadowPolicy {
+            min_decisions: 1,
+            min_useful_blocks: 1,
+            max_regret_num: 0,
+            max_regret_den: 1,
+        };
+        for records in [
+            vec![initial, lift, outcome],
+            vec![initial, lift, next, outcome],
+        ] {
+            let rows = regret(records.into_iter());
+            let counts = rows
+                .iter()
+                .find(|(s, _)| s == "suricata")
+                .unwrap()
+                .1
+                .shadow_counts();
+            assert_eq!(counts.regret_blocks, 1, "{counts:?}");
+            assert_ne!(
+                common::shadow::evaluate(policy, counts),
+                common::shadow::ShadowVerdict::Eligible
+            );
+        }
+    }
+
+    /// Each block's outcome takes its own end: the next block's expiry does not overwrite an
+    /// earlier operator correction (review of #86, finding ed2a909e6dd0, case F3).
+    #[test]
+    fn a_later_end_does_not_erase_an_earlier_correction() {
+        let initial = (0, "DYNAMIC_BLOCK_V4|IP:198.51.100.1|TTL:600s|Reason:suricata: scan|Enforced|Claim:new|At:0|Event:suricata/1");
+        let lift = (
+            100_000,
+            "OPERATOR_UNBAN_V4|IP:198.51.100.1|Claims:1|At:100000",
+        );
+        let next = (100_100, "DYNAMIC_BLOCK_V4|IP:198.51.100.1|TTL:1s|Reason:crowdsec: scan|Enforced|Claim:new|At:100100|Event:crowdsec/1");
+        let expires = (101_100, "BLOCK_EXPIRED_V4|IP:198.51.100.1");
+        let corrected = (
+            101_100,
+            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:10|Seconds:100|Applied:0|Removed:100000|Cause:detector: suricata: scan",
+        );
+        let later = (
+            101_100,
+            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:5|Seconds:1|Cause:detector: crowdsec: scan",
+        );
+        let rows = regret(vec![initial, lift, next, expires, corrected, later].into_iter());
+        let row = |name: &str| &rows.iter().find(|(s, _)| s == name).unwrap().1;
+        assert_eq!(
+            (row("suricata").lifted_early, row("suricata").expired),
+            (1, 0)
+        );
+        assert_eq!(
+            (row("crowdsec").expired, row("crowdsec").lifted_early),
+            (1, 0)
+        );
+    }
+
+    /// A retraction of the local claim that leaves a peer's block in force does not hide a
+    /// later operator correction from the gate (review of #86, finding 7148739ee469, case F4).
+    #[test]
+    fn a_partial_retraction_does_not_hide_a_later_correction_from_the_gate() {
+        let initial = (0, "DYNAMIC_BLOCK_V4|IP:198.51.100.1|TTL:600s|Reason:suricata: scan|Enforced|Claim:new|At:0|Event:suricata/1");
+        let peer = (
+            1_000,
+            "MESH_BLOCK_V4|IP:198.51.100.1|TTL:600s|Reason:sync from node 2",
+        );
+        let retract = (
+            50_000,
+            "DETECTOR_RETRACT|IP:198.51.100.1|Result:lifted|Claims:1|At:50000|Event:suricata/1",
+        );
+        let lift = (
+            100_000,
+            "OPERATOR_UNBAN_V4|IP:198.51.100.1|Claims:1|At:100000",
+        );
+        let late_lift = (
+            400_000,
+            "OPERATOR_UNBAN_V4|IP:198.51.100.1|Claims:1|At:400000",
+        );
+        let outcome = (
+            100_500,
+            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:10|Seconds:100|Applied:0|Removed:100000|Cause:detector: suricata: scan",
+        );
+        let late_outcome = (
+            400_500,
+            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:10|Seconds:400|Applied:0|Removed:400000|Cause:detector: suricata: scan",
+        );
+        let counts = |v: Vec<(u64, &str)>| {
+            regret(v.into_iter())
+                .into_iter()
+                .find(|(s, _)| s == "suricata")
+                .unwrap()
+                .1
+                .shadow_counts()
+        };
+        assert_eq!(
+            counts(vec![initial, peer, lift, outcome]).regret_blocks,
+            1,
+            "control"
+        );
+        assert_eq!(
+            counts(vec![initial, peer, retract, lift, outcome]).regret_blocks,
+            1
+        );
+        // For the gate a late lift is a correction too: the lifted block's duration is not
+        // known from the log when several sources claim the target (finding 922c249a6b31).
+        let late = counts(vec![initial, peer, retract, late_lift, late_outcome]);
+        assert_eq!((late.regret_blocks, late.useful_blocks), (1, 0));
+        assert!(corrects(Ended::Protected));
+        assert!(corrects(Ended::OperatorLift(None)) && corrects(Ended::OperatorLift(Some(1))));
+        assert!(!corrects(Ended::Expired) && !corrects(Ended::SourceRetraction));
+    }
+
+    /// A retraction of the local claim does not hide a later operator flush from the gate
+    /// (review of #86, finding 69564aa822c5, case F5); a flush of the operator's blocks only
+    /// does not correct a detector's.
+    #[test]
+    fn a_partial_retraction_does_not_hide_a_later_flush_from_the_gate() {
+        let initial = (0, "DYNAMIC_BLOCK_V4|IP:198.51.100.1|TTL:600s|Reason:suricata: scan|Enforced|Claim:new|At:0|Event:suricata/1");
+        let peer = (
+            1_000,
+            "MESH_BLOCK_V4|IP:198.51.100.1|TTL:600s|Reason:sync from node 2",
+        );
+        let retract = (
+            50_000,
+            "DETECTOR_RETRACT|IP:198.51.100.1|Result:lifted|Claims:1|At:50000|Event:suricata/1",
+        );
+        let outcome = (
+            100_500,
+            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:10|Seconds:100|Applied:0|Removed:100000|Cause:detector: suricata: scan",
+        );
+        let counts = |v: Vec<(u64, &str)>| {
+            regret(v.into_iter())
+                .into_iter()
+                .find(|(s, _)| s == "suricata")
+                .unwrap()
+                .1
+                .shadow_counts()
+        };
+        for flush in [
+            "OPERATOR_FLUSH|Released:1|At:100000",
+            "OPERATOR_FLUSH_ALL|Released:1|At:100000",
+        ] {
+            let flush = (100_000, flush);
+            assert_eq!(
+                counts(vec![initial, peer, flush, outcome]).regret_blocks,
+                1,
+                "control"
+            );
+            assert_eq!(
+                counts(vec![initial, peer, retract, flush, outcome]).regret_blocks,
+                1
+            );
+        }
+        // A flush after the outcome is not within the block's lifetime.
+        let after = (100_600, "OPERATOR_FLUSH|Released:1|At:100600");
+        assert_eq!(
+            counts(vec![initial, peer, retract, outcome, after]).regret_blocks,
+            0
+        );
+        // An operator block's outcome is not released by OPERATOR_FLUSH (detector claims only).
+        let op = regret(
+            vec![
+                (100_000, "OPERATOR_FLUSH|Released:1|At:100000"),
+                (
+                    100_500,
+                    "BLOCK_OUTCOME|IP:198.51.100.3|Dropped:10|Seconds:100|Applied:0|Removed:100000|Cause:operator: ban",
+                ),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(op[0].1.shadow_counts().regret_blocks, 0);
+    }
+
+    /// Another source's shorter claim on the target does not hide an operator lift
+    /// (finding 922c249a6b31, case F7); a later flush does not hide an earlier FLUSH_ALL of an
+    /// operator block (finding f56c9d01ffef, case F6); flushes are kept up to MAX_FLUSHES.
+    #[test]
+    fn neither_a_shorter_claim_nor_a_later_flush_hides_a_correction_from_the_gate() {
+        let suricata = |v: Vec<(u64, &str)>| {
+            regret(v.into_iter())
+                .into_iter()
+                .find(|(s, _)| s == "suricata")
+                .unwrap()
+                .1
+                .shadow_counts()
+        };
+        let initial = (0, "DYNAMIC_BLOCK_V4|IP:198.51.100.1|TTL:600s|Reason:suricata: scan|Enforced|Claim:new|At:0|Event:suricata/1");
+        let later = (90_000, "DYNAMIC_BLOCK_V4|IP:198.51.100.1|TTL:1s|Reason:crowdsec: scan|Enforced|Claim:new|At:90000|Event:crowdsec/1");
+        let lift = (
+            100_000,
+            "OPERATOR_UNBAN_V4|IP:198.51.100.1|Claims:1|At:100000",
+        );
+        let outcome = (
+            100_500,
+            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:10|Seconds:100|Applied:0|Removed:100000|Cause:detector: suricata: scan",
+        );
+        assert_eq!(
+            suricata(vec![initial, later, lift, outcome]).regret_blocks,
+            1
+        );
+        let all = (100_000, "OPERATOR_FLUSH_ALL|Released:1|At:100000");
+        let dynamic = (100_100, "DYNAMIC_BLOCK_V4|IP:198.51.100.2|TTL:600s|Reason:suricata: scan|Enforced|Claim:new|At:100100|Event:suricata/2");
+        let normal = (100_200, "OPERATOR_FLUSH|Released:1|At:100200");
+        let op_outcome = (
+            100_500,
+            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:10|Seconds:100|Applied:0|Removed:100000|Cause:operator: operator",
+        );
+        let op = regret(vec![all, dynamic, normal, op_outcome].into_iter());
+        let op = &op.iter().find(|(s, _)| s == "operator").unwrap().1;
+        assert_eq!(op.shadow_counts().regret_blocks, 1);
+        let mut queue = std::collections::VecDeque::new();
+        for i in 0..=MAX_FLUSHES {
+            push_bounded(&mut queue, i, MAX_FLUSHES);
+        }
+        assert_eq!((queue.len(), queue.front()), (MAX_FLUSHES, Some(&1)));
+        push_bounded(&mut queue, 0, 0);
+        assert_eq!(queue.len(), 1, "a zero bound keeps the newest only");
+    }
+
+    /// An outcome that does not read counts as a block of unknown effect; a Seconds field at
+    /// its widest neither wraps the lifetime window nor panics.
+    #[test]
+    fn a_malformed_or_extreme_outcome_is_counted_and_bounded() {
+        let rows = regret(
+            vec![(
+                1_000,
+                "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:3|Seconds:soon|Cause:detector: suricata: scan",
+            )]
+            .into_iter(),
+        );
+        let c = rows[0].1.shadow_counts();
+        assert_eq!(
+            (rows[0].0.as_str(), c.blocks, c.unknown_blocks),
+            ("suricata", 1, 1)
+        );
+        assert_eq!((rows[0].1.blocks, rows[0].1.unknown), (1, 1));
+        let rows = regret(
+            vec![
+                (100_000, "OPERATOR_UNBAN_V4|IP:198.51.100.1|Claims:1|At:100000"),
+                (
+                    100_500,
+                    "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:10|Seconds:18446744073709552|Cause:detector: suricata: scan",
+                ),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(
+            rows[0].1.shadow_counts().regret_blocks,
+            1,
+            "the lift is in the window"
+        );
+    }
+
+    /// The gate dates a correction by the event (`At:`) against the block's lifetime on the
+    /// same clock (`Applied`..`Removed`), so an outcome written late is still matched; an
+    /// outcome without those times, or a correction pushed out of the reader's history, leaves
+    /// the gate unable to judge (review of #86, findings 6b65bcabbe81, 85b9322423f1).
+    #[test]
+    fn the_gate_dates_corrections_by_event_and_refuses_what_it_cannot_date() {
+        let block = (100_000, "DYNAMIC_BLOCK_V4|IP:198.51.100.1|TTL:600s|Reason:suricata: scan|Enforced|Claim:new|At:100000|Event:suricata/1");
+        let lift = (
+            100_100,
+            "OPERATOR_UNBAN_V4|IP:198.51.100.1|Claims:1|At:100100",
+        );
+        // Written 5 s after the removal: the write time no longer bounds the lifetime.
+        let late = (105_100, "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:1|Seconds:0|Applied:100000|Removed:100100|Cause:detector: suricata: scan");
+        let (rows, unjudged) = regret_counted(vec![block, lift, late].into_iter());
+        assert_eq!((rows[0].1.shadow_counts().regret_blocks, unjudged), (1, 0));
+        // The same lift outside the block's lifetime is not its correction.
+        let other = (105_100, "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:1|Seconds:0|Applied:100200|Removed:100300|Cause:detector: suricata: scan");
+        let (rows, _) = regret_counted(vec![block, lift, other].into_iter());
+        assert_eq!(rows[0].1.shadow_counts().regret_blocks, 0);
+        let undated = (
+            105_100,
+            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:1|Seconds:0|Cause:detector: suricata: scan",
+        );
+        assert_eq!(regret_counted(vec![block, lift, undated].into_iter()).1, 1);
+        // MAX_ENDS + 1 lifts on one target before their outcomes: one is pushed out.
+        let lifts: Vec<String> = (0..=MAX_ENDS as u64)
+            .map(|i| format!("OPERATOR_UNBAN_V4|IP:198.51.100.1|Claims:1|At:{i}"))
+            .collect();
+        let records: Vec<(u64, &str)> = lifts.iter().map(|l| (1, l.as_str())).collect();
+        assert_eq!(regret_counted(records.into_iter()).1, 1);
+        // Only the gate's corrections count: an end the table alone keeps is no evidence.
+        for (end, gap) in [
+            (
+                "DETECTOR_RETRACT|IP:198.51.100.1|Result:lifted|Claims:1|At:1|Event:s/1",
+                0,
+            ),
+            ("MESH_UNBLOCK|IP:198.51.100.1|Issuer:2", 0),
+            ("BLOCK_EXPIRED_V4|IP:198.51.100.1", 0),
+            ("BLOCK_RELEASED_PROTECTED|IP:198.51.100.1", 1),
+        ] {
+            let records = vec![(1, end); MAX_ENDS + 1];
+            assert_eq!(regret_counted(records.into_iter()).1, gap, "{end}");
+        }
+        // Corrections older than CORRECTION_HORIZON_MS are forgotten, not a gap.
+        let mut spread: Vec<(u64, String)> = (0..=MAX_ENDS as u64)
+            .map(|i| {
+                (
+                    i * CORRECTION_HORIZON_MS,
+                    format!("OPERATOR_UNBAN_V4|IP:198.51.100.1|Claims:1|At:{i}"),
+                )
+            })
+            .collect();
+        spread.push((
+            MAX_ENDS as u64 * CORRECTION_HORIZON_MS,
+            "BLOCK_EXPIRED_V4|IP:198.51.100.9".into(),
+        ));
+        let records: Vec<(u64, &str)> = spread.iter().map(|(at, r)| (*at, r.as_str())).collect();
+        assert_eq!(regret_counted(records.into_iter()).1, 0);
+        let mut ended = Ends::new();
+        assert!(!note_correction(
+            &mut ended,
+            "a".into(),
+            Ended::Protected,
+            0,
+            None
+        ));
+        let kept = CORRECTION_HORIZON_MS;
+        assert!(!note_correction(
+            &mut ended,
+            "a".into(),
+            Ended::Protected,
+            kept,
+            None
+        ));
+        assert_eq!(
+            ended["a"].len(),
+            2,
+            "at exactly the horizon a correction stays"
+        );
+        assert!(!note_correction(
+            &mut ended,
+            "a".into(),
+            Ended::Protected,
+            kept + 1,
+            None
+        ));
+        assert_eq!(ended["a"].len(), 2, "past it the oldest goes");
+        // A protected release is dated by its `At:` like every correction, also when it is
+        // written late and when an earlier end in the window is the one attributed (finding
+        // 3d29311916e2, case F11); one without `At:` cannot be dated: the gate does not judge.
+        let expired = (100_050, "BLOCK_EXPIRED_V4|IP:198.51.100.1");
+        let protected = (
+            100_090,
+            "BLOCK_RELEASED_PROTECTED|IP:198.51.100.1|At:100090",
+        );
+        let dated = (100_100, "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:1|Seconds:0|Applied:100000|Removed:100100|Cause:detector: suricata: scan");
+        let late = (102_200, dated.1);
+        for outcome in [dated, late] {
+            let (rows, unjudged) =
+                regret_counted(vec![block, expired, protected, outcome].into_iter());
+            assert_eq!((rows[0].1.shadow_counts().regret_blocks, unjudged), (1, 0));
+        }
+        let before = (98_000, "BLOCK_RELEASED_PROTECTED|IP:198.51.100.1|At:98000");
+        let (rows, _) = regret_counted(vec![before, block, expired, dated].into_iter());
+        assert_eq!(
+            rows[0].1.shadow_counts().regret_blocks,
+            0,
+            "before the lifetime"
+        );
+        let after = (
+            101_200,
+            "BLOCK_RELEASED_PROTECTED|IP:198.51.100.1|At:101200",
+        );
+        let later = (101_300, "BLOCK_OUTCOME|IP:198.51.100.2|Dropped:1|Seconds:0|Applied:1|Removed:2|Cause:detector: x: y");
+        let (rows, _) = regret_counted(vec![block, expired, dated, after, later].into_iter());
+        assert_eq!(row(&rows, "suricata").shadow_counts().regret_blocks, 0);
+        let undated = (100_090, "BLOCK_RELEASED_PROTECTED|IP:198.51.100.1");
+        assert_eq!(regret_counted(vec![block, undated, late].into_iter()).1, 1);
+        let unrelated = (100_090, "BLOCK_RELEASED_PROTECTED|IP:198.51.100.7");
+        assert_eq!(
+            regret_counted(vec![block, unrelated, late].into_iter()).1,
+            0
+        );
+        let undated_flush = (100_090, "OPERATOR_FLUSH|Released:1");
+        assert_eq!(
+            regret_counted(vec![block, undated_flush, late].into_iter()).1,
+            1
+        );
+        let op_late = (102_200, "BLOCK_OUTCOME|IP:198.51.100.5|Dropped:1|Seconds:0|Applied:100000|Removed:100100|Cause:operator: ban");
+        assert_eq!(
+            regret_counted(vec![undated_flush, op_late].into_iter()).1,
+            0,
+            "releases no operator block"
+        );
+        let flush_after = (102_300, "OPERATOR_FLUSH|Released:1");
+        assert_eq!(
+            regret_counted(vec![block, late, flush_after].into_iter()).1,
+            0
+        );
+        let written_after = (102_300, "BLOCK_RELEASED_PROTECTED|IP:198.51.100.1");
+        assert_eq!(
+            regret_counted(vec![block, late, written_after].into_iter()).1,
+            0
+        );
+        let flushes: Vec<String> = (0..=MAX_FLUSHES as u64)
+            .map(|i| format!("OPERATOR_FLUSH|Released:1|At:{i}"))
+            .collect();
+        let records: Vec<(u64, &str)> = flushes.iter().map(|l| (1, l.as_str())).collect();
+        assert_eq!(regret_counted(records.into_iter()).1, 1);
+    }
+
+    /// An earlier outcome written late does not take a later block's correction away from
+    /// the gate (review of #86, finding dd896e83dacc, case F10).
+    #[test]
+    fn an_earlier_outcome_does_not_take_a_later_correction_from_the_gate() {
+        let records = [
+            "DYNAMIC_BLOCK_V4|IP:198.51.100.1|TTL:600s|Reason:crowdsec: scan|Enforced|Claim:new|At:100000|Event:crowdsec/1",
+            "DETECTOR_RETRACT|IP:198.51.100.1|Result:lifted|Claims:1|At:100100|Event:crowdsec/1",
+            "DYNAMIC_BLOCK_V4|IP:198.51.100.1|TTL:600s|Reason:suricata: scan|Enforced|Claim:new|At:100200|Event:suricata/1",
+            "OPERATOR_UNBAN_V4|IP:198.51.100.1|Claims:1|At:100300",
+            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:1|Seconds:0|Applied:100000|Removed:100100|Cause:detector: crowdsec: scan",
+            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:1|Seconds:0|Applied:100200|Removed:100300|Cause:detector: suricata: scan",
+        ];
+        // Written in order, then with both outcomes 2.1 s late (the second's window by write
+        // time would no longer reach the lift).
+        for late in [0, 2_100] {
+            let timed: Vec<(u64, &str)> = records
+                .iter()
+                .enumerate()
+                .map(|(i, r)| (100_000 + i as u64 * 100 + if i >= 4 { late } else { 0 }, *r))
+                .collect();
+            let (rows, unjudged) = regret_counted(timed.into_iter());
+            assert_eq!(unjudged, 0);
+            assert_eq!(
+                row(&rows, "suricata").shadow_counts().regret_blocks,
+                1,
+                "late {late}"
+            );
+            assert_eq!(
+                row(&rows, "crowdsec").shadow_counts().regret_blocks,
+                0,
+                "late {late}"
+            );
+        }
+    }
+
+    /// A flush that released no kernel entry yet (`Released:0`: a deletion to be retried)
+    /// still lifted the claims: the outcome that follows the retry is a correction for the gate
+    /// (review of #86, finding a464049e15ec, case F12).
+    #[test]
+    fn a_flush_with_a_pending_deletion_is_a_correction_for_the_gate() {
+        let block = (100_000, "DYNAMIC_BLOCK_V4|IP:198.51.100.1|TTL:600s|Reason:suricata: scan|Enforced|Claim:new|At:100000|Event:suricata/1");
+        let outcome = (105_000, "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:4|Seconds:5|Applied:100000|Removed:105000|Cause:detector: suricata: scan");
+        for flush in [
+            "OPERATOR_FLUSH|Released:0|At:101000",
+            "OPERATOR_FLUSH_ALL|Released:0|At:101000",
+        ] {
+            let (rows, unjudged) =
+                regret_counted(vec![block, (101_000, flush), outcome].into_iter());
+            let s = &rows[0].1;
+            assert_eq!(
+                (s.shadow_counts().regret_blocks, unjudged),
+                (1, 0),
+                "{flush}"
+            );
+            assert_eq!(
+                s.flushed, 0,
+                "the table attributes only flushes that released: {flush}"
+            );
+        }
+    }
+
+    /// A protected release whose kernel deletion is pending is still a correction: the
+    /// outcome after the retry is regret (review of #86, finding 38a8356ac659, case F13).
+    #[test]
+    fn a_protected_release_with_a_pending_deletion_is_a_correction() {
+        let block = (100_000, "DYNAMIC_BLOCK_V4|IP:198.51.100.1|TTL:600s|Reason:suricata: scan|Enforced|Claim:new|At:100000|Event:suricata/1");
+        let release = (
+            101_000,
+            "BLOCK_RELEASED_PROTECTED|IP:198.51.100.1|At:101000|Kernel:pending",
+        );
+        let retried = (104_000, "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:4|Seconds:4|Applied:100000|Removed:104000|Cause:detector: suricata: scan");
+        let (rows, unjudged) = regret_counted(vec![block, release, retried].into_iter());
+        assert_eq!((rows[0].1.shadow_counts().regret_blocks, unjudged), (1, 0));
+    }
+
+    /// At most MAX_ENDS ends wait per target; the oldest go first, and an end older than the
+    /// block it would close is never given to it.
+    #[test]
+    fn ends_waiting_for_their_outcome_are_bounded_and_dated() {
+        let mut ended = Ends::new();
+        for i in 0..=MAX_ENDS as u64 {
+            assert_eq!(
+                push_end(&mut ended, "a".into(), Ended::Expired, i, None),
+                i == MAX_ENDS as u64
+            );
+        }
+        let ends = &ended["a"];
+        assert_eq!(ends.len(), MAX_ENDS);
+        assert_eq!(ends.front().map(|(_, at, _)| *at), Some(1));
+        // An old lift, then a new block that expires: the outcome of the new block (from 50 s)
+        // takes its own expiry, not the lift.
+        let rows = regret(
+            vec![
+                (1_000, "OPERATOR_UNBAN_V4|IP:198.51.100.1|Claims:1|At:1000"),
+                (100_000, "BLOCK_EXPIRED_V4|IP:198.51.100.1"),
+                (100_000, "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:5|Seconds:50|Cause:detector: suricata: scan"),
+            ]
+            .into_iter(),
+        );
+        assert_eq!((rows[0].1.expired, rows[0].1.lifted_early), (1, 0));
+        // An end exactly at the block's start (the outcome's 1 s slack included) is its own.
+        let rows = regret(
+            vec![
+                (49_000, "BLOCK_EXPIRED_V4|IP:198.51.100.1"),
+                (100_000, "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:5|Seconds:50|Cause:detector: suricata: scan"),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(rows[0].1.expired, 1);
+    }
+
+    /// A chain that declares lost records judges no source (finding a09d7730048a, case F2).
+    #[test]
+    fn a_chain_with_lost_records_promotes_no_source() {
+        let initial = "DYNAMIC_BLOCK_V4|IP:198.51.100.1|TTL:600s|Reason:suricata: scan|Enforced|Claim:new|At:0|Event:suricata/1";
+        let corrected =
+            "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:10|Seconds:100|Applied:0|Removed:100000|Cause:detector: suricata: scan";
+        let useful =
+            "BLOCK_OUTCOME|IP:198.51.100.2|Dropped:10|Seconds:600|Applied:0|Removed:600000|Cause:detector: suricata: scan";
+        let path =
+            std::env::temp_dir().join(format!("monitor-shadow-gap-{}.log", std::process::id()));
+        let report = |records: &[&str]| {
+            let _ = std::fs::remove_file(&path);
+            let mut log = common::audit_log::AuditLog::open(&path).unwrap();
+            for record in records {
+                log.append(record.as_bytes()).unwrap();
+            }
+            log.sync().unwrap();
+            drop(log);
+            let args = [
+                "monitor",
+                "--regret",
+                path.to_str().unwrap(),
+                "--shadow-gate",
+                "2",
+                "1",
+                "0/1",
+            ]
+            .map(str::to_string);
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            assert_eq!(run_regret_report(&args, &mut out, &mut err), 0);
+            assert!(err.is_empty());
+            String::from_utf8(out).unwrap()
+        };
+        let undated =
+            "BLOCK_OUTCOME|IP:198.51.100.2|Dropped:10|Seconds:600|Cause:detector: suricata: scan";
+        let gap = report(&[useful, undated]);
+        assert!(
+            !gap.contains("ELIGIBLE") && gap.contains("(1 in all)"),
+            "{gap}"
+        );
+        let clean = report(&[useful, useful]);
+        assert!(clean.contains("ELIGIBLE"), "positive control: {clean}");
+        assert!(
+            !clean.contains("AUDIT_GAP"),
+            "a chain without loss markers: {clean}"
+        );
+        for marker in [
+            "AUDIT_LOST|Records:1",
+            "AUDIT_QUEUE_OVERFLOW|Dropped:1",
+            "OUTCOMES_LOST|Dropped:1",
+        ] {
+            let degraded = report(&[initial, marker, corrected, useful]);
+            assert!(!degraded.contains("ELIGIBLE"), "{degraded}");
+            assert!(
+                degraded.contains("AUDIT_GAP: the audit chain declares lost records")
+                    && degraded.contains("(1 in all)"),
+                "{degraded}"
+            );
+        }
+        let _ = std::fs::remove_file(path);
+    }
+
     const S: u64 = 1000;
 
     fn decision(ip: &str, ttl: &str, reason: &str) -> String {
         format!(
             "DYNAMIC_BLOCK_V4|IP:{ip}|TTL:{ttl}|Reason:{reason}|Enforced|Claim:new|At:0|Event:-"
         )
+    }
+
+    /// An outcome with its event times, removed at `removed` (table ms) after `seconds`.
+    fn dated(removed: u64, ip: &str, dropped: &str, seconds: u64, cause: &str) -> String {
+        let applied = removed.saturating_sub(seconds * 1000);
+        format!("BLOCK_OUTCOME|IP:{ip}|Dropped:{dropped}|Seconds:{seconds}|Applied:{applied}|Removed:{removed}|Cause:{cause}")
     }
 
     fn outcome(ip: &str, dropped: &str, seconds: u64, cause: &str) -> String {
@@ -1117,5 +2050,236 @@ mod tests {
             "a record without a cause still counts"
         );
         assert_eq!(rows.iter().map(|r| r.1.blocks).sum::<u64>(), 4);
+    }
+
+    #[test]
+    fn shadow_gate_partitions_outcomes_without_double_counting_and_judges_sources() {
+        let records = [
+            // 1. Idle AND lifted early: must count once in shadow_regret, keeping partition exact.
+            (0, decision("198.51.100.1", "600s", "suricata: sid:1")),
+            (
+                10 * S,
+                "OPERATOR_UNBAN_V4|IP:198.51.100.1|Claims:1|At:10000".to_string(),
+            ),
+            (
+                11 * S,
+                dated(11 * S, "198.51.100.1", "0", 10, "detector: suricata: sid:1"),
+            ),
+            // 2. Lifted early WITH drops: still shadow_regret (operator correction).
+            (12 * S, decision("198.51.100.2", "600s", "suricata: sid:1")),
+            (
+                15 * S,
+                "OPERATOR_UNBAN_V4|IP:198.51.100.2|Claims:1|At:15000".to_string(),
+            ),
+            (
+                16 * S,
+                dated(16 * S, "198.51.100.2", "10", 4, "detector: suricata: sid:1"),
+            ),
+            // 3. Released protected WITH drops: shadow_regret.
+            (17 * S, decision("198.51.100.3", "600s", "suricata: sid:1")),
+            (
+                18 * S,
+                "BLOCK_RELEASED_PROTECTED|IP:198.51.100.3|At:18000".to_string(),
+            ),
+            (
+                19 * S,
+                dated(19 * S, "198.51.100.3", "8", 2, "detector: suricata: sid:1"),
+            ),
+            // 4. Idle WITHOUT correction: shadow_regret.
+            (
+                20 * S,
+                dated(20 * S, "198.51.100.5", "0", 60, "detector: suricata: sid:1"),
+            ),
+            // 5. Confirmed useful drops without correction -> shadow_useful.
+            (
+                21 * S,
+                dated(
+                    21 * S,
+                    "198.51.100.6",
+                    "25",
+                    60,
+                    "detector: suricata: sid:1",
+                ),
+            ),
+            (
+                22 * S,
+                dated(
+                    22 * S,
+                    "198.51.100.7",
+                    "12",
+                    60,
+                    "detector: suricata: sid:1",
+                ),
+            ),
+            // 6. Uncorrected unknown drops -> shadow_unknown.
+            (
+                23 * S,
+                dated(
+                    23 * S,
+                    "198.51.100.8",
+                    "unknown",
+                    60,
+                    "detector: suricata: sid:1",
+                ),
+            ),
+            // 7. Flushed WITH drops (placed last so real-time AuditLog append doesn't flush 5..8): shadow_regret.
+            (30 * S, decision("198.51.100.4", "600s", "suricata: sid:1")),
+            (31 * S, "OPERATOR_FLUSH|Released:1|At:31000".to_string()),
+            (
+                32 * S,
+                dated(32 * S, "198.51.100.4", "9", 2, "detector: suricata: sid:1"),
+            ),
+        ];
+        let rows = regret(records.iter().map(|(at, t)| (*at, t.as_str())));
+        let c = row(&rows, "suricata").shadow_counts();
+        assert_eq!(
+            (c.blocks, c.regret_blocks, c.unknown_blocks, c.useful_blocks),
+            (8, 5, 1, 2)
+        );
+        assert!(common::shadow::valid_counts(c));
+        let strict = common::shadow::ShadowPolicy {
+            min_decisions: 8,
+            min_useful_blocks: 2,
+            max_regret_num: 5,
+            max_regret_den: 8,
+        };
+        assert_eq!(
+            common::shadow::evaluate(strict, c),
+            common::shadow::ShadowVerdict::RegretExceeded,
+            "5 regret + 1 unknown = 6/8 > 5/8"
+        );
+        let six_eighths = common::shadow::ShadowPolicy {
+            max_regret_num: 6,
+            ..strict
+        };
+        assert_eq!(
+            common::shadow::evaluate(six_eighths, c),
+            common::shadow::ShadowVerdict::Eligible
+        );
+
+        // CLI parser validates flags, defaults, and rejects malformed ratios/policies.
+        let s = |v: &[&str]| -> Vec<String> { v.iter().map(|x| (*x).to_string()).collect() };
+        assert_eq!(
+            parse_regret_args(&s(&["monitor", "--regret"])).unwrap(),
+            (DB_FILE.to_string(), None)
+        );
+        assert_eq!(
+            parse_regret_args(&s(&[
+                "monitor",
+                "--regret",
+                "--shadow-gate",
+                "10",
+                "2",
+                "1/5",
+                "/tmp/a.log"
+            ]))
+            .unwrap(),
+            (
+                "/tmp/a.log".to_string(),
+                Some(common::shadow::ShadowPolicy {
+                    min_decisions: 10,
+                    min_useful_blocks: 2,
+                    max_regret_num: 1,
+                    max_regret_den: 5,
+                })
+            )
+        );
+        for bad in [
+            &["monitor", "--regret", "--unknown"][..],
+            &["monitor", "--regret", "/a", "/b"],
+            &["monitor", "--regret", "--shadow-gate"],
+            &["monitor", "--regret", "--shadow-gate", "10"],
+            &["monitor", "--regret", "--shadow-gate", "10", "2"],
+            &["monitor", "--regret", "--shadow-gate", "x", "2", "1/5"],
+            &["monitor", "--regret", "--shadow-gate", "10", "x", "1/5"],
+            &["monitor", "--regret", "--shadow-gate", "10", "2", "15"],
+            &["monitor", "--regret", "--shadow-gate", "10", "2", "x/5"],
+            &["monitor", "--regret", "--shadow-gate", "10", "2", "1/x"],
+            &["monitor", "--regret", "--shadow-gate", "0", "2", "1/5"],
+            &[
+                "monitor",
+                "--regret",
+                "--shadow-gate",
+                "10",
+                "2",
+                "1/5",
+                "--shadow-gate",
+                "10",
+                "2",
+                "1/5",
+            ],
+        ] {
+            assert!(parse_regret_args(&s(bad)).is_err(), "accepted {bad:?}");
+        }
+
+        // End-to-end report runner exercises exit codes and rendered shadow-gate table.
+        let dir =
+            std::env::temp_dir().join(format!("sokol-regret-gate-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log_path = dir.join("audit.log");
+        let log_str = log_path.to_str().unwrap();
+
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(
+            run_regret_report(
+                &s(&["monitor", "--regret", "--unknown"]),
+                &mut out,
+                &mut err
+            ),
+            2
+        );
+        assert!(String::from_utf8(err).unwrap().contains("no regret report"));
+
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(
+            run_regret_report(&s(&["monitor", "--regret", log_str]), &mut out, &mut err),
+            1
+        );
+        assert!(String::from_utf8(err).unwrap().contains("no regret report"));
+
+        let mut audit = common::audit_log::AuditLog::open(&log_path).unwrap();
+        for (_, rec) in &records {
+            audit.append(rec.as_bytes()).unwrap();
+        }
+        audit.sync().unwrap();
+        drop(audit);
+
+        let (mut out_plain, mut err_plain) = (Vec::new(), Vec::new());
+        assert_eq!(
+            run_regret_report(
+                &s(&["monitor", "--regret", log_str]),
+                &mut out_plain,
+                &mut err_plain
+            ),
+            0
+        );
+        let plain = String::from_utf8(out_plain).unwrap();
+        assert!(err_plain.is_empty());
+        assert!(plain.contains("suricata") && !plain.contains("shadow-to-action gate"));
+
+        let (mut out_gate, mut err_gate) = (Vec::new(), Vec::new());
+        assert_eq!(
+            run_regret_report(
+                &s(&[
+                    "monitor",
+                    "--regret",
+                    log_str,
+                    "--shadow-gate",
+                    "8",
+                    "2",
+                    "6/8"
+                ]),
+                &mut out_gate,
+                &mut err_gate
+            ),
+            0
+        );
+        let gated = String::from_utf8(out_gate).unwrap();
+        assert!(err_gate.is_empty());
+        assert!(gated
+            .contains("shadow-to-action gate (min_decisions=8, min_useful=2, max_regret=6/8):"));
+        assert!(gated.contains("ELIGIBLE") && gated.contains("advisory only:"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

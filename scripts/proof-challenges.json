@@ -223,6 +223,36 @@
       "assertion": "assertion failed: f.offset_s > -86_400 && f.offset_s < 86_400"
     },
     {
+      "id": "shadow-utility",
+      "file": "common/src/shadow.rs",
+      "harness": "shadow::proofs::no_idle_or_under_sampled_source_is_ever_eligible",
+      "replace": {
+        "before": "    if counts.useful_blocks < policy.min_useful_blocks {",
+        "after": "    if false {"
+      },
+      "assertion": "assertion failed: !eligible || has_floor"
+    },
+    {
+      "id": "shadow-unknown",
+      "file": "common/src/shadow.rs",
+      "harness": "shadow::proofs::unknown_outcomes_never_help_a_source_pass",
+      "replace": {
+        "before": "    let worst_regret = counts.regret_blocks.saturating_add(counts.unknown_blocks);",
+        "after": "    let worst_regret = counts.regret_blocks;"
+      },
+      "assertion": "assertion failed: !promoted_by_loss"
+    },
+    {
+      "id": "shadow-ratio",
+      "file": "common/src/shadow.rs",
+      "harness": "shadow::proofs::exact_rational_bound_holds_without_overflow",
+      "replace": {
+        "before": "    if lhs > rhs {",
+        "after": "    if lhs >= rhs && worst_regret > 0 {"
+      },
+      "assertion": "assertion failed: got == spec_eligible(p, c)"
+    },
+    {
       "id": "audit-record-parts",
       "file": "common/src/audit_record.rs",
       "harness": "audit_record::proofs::the_parts_follow_each_other",

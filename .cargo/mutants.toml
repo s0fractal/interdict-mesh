@@ -9,10 +9,10 @@ exclude_re = [
     "in proofs::a_zero_sequence_segment_has_the_fixed_genesis_chain$",
     "replace proofs::a_zero_sequence_segment_has_the_fixed_genesis_chain with \\(\\)$",
     # The proofs of the arithmetic and framing moved out of the node (storm, lease, wire,
-    # replay, civil) and their specifications are cfg(kani), absent from the unit-test binary.
+    # replay, shadow, civil, audit_record) and their specifications are cfg(kani), absent from the unit-test binary.
     # scripts/proof-task.py calibrates each harness with a fault of its own
     # (scripts/proof-challenges.json) and refuses a harness without one.
-    "common/src/(storm|lease|wire|replay|civil|audit_record)\\.rs:\\d+:\\d+: .*proofs::",
+    "common/src/(storm|lease|wire|replay|shadow|civil|audit_record)\\.rs:\\d+:\\d+: .*proofs::",
     # STORM_FLAGS is two disjoint bits: `|` and `^` give the same constant.
     "storm\\.rs:\\d+:\\d+: replace \\| with \\^$",
     # Disjoint bits: `|` and `^` give the same value.
@@ -32,9 +32,11 @@ exclude_re = [
     "in tests::Old::",
     # The kernel map: needs a loaded XDP program; the XDP smoke covers it.
     "KernelBlocklist",
-    # The monitor's process entry: the XDP smoke runs `monitor --regret` on its audit log.
+    # The monitor's process entry: unit tests (`--bins`) cannot call `main` because its CLI arms
+    # exit the process; `tests/audit_verify.rs` (`monitor_cli_renders_outcomes_and_shadow_gate_report`)
+    # and the XDP smoke run the real `monitor` binary with `--outcomes` and `--regret`.
     "bin/monitor.rs:\\d+:\\d+: replace main -> io::Result<\\(\\)> with Ok\\(\\(\\)\\)$",
-    "bin/monitor.rs:\\d+:\\d+: delete match arm Some\\(\"--regret\"\\) in main$",
+    "bin/monitor.rs:\\d+:\\d+: delete match arm Some\\(\"--(regret|outcomes)\"\\) in main$",
     # The IPC handlers lock a SharedBlockTable over the kernel map (KernelBlocklist), so no unit
     # test can call them; the XDP smoke checks their replies exactly (event ids: OK ack, applied,
     # duplicate; a retraction: OK lifted, then duplicate). Their reply logic is unit-tested in
