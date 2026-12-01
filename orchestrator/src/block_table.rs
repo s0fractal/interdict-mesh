@@ -7492,7 +7492,7 @@ mod source_mode_tests {
     /// A kernel map stand-in that remembers whether each entry observes.
     #[derive(Default)]
     struct SmModeLists {
-        sm_sm_entries: HashMap<IpNet, bool>,
+        sm_entries: HashMap<IpNet, bool>,
         hits: HashMap<IpNet, u64>,
         /// Entries rewritten in place.
         rewrites: usize,
