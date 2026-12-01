@@ -1,7 +1,7 @@
 # interdict-mesh 🛡️
 
 > **Status:** lab-qualified, no release. Not yet measured on a target NIC in native mode and not
-> run in a field pilot ([ROADMAP](ROADMAP.md), P4).
+> run in a field pilot ([ROADMAP](ROADMAP.md): goal G2 in the review store).
 
 A network traffic filter running at the Linux kernel level (XDP). Built entirely in **Rust** (eBPF/XDP kernel program and user-space daemon).
 
