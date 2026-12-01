@@ -472,7 +472,12 @@ fn try_xdp_interdict(ctx: &XdpContext) -> Result<u32, ()> {
     };
 
     if is_blocked {
-        let verdict = verdict_for(packet_len, drop_reason::SLOW_PATH_LPM_HIT, observing_entry);
+        // An entry that only observes (ADR-0035) passes the packet and counts it as observed.
+        let verdict = if observing_entry {
+            observe_verdict(packet_len, drop_reason::SLOW_PATH_LPM_HIT)
+        } else {
+            drop_verdict(packet_len, drop_reason::SLOW_PATH_LPM_HIT)
+        };
         emit_drop_event_sampled(
             ctx,
             &src_ip_16,
@@ -569,6 +574,13 @@ fn record_rx(packet_len: u64) {
 /// and its would-be effect are still measured.
 fn drop_verdict(packet_len: u64, reason: u16) -> u32 {
     verdict_for(packet_len, reason, false)
+}
+
+#[inline(always)]
+/// The verdict for a packet an entry that only observes matched (ADR-0035): passed and counted as
+/// observed, as every packet is on a node in observe mode.
+fn observe_verdict(packet_len: u64, reason: u16) -> u32 {
+    verdict_for(packet_len, reason, true)
 }
 
 #[inline(always)]
