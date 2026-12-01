@@ -849,11 +849,6 @@ impl<B: Blocklist> BlockTable<B> {
         Ok(())
     }
 
-    /// The configured and seen sources with their modes, then the default mode.
-    pub fn source_modes(&self) -> (Vec<(String, SourceMode)>, SourceMode) {
-        (self.sources.clone(), self.default_mode)
-    }
-
     /// The index of `name` among the told-apart sources, adding it (in the default mode) while
     /// there is room; DEFAULT_SOURCE past MAX_SOURCE_NAMES.
     fn source_index(&mut self, name: &str) -> u8 {
@@ -1924,21 +1919,10 @@ impl<B: Blocklist> BlockTable<B> {
 
     /// A detector's decision (ADR-0019). `event`: the key of its (source, id), so the source
     /// can take it back ([`Self::retract_detection`]); `None` for a reason without an id.
-    /// `requested`: the source's own duration (T2), used within `--block-ttl-max` instead of
-    /// this node's escalation (the source escalated already), and no strike is taken.
-    pub fn add_detection(
-        &mut self,
-        net: IpNet,
-        reason: &str,
-        now_ms: u64,
-        event: Option<[u8; 16]>,
-        requested: Option<Duration>,
-    ) -> Result<Added, &'static str> {
-        self.add_detection_from(net, reason, now_ms, event, DEFAULT_SOURCE, requested)
-    }
-
-    /// [`Self::add_detection`] for the reason of a told-apart source (ADR-0035). An observing
-    /// source's reason that finds no room is refused (NO_ROOM_FOR_OBSERVE).
+    /// `source`: the source that gave it (ADR-0035); an observing source's reason that finds no
+    /// room is refused (NO_ROOM_FOR_OBSERVE). `requested`: the source's own duration (T2), used
+    /// within `--block-ttl-max` instead of this node's escalation (the source escalated
+    /// already), and no strike is taken.
     fn add_detection_from(
         &mut self,
         net: IpNet,
@@ -7719,9 +7703,9 @@ mod source_mode_tests {
         assert_eq!(
             got,
             vec![
-                ("203.0.113.7/32".to_string(), "observe"),
-                ("203.0.113.8/32".to_string(), "drop"),
-                ("203.0.113.9/32".to_string(), "mixed"),
+                ("203.0.113.7".to_string(), "observe"),
+                ("203.0.113.8".to_string(), "drop"),
+                ("203.0.113.9".to_string(), "mixed"),
             ]
         );
     }
