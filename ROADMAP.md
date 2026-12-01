@@ -19,7 +19,7 @@ A sweep (`reconcile`, at least weekly and after a batch of merges) decides every
 records in one pull request.
 
 The narrative roadmap this file held until then, with the status of packages P0–P4, is at
-`git show 4210510383e4:ROADMAP.md` (`docs/RETIRED.md`, records of 2026-12-01).
+`git show 8c069b2f36aa:ROADMAP.md` (`docs/RETIRED.md`, records of 2026-12-01).
 
 ## Release and responsibility
 

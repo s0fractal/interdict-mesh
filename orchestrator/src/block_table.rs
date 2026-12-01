@@ -38,9 +38,18 @@ pub const MAX_EVENTS: usize = common::BLOCKLIST_CAPACITY as usize;
 /// Reasons remembered per target for detector retraction (ADR-0019). Past it the earliest-ending
 /// ones become anonymous: they still hold the block, but no retraction can take them back.
 pub const MAX_SUPPORT_PER_TARGET: usize = 8;
-/// Targets whose reasons are remembered. A target past it keeps its block until its TTL: a
+/// Targets whose reasons are remembered: as many as this node can hold claims, so every own
+/// detector claim the table holds can carry its reasons. At one blocklist's worth (before
+/// 2026-11-30) the own detector claims past 65 536 targets had none: a retraction answered
+/// that nothing was held, and peers kept enforcing the claim until its TTL. A target past it,
+/// or a new target once MAX_SUPPORT_REASONS are taken, keeps its block until its TTL: a
 /// retraction never lifts what the table cannot account for.
-pub const MAX_SUPPORT_TARGETS: usize = MAX_STRIKES;
+pub const MAX_SUPPORT_TARGETS: usize = MAX_KNOWN_CLAIMS;
+/// Reasons remembered in all: what a blocklist's worth of targets with MAX_SUPPORT_PER_TARGET
+/// each takes, so the memory and state-file bound is the one it was when targets were bounded
+/// at a blocklist (RUNBOOK). Once they are taken, a new reason of a target already remembered
+/// becomes anonymous (it holds, but no retraction takes it back), in a slot the target has.
+pub const MAX_SUPPORT_REASONS: usize = MAX_SUPPORT_PER_TARGET * common::BLOCKLIST_CAPACITY as usize;
 
 /// Saved reasons of one target: (event hex, or none for a reason without an id; wall end).
 pub type SavedReasons = Vec<(Option<String>, Option<u64>)>;
@@ -582,6 +591,8 @@ pub struct BlockTable<B = KernelBlocklist> {
     events_evicted: u64,
     /// Reasons for own detector blocks, per target (ADR-0019).
     support: HashMap<IpNet, Vec<Support>>,
+    /// Reasons in `support`, all targets together (at most MAX_SUPPORT_REASONS).
+    support_reasons: usize,
     retraction_counts: [u64; RETRACTION_RESULTS.len()],
     dirty: bool,
     /// What the last restore left out to stay within the runtime bounds (logged, and kept so a
@@ -675,6 +686,7 @@ impl<B: Blocklist> BlockTable<B> {
             event_order: std::collections::VecDeque::new(),
             events_evicted: 0,
             support: HashMap::new(),
+            support_reasons: 0,
             retraction_counts: [0; RETRACTION_RESULTS.len()],
             dirty: false,
             restore_dropped: Dropped::default(),
@@ -1396,14 +1408,37 @@ impl<B: Blocklist> BlockTable<B> {
         claim
     }
 
+    /// Whether a reason for `net` finds no room: a new target past MAX_SUPPORT_TARGETS, or once
+    /// MAX_SUPPORT_REASONS are taken.
+    fn support_refuses(&self, net: &IpNet) -> bool {
+        !self.support.contains_key(net)
+            && (self.support.len() >= MAX_SUPPORT_TARGETS
+                || self.support_reasons >= MAX_SUPPORT_REASONS)
+    }
+
     /// Remembers why this node holds its own detector block on `net` (ADR-0019).
     fn note_support(&mut self, net: IpNet, event: Option<[u8; 16]>, until: Option<u64>) {
-        if !self.support.contains_key(&net) && self.support.len() >= MAX_SUPPORT_TARGETS {
+        if self.support_refuses(&net) {
             return;
         }
+        let full = self.support_reasons >= MAX_SUPPORT_REASONS;
         let list = self.support.entry(net).or_default();
+        let before = list.len();
         if let Some(s) = list.iter_mut().find(|s| s.event == event) {
             s.until = later(s.until, until);
+        } else if full {
+            // Every reason slot is taken: the new reason holds in the target's anonymous slot,
+            // or turns its earliest-ending reason into one. The count does not grow.
+            let slot = list.iter().position(|s| s.event.is_none()).or_else(|| {
+                list.iter()
+                    .enumerate()
+                    .min_by_key(|(_, s)| s.until.unwrap_or(u64::MAX))
+                    .map(|(i, _)| i)
+            });
+            if let Some(s) = slot.and_then(|i| list.get_mut(i)) {
+                s.event = None;
+                s.until = later(s.until, until);
+            }
         } else {
             while list.len() >= MAX_SUPPORT_PER_TARGET {
                 // The earliest-ending retractable reason becomes anonymous: it keeps holding.
@@ -1430,6 +1465,11 @@ impl<B: Blocklist> BlockTable<B> {
                 _ => list.push(Support { event, until }),
             }
         }
+        let after = list.len();
+        self.support_reasons = self
+            .support_reasons
+            .saturating_add(after)
+            .saturating_sub(before);
         self.dirty = true;
     }
 
@@ -1518,7 +1558,9 @@ impl<B: Blocklist> BlockTable<B> {
             let i = list.iter().position(|s| s.event == Some(key))?;
             Some(list.remove(i))
         });
-        if removed.is_none() {
+        if removed.is_some() {
+            self.support_reasons = self.support_reasons.saturating_sub(1);
+        } else {
             return if self.first_sighting(source, id, now_ms) {
                 DetectorRetraction::BeforeSignal
             } else {
@@ -1967,7 +2009,9 @@ impl<B: Blocklist> BlockTable<B> {
             });
         }
         self.strikes.remove(&net);
-        self.support.remove(&net);
+        if let Some(list) = self.support.remove(&net) {
+            self.support_reasons = self.support_reasons.saturating_sub(list.len());
+        }
         let lifted = self.lift_ids(liftable);
         self.settle(vec![net], now_ms);
         Ok(lifted)
@@ -1999,6 +2043,7 @@ impl<B: Blocklist> BlockTable<B> {
             .filter_map(|id| self.claims.get(id).map(|h| h.net))
             .collect();
         self.support.clear();
+        self.support_reasons = 0;
         let lifted = self.lift_ids(ids);
         (self.settle(nets, now_ms), lifted)
     }
@@ -2016,6 +2061,7 @@ impl<B: Blocklist> BlockTable<B> {
             .filter_map(|id| self.claims.get(id).map(|h| h.net))
             .collect();
         self.support.clear();
+        self.support_reasons = 0;
         let lifted = self.lift_ids(ids);
         (self.settle(nets, now_ms), lifted)
     }
@@ -2030,10 +2076,13 @@ impl<B: Blocklist> BlockTable<B> {
             !ids.is_empty()
         });
         self.refused_count = refused;
+        let mut reasons = 0usize;
         self.support.retain(|_, list| {
             list.retain(|s| s.until.is_none_or(|u| u > now_ms));
+            reasons = reasons.saturating_add(list.len());
             !list.is_empty()
         });
+        self.support_reasons = reasons;
         // Claims whose local end came are handled once, not on every later tick (R26-06).
         let mut touched: Vec<IpNet> = Vec::new();
         for h in self.claims.values_mut() {
@@ -2446,10 +2495,10 @@ impl<B: Blocklist> BlockTable<B> {
                 let until = until.map(|u| self.to_local(u));
                 if until.is_none_or(|u| u > now_ms) {
                     let net = canonical(net);
-                    // `note_support` refuses a new target past MAX_SUPPORT_TARGETS; counted here
-                    // so the loss is visible. Such a block holds, but cannot be retracted.
-                    if !self.support.contains_key(&net) && self.support.len() >= MAX_SUPPORT_TARGETS
-                    {
+                    // `note_support` refuses a new target past MAX_SUPPORT_TARGETS or once
+                    // MAX_SUPPORT_REASONS are taken; counted here so the loss is visible. Such a
+                    // block holds, but cannot be retracted.
+                    if self.support_refuses(&net) {
                         dropped.support += 1;
                         continue;
                     }
@@ -3880,7 +3929,7 @@ mod tests {
         });
         rows.push(("strikes", MAX_STRIKES, heap, saved(&mut t)));
         let (heap, mut t) = heap_of(1, |t| {
-            for i in 0..MAX_SUPPORT_TARGETS {
+            for i in 0..MAX_SUPPORT_REASONS / MAX_SUPPORT_PER_TARGET {
                 for e in 0..MAX_SUPPORT_PER_TARGET {
                     t.note_support(
                         net_of(i),
@@ -3892,7 +3941,7 @@ mod tests {
         });
         rows.push((
             "support (8 per target)",
-            MAX_SUPPORT_TARGETS * MAX_SUPPORT_PER_TARGET,
+            MAX_SUPPORT_REASONS,
             heap,
             saved(&mut t),
         ));
@@ -4110,8 +4159,11 @@ mod tests {
             for i in 0..upto(MAX_STRIKES) {
                 t.strike(net_of(i), at);
             }
-            for i in 0..upto(MAX_SUPPORT_TARGETS) {
-                for e in 0..MAX_SUPPORT_PER_TARGET {
+            // The most targets with the most reasons at once: every target the table can hold
+            // has a reason, and the rest of MAX_SUPPORT_REASONS are spread over them (more
+            // targets cost more than more reasons per target).
+            for e in 0..MAX_SUPPORT_REASONS / MAX_SUPPORT_TARGETS {
+                for i in 0..upto(MAX_SUPPORT_TARGETS) {
                     t.note_support(
                         net_of(i),
                         Some(event_key("ids", &format!("{i}-{e}"))),
@@ -6170,6 +6222,12 @@ mod tests {
         /// Invariants that hold after every step.
         fn check(t: &BlockTable<FakeLists>, now: u64, settled: bool) -> Result<(), TestCaseError> {
             prop_assert_eq!(
+                t.support_reasons,
+                t.support.values().map(Vec::len).sum::<usize>(),
+                "the reason count is the reasons held"
+            );
+            prop_assert!(t.support_reasons <= MAX_SUPPORT_REASONS);
+            prop_assert_eq!(
                 t.refused_count,
                 t.refused_len(),
                 "the refused count is the ids held"
@@ -6951,6 +7009,69 @@ mod tests {
         let out = t.retract_detection("crowdsec", "17", ip("203.0.113.9"), T0 + 2 * S);
         assert!(lifted(&out), "{out:?}");
         assert!(!t.is_blocked(ip("203.0.113.9")));
+    }
+
+    /// With every reason slot taken, a new target is not remembered and a new reason of a
+    /// remembered target holds anonymously without growing the count; a slot freed by a
+    /// retraction takes the next reason as retractable again.
+    #[test]
+    fn reasons_are_bounded_in_all_and_a_full_table_keeps_new_ones_anonymous() {
+        let mut t = table(1, 64);
+        let targets = MAX_SUPPORT_REASONS / MAX_SUPPORT_PER_TARGET;
+        for i in 0..targets {
+            for e in 0..MAX_SUPPORT_PER_TARGET {
+                t.note_support(
+                    net_of(i),
+                    Some(event_key("ids", &format!("{i}-{e}"))),
+                    Some(T0 + S),
+                );
+            }
+        }
+        assert_eq!(t.support_reasons, MAX_SUPPORT_REASONS);
+        t.note_support(net_of(targets), Some(event_key("ids", "new")), Some(T0 + S));
+        assert!(
+            !t.support.contains_key(&net_of(targets)),
+            "a new target finds no room"
+        );
+        t.note_support(net_of(0), Some(event_key("ids", "more")), Some(T0 + 9 * S));
+        assert_eq!(t.support_reasons, MAX_SUPPORT_REASONS);
+        let list = &t.support[&net_of(0)];
+        assert_eq!(list.iter().filter(|s| s.event.is_none()).count(), 1);
+        assert!(list
+            .iter()
+            .any(|s| s.event.is_none() && s.until == Some(T0 + 9 * S)));
+        // A second new reason joins the same anonymous slot.
+        t.note_support(
+            net_of(0),
+            Some(event_key("ids", "again")),
+            Some(T0 + 10 * S),
+        );
+        assert_eq!(t.support_reasons, MAX_SUPPORT_REASONS);
+        t.support.get_mut(&net_of(1)).unwrap().pop();
+        t.support_reasons -= 1;
+        t.note_support(net_of(1), Some(event_key("ids", "back")), Some(T0 + S));
+        assert!(t.support[&net_of(1)]
+            .iter()
+            .any(|s| s.event == Some(event_key("ids", "back"))));
+        t.tick(T0 + 2 * S);
+        assert_eq!(
+            t.support_reasons, 1,
+            "only the anonymous reason of net 0 lives"
+        );
+    }
+
+    /// Every own detector claim the table can hold carries its reasons, so a retraction of
+    /// the newest one lifts it with every reasons slot of a blocklist's worth taken (before,
+    /// the 65 537th target had none and the retraction answered that nothing was held).
+    #[test]
+    fn an_own_detector_claim_past_a_blocklist_of_targets_can_still_be_retracted() {
+        let mut t = table(1, 64);
+        for i in 0..common::BLOCKLIST_CAPACITY as usize {
+            t.note_support(net_of(i), None, Some(T0 + 600 * S));
+        }
+        signal(&mut t, "crowdsec", "17", "203.0.113.9", T0, None).unwrap();
+        let out = t.retract_detection("crowdsec", "17", ip("203.0.113.9"), T0 + S);
+        assert!(lifted(&out), "{out:?}");
     }
 
     /// A target that turns protected is suspended whether or not its kernel entry could be

@@ -27,8 +27,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use tokio::time::{sleep, timeout, Duration};
 
-#[path = "../delivery.rs"]
-mod delivery;
+use orchestrator::delivery;
 
 fn ipc_socket_path() -> String {
     std::env::var("INTERDICT_IPC_SOCKET").unwrap_or_else(|_| "/run/interdict.sock".to_string())

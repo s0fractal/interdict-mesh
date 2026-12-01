@@ -136,7 +136,7 @@
    "orchestrator/src/flowspec.rs:c59804c7b2d9988727f8720fa8336a27d114f2f83e3612a8416d2114a8c3b085"
   ],
   "a_full_queue_drops_the_oldest_and_counts_it": [
-   "orchestrator/src/delivery.rs:3c333c99f2cb9722e8778da8ea50fcd36085e20b491c7c6b88c28fbb8962f27f"
+   "orchestrator/src/delivery.rs:4f7ea92ae11254b3ef064bb847a15b745f9f67a0c0b934fa78c8dc0a072a5d12"
   ],
   "a_full_restore_merges_into_what_it_holds_and_drops_only_new_entries": [
    "orchestrator/src/block_table.rs:f7a5aaf3cee4e431e54168d19ae7fb78cb34029084cb3197026b750c7fe97345"
@@ -169,7 +169,7 @@
    "orchestrator/src/block_table.rs:a094ab77e3b2870f0f2ecbb70664cd364b77916a189295fac00fa8138aa44379"
   ],
   "a_line_sent_before_the_request_does_not_retire_it": [
-   "orchestrator/src/delivery.rs:6e881689e62f25ded1e509e946bdf5b7e51883f20a1722b20b191b0f4c8272a2"
+   "orchestrator/src/delivery.rs:e43be58d312e5219d9055c8ea86e71664b0befe357d2470a097bba97c44d9b53"
   ],
   "a_list_reply_reports_its_total_and_refuses_malformed_targets": [
    "orchestrator/src/bin/interdict-ctl.rs:1256ea70915cebc8f3a16f37474ddfe39f93f2ec360d2563e6f2353935e85658"
@@ -280,7 +280,7 @@
    "orchestrator/src/block_table.rs:57ae599f4a24488cbfff73f4f51bda0081b37579fe6cc9a890ccf3a86c0ba6d6"
   ],
   "a_retraction_capacity_refusal_is_a_final_refusal_not_a_recorded_effect": [
-   "orchestrator/src/delivery.rs:a31ac25cf0cd80e54d310317ac6a8df90a0d8017a9d6ea9157f655309a110365"
+   "orchestrator/src/delivery.rs:a534171c3bc058991fca76be023aa626f8acf6dc733f5c36d0f45fb19b023968"
   ],
   "a_retraction_capacity_refusal_is_not_an_ipc_success": [
    "orchestrator/src/main.rs:046251dd7210e6bb505b9b47fbf31185f5c52e6fde6b80c2d244aa800023bf50"
@@ -325,7 +325,7 @@
    "orchestrator/src/block_table.rs:cabe011d450e1b1e2f5997a99559adb875b9206e6765d0bb67494cb72b83e3e8"
   ],
   "a_surplus_answer_does_not_settle_the_next_signal": [
-   "orchestrator/src/delivery.rs:1f1bad5e5ab4ec36ec04320b4e84e3a5f6cbb5b2777a609befde15ded450a549"
+   "orchestrator/src/delivery.rs:4bb6dcbfb034cd13b085089af40d0eb2ded2149a853e6a33476fea39672ad772"
   ],
   "a_timed_out_call_is_killed": [
    "orchestrator/src/flowspec.rs:d135e45306bf5162c1c9785b3bbcae41740cc8d890ebbec24ad47fbf84cce709"
@@ -412,7 +412,7 @@
    "orchestrator/src/state_store.rs:6fd98e7527587ee178d8914c940898581ac9949e14c7eba931c53cdf9e4d69f9"
   ],
   "an_unterminated_ack_does_not_retire_the_signal": [
-   "orchestrator/src/delivery.rs:89f6f5e5092f10647d7b232b638a32f2eb942336707ed14170ab29f68fe385e0"
+   "orchestrator/src/delivery.rs:d28eaf9036333924f39c712a354951ef98ca4ade0f37be1479ffdfee72e239f7"
   ],
   "an_unverified_capacity_refusal_fences_dependent_replay_until_a_fresh_start": [
    "orchestrator/src/replay.rs:850f506dd37fed9ef0c0ef2bae2a47062d9e1af06ae3643ada4d51b43e2dd6ab"
@@ -499,7 +499,7 @@
    "orchestrator/src/bin/interdict-suricata.rs:8747ef7b52cfa79049bca1951e59a9040aa46a605c598a4489ff42fea31330ce"
   ],
   "forwarding_expiry_is_counted_loss_not_an_ack_and_spends_flush_budget": [
-   "orchestrator/src/delivery.rs:5d7e99d6c11e45710d4f42b54141a97f107660413e27cf406303608f80490f0f"
+   "orchestrator/src/delivery.rs:4ada861a6c52d203fd0ec4328b2979ebc061db62f7a186bbfb2d79a45b18cf66"
   ],
   "frames_of_other_protocol_versions_are_named": [
    "orchestrator/src/p2p.rs:7b200032b78569abaee1a5ac380aaf077d428149e390896b6a89b425ccc95bef"
@@ -529,10 +529,10 @@
    "orchestrator/src/main.rs:53827f0bb7a2cfbac925c5ae3f6deb20a333d243da1c243667301d38909cd6a4"
   ],
   "invalid_freshness_input_does_not_evict_or_create_a_deadline": [
-   "orchestrator/src/delivery.rs:7091c281a2bf431603450e211b998d1f48fb51157274e08e1dd7de56957b887e"
+   "orchestrator/src/delivery.rs:6e8e8e06473726a71d303f857ce6820ac3f562b7ca832f9c44a4bd71de75402a"
   ],
   "invalid_input_cannot_evict_a_queued_signal": [
-   "orchestrator/src/delivery.rs:18afc49d495b3bb9ef47b6e839758027ff10ed74340c92aaec289b55c820d78b"
+   "orchestrator/src/delivery.rs:b139c14df420a01ad5c14aefcc070c6f918f8d49f7410a5601becc624f5fd443"
   ],
   "ipc_pacing_interval_does_not_round_below_the_configured_budget": [
    "orchestrator/src/bin/interdict-crowdsec.rs:932b05d9c80fc3518675cba67c56cb3404ee62a768d33903f777c076f8cac584"
@@ -556,10 +556,10 @@
    "orchestrator/src/main.rs:998c0b2b8e0a406fd0d235c862118280bd109da9aa57e1e4ae245c949e98dff2"
   ],
   "lost_ack_then_freshness_expiry_does_not_resend_or_undo_the_signal": [
-   "orchestrator/src/delivery.rs:4b65d1c56828d1b3844db15048671a098bdb72b9103661078dbf26baf7524721"
+   "orchestrator/src/delivery.rs:feb164b56d08fd5e087c0956effbaadc6a182f938ae89ba9b7c3f1718e26c8db"
   ],
   "lost_answer_keeps_expiry_and_later_retry_sends_its_retraction": [
-   "orchestrator/src/delivery.rs:428db18151b231a7054b984840680db424634b1dfa3ccacf91d93cb18134a529"
+   "orchestrator/src/delivery.rs:8461807e50c478a6d8ec29491492c7c87a40a28275b1dd905b67c40ee5d55d48"
   ],
   "malformed_telemetry_identity_does_not_invent_node_zero_or_one": [
    "orchestrator/src/bin/interdict-ctl.rs:067463baf168c2d0716b773850a0d23e2a251cca16fb41c141a58e98749379f1"
@@ -568,7 +568,7 @@
    "orchestrator/src/protection.rs:28b1fad961f8c5155d717170fdc68de0a67e9073d50161f0bf99ff06be8bb48a"
   ],
   "maximal_writer_records_roundtrip_with_escaped_reasons_and_all_tables": [
-   "orchestrator/src/state_input.rs:d025b33b067b27fbb9b5a1249b441e857a7ee4af325653b69b9120d94db46935"
+   "orchestrator/src/state_input.rs:40f74b977524d2897d88e0024840656377d60736fe84abcdf74a6ac172927fd4"
   ],
   "mismatch_examples_are_bounded_without_stopping_replay": [
    "orchestrator/src/replay.rs:5df5b3aee8acb5911e86d90083ea41ad439b305472ffde013345510cbb4baaf5"
@@ -706,7 +706,7 @@
    "common/src/lib.rs:68897c6a745a2ca29a55e14cd02e4ef146adde6287475893e9222ad0ea017182"
   ],
   "unknown_reply_keeps_the_obligation_and_a_later_ack_retires_it": [
-   "orchestrator/src/delivery.rs:c15b7d36e2ed3da36fc336faa46783d0999f3a44eca559123b793e6c5ab6b248"
+   "orchestrator/src/delivery.rs:7e0f42ef55fcc97da5420a1a5d7ef1a5defec9e08ef157cac8480d91ddf14a14"
   ],
   "unread_and_invalid_lists_stay_unknown_then_recover": [
    "orchestrator/src/bin/interdict-ctl.rs:974c97b7e6a7d044707b875bfe5f5a29c49ca5c8568b1029667b265bcc747e45"
@@ -2001,7 +2001,7 @@
    "orchestrator/src/protection.rs:7189b33d6625f1f219f072df14f9b61638b29f3e6db9894ca792c03f742ae1dd"
   ],
   "maximal_writer_records_roundtrip_with_escaped_reasons_and_all_tables": [
-   "orchestrator/src/state_input.rs:8fd2ea21a963e1127f71f781da7a179548ebbf5af2f2c9491f418507bbbd6135"
+   "orchestrator/src/state_input.rs:439eb7b2b6ea0b0490c468389970a9f98992e1ad052dcbba8872983851350a0e"
   ],
   "mismatch_examples_are_bounded_without_stopping_replay": [
    "orchestrator/src/replay.rs:65f38ae11e1d8e638323631bcf8ebbe7936ffa9fd75aaa0159fb4eae8eca3107"

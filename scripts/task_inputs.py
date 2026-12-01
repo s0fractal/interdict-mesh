@@ -28,7 +28,7 @@ MAX_OUTPUT_BYTES = 1_048_576
 MAX_PACKET_BYTES = 16_384
 RUN_TIMEOUT = 900
 RECIPES = {
-    'orchestrator-unit': ['cargo', 'test', '--release', '--locked', '-p', 'orchestrator', '--bins', '{witness}', '--', '--color', 'never'],
+    'orchestrator-unit': ['cargo', 'test', '--release', '--locked', '-p', 'orchestrator', '--lib', '--bins', '{witness}', '--', '--color', 'never'],
     'workspace-unit': ['cargo', 'test', '--release', '--locked', '-p', 'orchestrator', '-p', 'common', '--lib', '--bins', '{witness}', '--', '--color', 'never'],
     'common-unit': ['cargo', 'test', '--release', '--locked', '-p', 'common', '--lib', '{witness}', '--', '--color', 'never'],
 }

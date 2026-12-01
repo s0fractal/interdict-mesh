@@ -124,9 +124,13 @@ fn reasons<'de, D: Deserializer<'de>>(d: D) -> Result<SavedReasons, D::Error> {
 }
 #[derive(Deserialize)]
 struct Support(String, #[serde(deserialize_with = "reasons")] SavedReasons);
+/// At most MAX_SUPPORT_TARGETS targets and MAX_SUPPORT_REASONS reasons in all, as the table
+/// holds them.
 fn support<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Support>, D::Error> {
+    let reasons = std::cell::Cell::new(0usize);
     entries(d, block_table::MAX_SUPPORT_TARGETS, |v: &Support| {
-        v.0.len() <= MAX_TARGET_BYTES
+        reasons.set(reasons.get().saturating_add(v.1.len()));
+        v.0.len() <= MAX_TARGET_BYTES && reasons.get() <= block_table::MAX_SUPPORT_REASONS
     })
 }
 fn schema<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
@@ -351,10 +355,6 @@ mod tests {
                 serde_json::to_vec(&saved.events[0]).unwrap().len(),
             ),
             (
-                block_table::MAX_SUPPORT_TARGETS,
-                serde_json::to_vec(&saved.support[0]).unwrap().len(),
-            ),
-            (
                 block_table::MAX_MESH_FLOORS,
                 serde_json::to_vec(&saved.mesh_floors[0]).unwrap().len(),
             ),
@@ -362,6 +362,15 @@ mod tests {
         for (count, bytes) in tables {
             full_bytes += (count - 1) * (bytes + 1);
         }
+        // Support: every target holds at least one reason, and the reasons together are at
+        // most MAX_SUPPORT_REASONS. The record above has MAX_SUPPORT_PER_TARGET of them; the
+        // largest file gives every target one and spreads the rest.
+        let reason = &saved.support[0].1[0];
+        let one = serde_json::to_vec(&(target, vec![reason])).unwrap().len();
+        let each = serde_json::to_vec(reason).unwrap().len() + 1;
+        full_bytes -= (block_table::MAX_SUPPORT_PER_TARGET - 1) * each;
+        full_bytes += (block_table::MAX_SUPPORT_TARGETS - 1) * (one + 1);
+        full_bytes += (block_table::MAX_SUPPORT_REASONS - block_table::MAX_SUPPORT_TARGETS) * each;
         assert!(
             full_bytes <= MAX_STATE_BYTES,
             "writer profile needs {full_bytes} bytes"
@@ -412,6 +421,32 @@ mod tests {
             let json = serde_json::json!({"claims":[],"operator_lifts":[],"retracted":[],"support":[["198.51.100.1",vec![reason;count]]]});
             assert!(parse(serde_json::to_vec(&json).unwrap().as_slice()).is_err());
         }
+    }
+
+    /// Reasons are bounded in all, not only per target: MAX_SUPPORT_REASONS are read, one more
+    /// is refused even though every target is within MAX_SUPPORT_PER_TARGET.
+    #[test]
+    fn support_past_its_reasons_in_all_is_refused() {
+        let reason = serde_json::json!([null, 1]);
+        let per = block_table::MAX_SUPPORT_PER_TARGET;
+        let state = |reasons: usize| {
+            let support: Vec<serde_json::Value> = (0..reasons.div_ceil(per))
+                .map(|i| {
+                    let n = per.min(reasons - i * per);
+                    serde_json::json!([
+                        format!("10.{}.{}.0/24", i / 256, i % 256),
+                        vec![reason.clone(); n]
+                    ])
+                })
+                .collect();
+            serde_json::to_vec(&serde_json::json!({"claims":[],"operator_lifts":[],"retracted":[],"support":support})).unwrap()
+        };
+        let at = parse(state(block_table::MAX_SUPPORT_REASONS).as_slice()).unwrap();
+        assert_eq!(
+            at.support.iter().map(|(_, r)| r.len()).sum::<usize>(),
+            block_table::MAX_SUPPORT_REASONS
+        );
+        assert!(parse(state(block_table::MAX_SUPPORT_REASONS + 1).as_slice()).is_err());
     }
 
     /// The write time is a bounded atom like any other time in the file, and survives the
