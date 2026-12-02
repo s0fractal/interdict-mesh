@@ -11,7 +11,8 @@ use core::mem;
 
 use common::{
     config_flags, drop_reason, DropEvent, PacketStats, BLOCKLIST_CAPACITY, BLOCK_HIT_SLOTS,
-    DROP_REASON_SLOTS, EVENTS_RING_BYTES, MAX_EVENTS_PER_CPU_PER_SEC, MAX_PAYLOAD,
+    DROP_REASON_SLOTS, ENTRY_SLOT_MASK, EVENTS_RING_BYTES, MAX_EVENTS_PER_CPU_PER_SEC, MAX_PAYLOAD,
+    OBSERVE_ENTRY,
 };
 
 /// The license the kernel sees (GPL-2.0-or-later, `ebpf/LICENSE`); it admits GPL-only helpers.
@@ -120,12 +121,15 @@ static BLOCKLIST_V6: LpmTrie<[u8; 16], u32> =
 #[map]
 static BLOCK_HITS: PerCpuArray<u64> = PerCpuArray::with_max_entries(BLOCK_HIT_SLOTS, 0);
 
+/// Counts a packet in the entry's slot; returns whether the entry only observes (ADR-0035:
+/// `OBSERVE_ENTRY` in its value).
 #[inline(always)]
-fn count_hit(slot: &u32) {
-    if let Some(hits) = BLOCK_HITS.get_ptr_mut(*slot) {
+fn count_hit(value: &u32) -> bool {
+    if let Some(hits) = BLOCK_HITS.get_ptr_mut(*value & ENTRY_SLOT_MASK) {
         // SAFETY: a per-CPU slot is touched only by this CPU while the program runs.
         unsafe { *hits = (*hits).wrapping_add(1) };
     }
+    *value & OBSERVE_ENTRY != 0
 }
 
 #[map]
@@ -305,6 +309,8 @@ fn try_xdp_interdict(ctx: &XdpContext) -> Result<u32, ()> {
     }
 
     let is_blocked: bool;
+    // The matched entry only observes (ADR-0035): its packets pass and count as observed.
+    let observing_entry: bool;
     let protocol: u8;
     let l4_offset: usize;
     let ip_version: u8;
@@ -371,7 +377,9 @@ fn try_xdp_interdict(ctx: &XdpContext) -> Result<u32, ()> {
             let dst_bytes = dst_u32.to_ne_bytes();
 
             let key = Key::new(32, src_bytes);
-            is_blocked = BLOCKLIST_V4.get(&key).map(count_hit).is_some();
+            let entry = BLOCKLIST_V4.get(&key).map(count_hit);
+            is_blocked = entry.is_some();
+            observing_entry = entry == Some(true);
 
             protocol =
                 unsafe { core::ptr::read_unaligned(core::ptr::addr_of!((*ip_ptr).protocol)) };
@@ -437,7 +445,9 @@ fn try_xdp_interdict(ctx: &XdpContext) -> Result<u32, ()> {
                 unsafe { core::ptr::read_unaligned(core::ptr::addr_of!((*ip6_ptr).dst_addr)) };
 
             let key = Key::new(128, src_ip_16);
-            is_blocked = BLOCKLIST_V6.get(&key).map(count_hit).is_some();
+            let entry = BLOCKLIST_V6.get(&key).map(count_hit);
+            is_blocked = entry.is_some();
+            observing_entry = entry == Some(true);
 
             let next_hdr =
                 unsafe { core::ptr::read_unaligned(core::ptr::addr_of!((*ip6_ptr).next_header)) };
@@ -462,7 +472,12 @@ fn try_xdp_interdict(ctx: &XdpContext) -> Result<u32, ()> {
     };
 
     if is_blocked {
-        let verdict = drop_verdict(packet_len, drop_reason::SLOW_PATH_LPM_HIT);
+        // An entry that only observes (ADR-0035) passes the packet and counts it as observed.
+        let verdict = if observing_entry {
+            observe_verdict(packet_len, drop_reason::SLOW_PATH_LPM_HIT)
+        } else {
+            drop_verdict(packet_len, drop_reason::SLOW_PATH_LPM_HIT)
+        };
         emit_drop_event_sampled(
             ctx,
             &src_ip_16,
@@ -558,7 +573,20 @@ fn record_rx(packet_len: u64) {
 /// pilot phase 0) passed and counted as observed, so no packet is dropped while every decision
 /// and its would-be effect are still measured.
 fn drop_verdict(packet_len: u64, reason: u16) -> u32 {
-    let observe = config_enabled(config_flags::OBSERVE_ONLY);
+    verdict_for(packet_len, reason, false)
+}
+
+#[inline(always)]
+/// The verdict for a packet an entry that only observes matched (ADR-0035): passed and counted as
+/// observed, as every packet is on a node in observe mode.
+fn observe_verdict(packet_len: u64, reason: u16) -> u32 {
+    verdict_for(packet_len, reason, true)
+}
+
+#[inline(always)]
+/// [`drop_verdict`], also observing when the matched blocklist entry only observes (ADR-0035).
+fn verdict_for(packet_len: u64, reason: u16, observing_entry: bool) -> u32 {
+    let observe = observing_entry || config_enabled(config_flags::OBSERVE_ONLY);
     if let Some(stats_ptr) = STATS.get_ptr_mut(0) {
         let slot = (reason as usize) & (DROP_REASON_SLOTS - 1);
         unsafe {

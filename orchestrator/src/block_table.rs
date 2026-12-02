@@ -54,6 +54,62 @@ pub const MAX_SUPPORT_REASONS: usize = MAX_SUPPORT_PER_TARGET * common::BLOCKLIS
 /// Saved reasons of one target: (event hex, or none for a reason without an id; wall end).
 pub type SavedReasons = Vec<(Option<String>, Option<u64>)>;
 
+/// The source of a reason (ADR-0035): an index into the table's source names, or this one for
+/// a reason whose source is not told apart (no name, past MAX_SOURCE_NAMES, or saved before
+/// sources were kept). Its mode is the default mode.
+pub const DEFAULT_SOURCE: u8 = u8::MAX;
+/// Source names the table tells apart (ADR-0035): as many as the detection metric labels. A
+/// later name's reasons count as the default source's, in the default mode.
+pub const MAX_SOURCE_NAMES: usize = 16;
+const _: () = assert!(MAX_SOURCE_NAMES == crate::detections::MAX_SOURCES);
+const _: () = assert!(MAX_SOURCE_NAMES < DEFAULT_SOURCE as usize);
+/// Refusal of an observe source's signal when its reason finds no room (ADR-0035): without the
+/// reason the table could not tell that only an observing source holds the target.
+pub const NO_ROOM_FOR_OBSERVE: &str = "no room to remember an observing source's reason";
+
+/// What the blocks of one source do in the kernel (ADR-0035).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceMode {
+    /// Packets pass and are counted as observed in the entry's own counter.
+    Observe,
+    /// Packets are dropped.
+    Drop,
+}
+
+impl SourceMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Observe => "observe",
+            Self::Drop => "drop",
+        }
+    }
+}
+
+/// What a kernel entry did over its life (ADR-0035): only observed, only dropped, or both.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EntryModes {
+    pub observed: bool,
+    pub dropped: bool,
+}
+
+impl EntryModes {
+    /// These modes and one more: observing or dropping.
+    pub fn with(self, observe: bool) -> Self {
+        Self {
+            observed: self.observed || observe,
+            dropped: self.dropped || !observe,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match (self.observed, self.dropped) {
+            (true, true) => "mixed",
+            (true, false) => "observe",
+            _ => "drop",
+        }
+    }
+}
+
 /// Hash of a detector event's (source, id): the key of the event memory and of retraction.
 pub fn event_key(source: &str, event: &str) -> [u8; 16] {
     let mut h = blake3::Hasher::new();
@@ -72,6 +128,9 @@ pub fn event_key(source: &str, event: &str) -> [u8; 16] {
 struct Support {
     event: Option<[u8; 16]>,
     until: Option<u64>,
+    /// The source that gave it (ADR-0035): an index into `BlockTable::sources`, or
+    /// DEFAULT_SOURCE.
+    source: u8,
 }
 
 /// The later of two ends; `None` (no end) is the latest.
@@ -255,6 +314,8 @@ pub struct Outcome {
     pub hits: Option<u64>,
     pub applied_ms: u64,
     pub removed_ms: u64,
+    /// Whether the entry observed, dropped, or both while it was in force (ADR-0035).
+    pub modes: EntryModes,
 }
 
 /// Outcomes kept until collected (one tick normally empties them).
@@ -470,6 +531,8 @@ impl Default for Persisted {
             peer_ends: Vec::new(),
             events: Vec::new(),
             support: Vec::new(),
+            sources: Vec::new(),
+            support_sources: Vec::new(),
             saved_ms: None,
             mesh_floors: Vec::new(),
         }
@@ -486,6 +549,7 @@ impl Persisted {
         self.retracted.sort_unstable();
         self.peer_ends.sort_unstable();
         self.support.sort_unstable();
+        self.support_sources.sort_unstable();
     }
 }
 
@@ -537,6 +601,14 @@ pub struct Persisted {
     /// wall end or none)]). Saved with the claims, so a retraction after a restart still works.
     #[serde(default)]
     pub support: Vec<(String, SavedReasons)>,
+    /// The source names reasons refer to (ADR-0035), at most MAX_SOURCE_NAMES.
+    #[serde(default)]
+    pub sources: Vec<String>,
+    /// Per target in `support`, the source of each of its reasons, in their order, as an index
+    /// into `sources` (DEFAULT_SOURCE: none). Only targets with a told-apart source are listed;
+    /// a reason without an entry here is the default source's.
+    #[serde(default)]
+    pub support_sources: Vec<(String, Vec<u8>)>,
     /// Wall-clock time of this write. A restore keeps no claim longer than it had left then,
     /// so a clock that is wrong at the restart cannot stretch it (ADR-0017). A file without it
     /// predates the field and is restored by its signed ends alone.
@@ -622,6 +694,14 @@ pub struct BlockTable<B = KernelBlocklist> {
     /// Whether this node's own claims go to the mesh (snapshots, digests). Off in observe mode
     /// (ADR-0018): an observing node must not make peers drop what it would only observe.
     share_own: bool,
+    /// Source names told apart (ADR-0035), with each one's mode; at most MAX_SOURCE_NAMES.
+    /// Configured names come first; a name first seen in a signal takes `default_mode`.
+    sources: Vec<(String, SourceMode)>,
+    /// The mode of DEFAULT_SOURCE and of a name not configured.
+    default_mode: SourceMode,
+    /// Per applied target (ADR-0035): whether its kernel entry observes now, and what it did
+    /// since it was applied. At most one per entry of `applied`.
+    entry_modes: HashMap<IpNet, (bool, EntryModes)>,
     /// Nodes whose claims may count here (the pinned peers). `None` until configured: no
     /// restriction (tests). A peer removed from the peers file loses its claims' effect.
     pinned: Option<HashSet<u64>>,
@@ -701,6 +781,9 @@ impl<B: Blocklist> BlockTable<B> {
             pinned: None,
             wall_offset_ms: 0,
             share_own: true,
+            sources: Vec::new(),
+            default_mode: SourceMode::Drop,
+            entry_modes: HashMap::new(),
             lease_ends: HashMap::new(),
         }
     }
@@ -713,9 +796,128 @@ impl<B: Blocklist> BlockTable<B> {
         self.share_own = share;
     }
 
-    /// Whether this node's own claims are offered to the mesh.
-    pub fn shares_own(&self) -> bool {
-        self.share_own
+    /// Sets each named source's mode and the mode of every other source (ADR-0035). At most
+    /// MAX_SOURCE_NAMES names, distinct; refused otherwise, with nothing changed. Kernel
+    /// entries follow at their next reconcile; the node sets this once, before it restores.
+    pub fn set_source_modes(
+        &mut self,
+        named: &[(String, SourceMode)],
+        default: SourceMode,
+    ) -> Result<(), &'static str> {
+        if named.len() > MAX_SOURCE_NAMES {
+            return Err("more source modes than MAX_SOURCE_NAMES");
+        }
+        if named
+            .iter()
+            .enumerate()
+            .any(|(i, (n, _))| named.iter().skip(i + 1).any(|(m, _)| m == n))
+        {
+            return Err("a source is named twice");
+        }
+        self.default_mode = default;
+        let mut sources: Vec<(String, SourceMode)> = named.to_vec();
+        for (name, _) in &self.sources {
+            if sources.len() < MAX_SOURCE_NAMES && !sources.iter().any(|(n, _)| n == name) {
+                sources.push((name.clone(), default));
+            }
+        }
+        // Reasons keep their index: a name kept stays at its place, so remap them.
+        let remap: Vec<u8> = self
+            .sources
+            .iter()
+            .map(|(name, _)| {
+                sources
+                    .iter()
+                    .position(|(n, _)| n == name)
+                    .and_then(|i| u8::try_from(i).ok())
+                    .unwrap_or(DEFAULT_SOURCE)
+            })
+            .collect();
+        for list in self.support.values_mut() {
+            for s in list.iter_mut() {
+                s.source = remap
+                    .get(usize::from(s.source))
+                    .copied()
+                    .unwrap_or(DEFAULT_SOURCE);
+            }
+        }
+        self.sources = sources;
+        Ok(())
+    }
+
+    /// The index of `name` among the told-apart sources, adding it (in the default mode) while
+    /// there is room; DEFAULT_SOURCE past MAX_SOURCE_NAMES.
+    fn source_index(&mut self, name: &str) -> u8 {
+        if let Some(i) = self.sources.iter().position(|(n, _)| n == name) {
+            return u8::try_from(i).unwrap_or(DEFAULT_SOURCE);
+        }
+        if self.sources.len() >= MAX_SOURCE_NAMES {
+            return DEFAULT_SOURCE;
+        }
+        self.sources.push((name.to_string(), self.default_mode));
+        u8::try_from(self.sources.len() - 1).unwrap_or(DEFAULT_SOURCE)
+    }
+
+    /// The mode of the source an index names.
+    fn mode_of(&self, source: u8) -> SourceMode {
+        self.sources
+            .get(usize::from(source))
+            .map_or(self.default_mode, |(_, m)| *m)
+    }
+
+    /// Whether the kernel entry for `net` only observes (ADR-0035): every effective claim on it
+    /// is this node's own detector claim, and none of its live reasons comes from a source in
+    /// drop. With no live reason (none kept, or all ended) the default mode decides. Any other
+    /// claim (an operator ban, a static block, a peer's claim) acts as before.
+    fn observes(&self, net: &IpNet, now_ms: u64) -> bool {
+        let mut own_detector = false;
+        for id in self.by_target.get(net).into_iter().flatten() {
+            let Some(h) = self.claims.get(id) else {
+                continue;
+            };
+            if !self.effective(id, h, now_ms) {
+                continue;
+            }
+            if h.claim.issuer != self.node_id || h.claim.kind != ClaimKind::Detector {
+                return false;
+            }
+            own_detector = true;
+        }
+        if !own_detector {
+            return false;
+        }
+        let mut live = self
+            .support
+            .get(net)
+            .into_iter()
+            .flatten()
+            .filter(|s| s.until.is_none_or(|u| u > now_ms))
+            .peekable();
+        if live.peek().is_none() {
+            return self.default_mode == SourceMode::Observe;
+        }
+        live.all(|s| self.mode_of(s.source) == SourceMode::Observe)
+    }
+
+    /// Whether only observing sources hold `net` (ADR-0035): its kernel entry observes, and this
+    /// node's claim on it is not offered to the mesh.
+    pub fn observes_target(&self, net: IpNet, now_ms: u64) -> bool {
+        self.observes(&canonical(net), now_ms)
+    }
+
+    /// Whether this node's own claim on `net` goes to the mesh: own claims are shared
+    /// (ADR-0018) and some source in drop holds the target (ADR-0035).
+    pub fn offers_own(&self, net: IpNet, now_ms: u64) -> bool {
+        self.share_own && !self.observes_target(net, now_ms)
+    }
+
+    /// Applied targets whose kernel entry acts (drops): what FlowSpec may announce (ADR-0035).
+    pub fn acting_ips(&self) -> HashSet<IpNet> {
+        self.applied
+            .iter()
+            .filter(|net| !self.entry_modes.get(net).is_some_and(|(obs, _)| *obs))
+            .copied()
+            .collect()
     }
 
     /// Keeps the wall-clock offset current (ADR-0017); the owner calls it every tick with
@@ -910,15 +1112,31 @@ impl<B: Blocklist> BlockTable<B> {
     fn reconcile(&mut self, net: IpNet, now_ms: u64) -> Result<(), MapError> {
         let want = self.wanted(&net, now_ms);
         let have = self.applied.contains(&net);
+        let observe = want && self.observes(&net, now_ms);
         let result = match (want, have) {
             (true, false) => {
                 let cause = self.cause(&net, now_ms);
-                self.lists.add(net).map(|()| {
+                self.lists.add_observing(net, observe).map(|()| {
                     self.applied.insert(net);
                     self.applied_at.insert(net, now_ms);
                     self.applied_cause.insert(net, cause);
+                    self.entry_modes
+                        .insert(net, (observe, EntryModes::default().with(observe)));
                 })
             }
+            (true, true) => match self.entry_modes.get(&net).copied() {
+                // The same entry, rewritten in place: its slot and its count are kept.
+                Some((now, seen)) if now != observe => {
+                    self.lists.set_observing(net, observe).map(|()| {
+                        self.entry_modes.insert(net, (observe, seen.with(observe)));
+                    })
+                }
+                Some(_) => Ok(()),
+                None => self.lists.set_observing(net, observe).map(|()| {
+                    self.entry_modes
+                        .insert(net, (observe, EntryModes::default().with(observe)));
+                }),
+            },
             (false, true) => {
                 // Read the entry's effect before it goes (packets arriving in between are lost
                 // to the count, not to enforcement).
@@ -928,12 +1146,17 @@ impl<B: Blocklist> BlockTable<B> {
                         self.applied.remove(&net);
                         let since = self.applied_at.remove(&net).unwrap_or(now_ms);
                         let cause = self.applied_cause.remove(&net).unwrap_or_default();
+                        let modes = self
+                            .entry_modes
+                            .remove(&net)
+                            .map_or(EntryModes::default().with(false), |(_, m)| m);
                         self.record_outcome(Outcome {
                             net,
                             cause,
                             hits,
                             applied_ms: since,
                             removed_ms: now_ms,
+                            modes,
                         });
                         Ok(())
                     }
@@ -1012,13 +1235,36 @@ impl<B: Blocklist> BlockTable<B> {
         event: Option<(&str, &str)>,
         requested: Option<Duration>,
     ) -> Detected {
+        self.detect_from(
+            net,
+            reason,
+            now_ms,
+            event.map(|(source, _)| source),
+            event,
+            requested,
+        )
+    }
+
+    /// [`Self::detect`] with the signal's source named also when it has no event id (a trap, a
+    /// line without `#id`), so its reason takes that source's mode (ADR-0035). `source: None`
+    /// is the default source.
+    pub fn detect_from(
+        &mut self,
+        net: IpNet,
+        reason: &str,
+        now_ms: u64,
+        source: Option<&str>,
+        event: Option<(&str, &str)>,
+        requested: Option<Duration>,
+    ) -> Detected {
         if let Some((source, id)) = event {
             if self.event_seen(source, id, now_ms) {
                 return Detected::Duplicate;
             }
         }
         let key = event.map(|(source, id)| event_key(source, id));
-        match self.add_detection(net, reason, now_ms, key, requested) {
+        let source = source.map_or(DEFAULT_SOURCE, |name| self.source_index(name));
+        match self.add_detection_from(net, reason, now_ms, key, source, requested) {
             Ok(added) => {
                 if let Some((source, id)) = event {
                     self.record_event(source, id, now_ms);
@@ -1417,15 +1663,44 @@ impl<B: Blocklist> BlockTable<B> {
     }
 
     /// Remembers why this node holds its own detector block on `net` (ADR-0019).
+    #[cfg_attr(not(test), allow(dead_code))]
     fn note_support(&mut self, net: IpNet, event: Option<[u8; 16]>, until: Option<u64>) {
+        self.note_support_from(net, event, until, DEFAULT_SOURCE);
+    }
+
+    /// [`Self::note_support`] for a reason of `source` (ADR-0035). Where two reasons share one
+    /// slot, the slot keeps a source in drop if either is: merging never turns a dropping
+    /// reason into an observing one.
+    fn note_support_from(
+        &mut self,
+        net: IpNet,
+        event: Option<[u8; 16]>,
+        until: Option<u64>,
+        source: u8,
+    ) {
         if self.support_refuses(&net) {
             return;
         }
+        // Whether each source index drops, without borrowing the table under `list`.
+        let mut dropping = [self.default_mode == SourceMode::Drop; 256];
+        for (slot, (_, mode)) in dropping.iter_mut().zip(self.sources.iter()) {
+            *slot = *mode == SourceMode::Drop;
+        }
+        let drops_at = move |i: u8| dropping.get(usize::from(i)).copied().unwrap_or(false);
+        let drops = drops_at(source);
+        let merged = |kept: u8| -> u8 {
+            if drops_at(kept) || !drops {
+                kept
+            } else {
+                source
+            }
+        };
         let full = self.support_reasons >= MAX_SUPPORT_REASONS;
         let list = self.support.entry(net).or_default();
         let before = list.len();
         if let Some(s) = list.iter_mut().find(|s| s.event == event) {
             s.until = later(s.until, until);
+            s.source = merged(s.source);
         } else if full {
             // Every reason slot is taken: the new reason holds in the target's anonymous slot,
             // or turns its earliest-ending reason into one. The count does not grow.
@@ -1438,6 +1713,7 @@ impl<B: Blocklist> BlockTable<B> {
             if let Some(s) = slot.and_then(|i| list.get_mut(i)) {
                 s.event = None;
                 s.until = later(s.until, until);
+                s.source = merged(s.source);
             }
         } else {
             while list.len() >= MAX_SUPPORT_PER_TARGET {
@@ -1452,17 +1728,31 @@ impl<B: Blocklist> BlockTable<B> {
                     break;
                 };
                 let old = list.remove(i);
+                let old_drops = drops_at(old.source);
                 match list.iter_mut().find(|s| s.event.is_none()) {
-                    Some(anon) => anon.until = later(anon.until, old.until),
+                    Some(anon) => {
+                        anon.until = later(anon.until, old.until);
+                        if old_drops && !drops_at(anon.source) {
+                            anon.source = old.source;
+                        }
+                    }
                     None => list.push(Support {
                         event: None,
                         until: old.until,
+                        source: old.source,
                     }),
                 }
             }
             match (event, list.iter_mut().find(|s| s.event.is_none())) {
-                (None, Some(anon)) => anon.until = later(anon.until, until),
-                _ => list.push(Support { event, until }),
+                (None, Some(anon)) => {
+                    anon.until = later(anon.until, until);
+                    anon.source = merged(anon.source);
+                }
+                _ => list.push(Support {
+                    event,
+                    until,
+                    source,
+                }),
             }
         }
         let after = list.len();
@@ -1571,6 +1861,9 @@ impl<B: Blocklist> BlockTable<B> {
         if self.support.get(&net).is_some_and(|l| l.is_empty()) {
             self.support.remove(&net);
         }
+        // The reasons left may all observe now (ADR-0035): the entry follows. A failed write
+        // stays pending and is retried.
+        let _ = self.reconcile(net, now_ms);
         if own.is_empty() {
             return DetectorRetraction::NotHolding;
         }
@@ -1624,22 +1917,36 @@ impl<B: Blocklist> BlockTable<B> {
         reason: &str,
         now_ms: u64,
     ) -> Result<Added, &'static str> {
-        self.add_claim(net, kind, reason, now_ms, None, None)
+        self.add_claim(net, kind, reason, now_ms, None, DEFAULT_SOURCE, None)
     }
 
     /// A detector's decision (ADR-0019). `event`: the key of its (source, id), so the source
     /// can take it back ([`Self::retract_detection`]); `None` for a reason without an id.
-    /// `requested`: the source's own duration (T2), used within `--block-ttl-max` instead of
-    /// this node's escalation (the source escalated already), and no strike is taken.
-    pub fn add_detection(
+    /// `source`: the source that gave it (ADR-0035); an observing source's reason that finds no
+    /// room is refused (NO_ROOM_FOR_OBSERVE). `requested`: the source's own duration (T2), used
+    /// within `--block-ttl-max` instead of this node's escalation (the source escalated
+    /// already), and no strike is taken.
+    fn add_detection_from(
         &mut self,
         net: IpNet,
         reason: &str,
         now_ms: u64,
         event: Option<[u8; 16]>,
+        source: u8,
         requested: Option<Duration>,
     ) -> Result<Added, &'static str> {
-        self.add_claim(net, ClaimKind::Detector, reason, now_ms, event, requested)
+        if self.mode_of(source) == SourceMode::Observe && self.support_refuses(&canonical(net)) {
+            return Err(NO_ROOM_FOR_OBSERVE);
+        }
+        self.add_claim(
+            net,
+            ClaimKind::Detector,
+            reason,
+            now_ms,
+            event,
+            source,
+            requested,
+        )
     }
 
     /// This node's own effective claims of `kind` on `net`, with their local ends.
@@ -1683,6 +1990,7 @@ impl<B: Blocklist> BlockTable<B> {
             .collect()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn add_claim(
         &mut self,
         net: IpNet,
@@ -1690,6 +1998,7 @@ impl<B: Blocklist> BlockTable<B> {
         reason: &str,
         now_ms: u64,
         event: Option<[u8; 16]>,
+        source: u8,
         requested: Option<Duration>,
     ) -> Result<Added, &'static str> {
         let net = canonical(net);
@@ -1733,7 +2042,7 @@ impl<B: Blocklist> BlockTable<B> {
                 .map(|h| (h.claim.clone(), h.end_local));
             if let Some((claim, end)) = running.filter(|_| enough) {
                 if kind == ClaimKind::Detector {
-                    self.note_support(net, event, new_end);
+                    self.note_support_from(net, event, new_end, source);
                 }
                 if strike_due {
                     self.strike(net, now_ms);
@@ -1756,7 +2065,7 @@ impl<B: Blocklist> BlockTable<B> {
         }
         let claim = self.issue_own(net, kind, reason, now_ms, new_end);
         if kind == ClaimKind::Detector {
-            self.note_support(net, event, new_end);
+            self.note_support_from(net, event, new_end, source);
         }
         // Older own detector claims the new one outlasts are redundant: take them back.
         if kind == ClaimKind::Detector {
@@ -2077,14 +2386,19 @@ impl<B: Blocklist> BlockTable<B> {
         });
         self.refused_count = refused;
         let mut reasons = 0usize;
-        self.support.retain(|_, list| {
+        // A target that lost a reason may now only observe (ADR-0035): its entry is reconciled.
+        let mut touched: Vec<IpNet> = Vec::new();
+        self.support.retain(|net, list| {
+            let before = list.len();
             list.retain(|s| s.until.is_none_or(|u| u > now_ms));
+            if list.len() != before {
+                touched.push(*net);
+            }
             reasons = reasons.saturating_add(list.len());
             !list.is_empty()
         });
         self.support_reasons = reasons;
         // Claims whose local end came are handled once, not on every later tick (R26-06).
-        let mut touched: Vec<IpNet> = Vec::new();
         for h in self.claims.values_mut() {
             if !h.ended && h.until_ms.is_some_and(|u| u <= now_ms) {
                 h.ended = true;
@@ -2213,6 +2527,7 @@ impl<B: Blocklist> BlockTable<B> {
         })
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn active_ips(&self) -> HashSet<IpNet> {
         self.applied.clone()
     }
@@ -2271,6 +2586,9 @@ impl<B: Blocklist> BlockTable<B> {
     fn shared(&self, id: &ClaimId, h: &Held, now_ms: u64) -> bool {
         (self.share_own || h.claim.issuer != self.node_id)
             && h.claim.kind == ClaimKind::Detector
+            // An own claim only observing sources hold stays here (ADR-0035), as every own
+            // claim of a node in observe does (ADR-0018).
+            && !(h.claim.issuer == self.node_id && self.observes(&h.net, now_ms))
             && h.live(now_ms)
             && !self
                 .retractions
@@ -2404,24 +2722,32 @@ impl<B: Blocklist> BlockTable<B> {
             .filter(|(_, seen)| now_ms.saturating_sub(*seen) <= ms(EVENT_MEMORY))
             .map(|(key, seen)| (crate::p2p::to_hex(key), self.to_wall(*seen)))
             .collect();
-        let support: Vec<(String, SavedReasons)> = self
-            .support
-            .iter()
-            .map(|(net, list)| {
-                let reasons = list
-                    .iter()
-                    .filter(|s| s.until.is_none_or(|u| u > now_ms))
-                    .map(|s| {
-                        (
-                            s.event.map(|k| crate::p2p::to_hex(&k)),
-                            s.until.map(|u| self.to_wall(u)),
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                (show(net), reasons)
-            })
-            .filter(|(_, reasons)| !reasons.is_empty())
-            .collect();
+        let mut support: Vec<(String, SavedReasons)> = Vec::new();
+        let mut support_sources: Vec<(String, Vec<u8>)> = Vec::new();
+        for (net, list) in &self.support {
+            let live: Vec<&Support> = list
+                .iter()
+                .filter(|s| s.until.is_none_or(|u| u > now_ms))
+                .collect();
+            if live.is_empty() {
+                continue;
+            }
+            let target = show(net);
+            // ADR-0035: the source of each reason, only for a target with a told-apart one.
+            if live.iter().any(|s| s.source != DEFAULT_SOURCE) {
+                support_sources.push((target.clone(), live.iter().map(|s| s.source).collect()));
+            }
+            let reasons = live
+                .iter()
+                .map(|s| {
+                    (
+                        s.event.map(|k| crate::p2p::to_hex(&k)),
+                        s.until.map(|u| self.to_wall(u)),
+                    )
+                })
+                .collect();
+            support.push((target, reasons));
+        }
         Persisted {
             schema: STATE_SCHEMA,
             claims,
@@ -2430,6 +2756,8 @@ impl<B: Blocklist> BlockTable<B> {
             peer_ends,
             events,
             support,
+            sources: self.sources.iter().map(|(name, _)| name.clone()).collect(),
+            support_sources,
             saved_ms: Some(self.to_wall(now_ms)),
             mesh_floors: Vec::new(),
         }
@@ -2479,11 +2807,26 @@ impl<B: Blocklist> BlockTable<B> {
             self.events.insert(key, seen);
             self.event_order.push_back((key, seen));
         }
+        // ADR-0035: a saved source index names a saved source; it takes this table's index for
+        // that name (DEFAULT_SOURCE past MAX_SOURCE_NAMES, or for an index naming nothing).
+        let saved_index: Vec<u8> = state
+            .sources
+            .iter()
+            .take(MAX_SOURCE_NAMES)
+            .map(|name| self.source_index(name))
+            .collect();
+        let mut sources_of: HashMap<String, Vec<u8>> = state.support_sources.into_iter().collect();
         for (target, reasons) in state.support {
             let Some(net) = parse_target(&target) else {
                 continue;
             };
-            for (event, until) in reasons {
+            let sources = sources_of.remove(&target).unwrap_or_default();
+            for (position, (event, until)) in reasons.into_iter().enumerate() {
+                let source = sources
+                    .get(position)
+                    .and_then(|i| saved_index.get(usize::from(*i)))
+                    .copied()
+                    .unwrap_or(DEFAULT_SOURCE);
                 let event = match event.map(|hex| crate::p2p::from_hex(&hex)) {
                     None => None,
                     Some(Ok(bytes)) => match <[u8; 16]>::try_from(bytes.as_slice()) {
@@ -2502,7 +2845,7 @@ impl<B: Blocklist> BlockTable<B> {
                         dropped.support += 1;
                         continue;
                     }
-                    self.note_support(net, event, until);
+                    self.note_support_from(net, event, until, source);
                 }
             }
         }
@@ -2635,6 +2978,17 @@ impl Watermark {
 /// The kernel side of the table: one entry per blocked network.
 pub trait Blocklist {
     fn add(&mut self, net: IpNet) -> Result<(), MapError>;
+    /// Adds the entry for `net`, observing (ADR-0035) or dropping. A list that cannot tell the
+    /// two apart adds a dropping entry.
+    fn add_observing(&mut self, net: IpNet, observe: bool) -> Result<(), MapError> {
+        let _ = observe;
+        self.add(net)
+    }
+    /// Turns the entry for `net` to observing or dropping in place, keeping its counter.
+    fn set_observing(&mut self, net: IpNet, observe: bool) -> Result<(), MapError> {
+        let _ = (net, observe);
+        Ok(())
+    }
     fn delete(&mut self, net: IpNet) -> Result<(), MapError>;
     /// Packets the entry for `net` has dropped so far (the XDP program counts them in the
     /// entry's value); `None` if it cannot be read.
@@ -2680,8 +3034,40 @@ impl KernelBlocklist {
     }
 }
 
+impl KernelBlocklist {
+    /// Writes the entry's value: its counter slot, with OBSERVE_ENTRY when it only observes.
+    fn write(&mut self, net: IpNet, slot: u32, observe: bool) -> Result<(), MapError> {
+        let value = if observe {
+            slot | common::OBSERVE_ENTRY
+        } else {
+            slot
+        };
+        match net {
+            IpNet::V4(n) => self.v4.insert(
+                &Key::new(n.prefix_len() as u32, n.network().octets()),
+                value,
+                0,
+            ),
+            IpNet::V6(n) => self.v6.insert(
+                &Key::new(n.prefix_len() as u32, n.network().octets()),
+                value,
+                0,
+            ),
+        }
+    }
+}
+
 impl Blocklist for KernelBlocklist {
     fn add(&mut self, net: IpNet) -> Result<(), MapError> {
+        self.add_observing(net, false)
+    }
+
+    fn set_observing(&mut self, net: IpNet, observe: bool) -> Result<(), MapError> {
+        let slot = *self.slot_of.get(&net).ok_or(MapError::KeyNotFound)?;
+        self.write(net, slot, observe)
+    }
+
+    fn add_observing(&mut self, net: IpNet, observe: bool) -> Result<(), MapError> {
         let slot = match self.slot_of.get(&net) {
             Some(slot) => *slot,
             None => self.free_slots.pop().ok_or(MapError::OutOfBounds {
@@ -2689,18 +3075,9 @@ impl Blocklist for KernelBlocklist {
                 max_entries: common::BLOCK_HIT_SLOTS,
             })?,
         };
-        let result = self.zero(slot).and_then(|()| match net {
-            IpNet::V4(n) => self.v4.insert(
-                &Key::new(n.prefix_len() as u32, n.network().octets()),
-                slot,
-                0,
-            ),
-            IpNet::V6(n) => self.v6.insert(
-                &Key::new(n.prefix_len() as u32, n.network().octets()),
-                slot,
-                0,
-            ),
-        });
+        let result = self
+            .zero(slot)
+            .and_then(|()| self.write(net, slot, observe));
         match result {
             Ok(()) => {
                 self.slot_of.insert(net, slot);
@@ -3383,14 +3760,16 @@ mod tests {
                     cause: "detector: test".into(),
                     hits: Some(42),
                     applied_ms: T0,
-                    removed_ms: T0 + 11 * S
+                    removed_ms: T0 + 11 * S,
+                    modes: EntryModes::default().with(false),
                 },
                 Outcome {
                     net: idle,
                     cause: "detector: test".into(),
                     hits: Some(0),
                     applied_ms: T0,
-                    removed_ms: expired_at
+                    removed_ms: expired_at,
+                    modes: EntryModes::default().with(false),
                 },
             ]
         );
@@ -7093,5 +7472,516 @@ mod tests {
         assert!(suspended.is_empty());
         let (unblocked, suspended) = t.recheck_suspending(|net| net != b, T0 + 3 * S);
         assert_eq!((unblocked, suspended), (vec![b], vec![b]));
+    }
+}
+
+/// Per-source enforcement (ADR-0035): an observing source's blocks observe in the kernel and act
+/// nowhere else, a dropping source's act, and the two kept apart across merges and restarts.
+#[cfg(test)]
+mod source_mode_tests {
+    use super::*;
+
+    const SM_POLICY: TtlPolicy = TtlPolicy {
+        base: Duration::from_secs(60),
+        max: Duration::from_secs(600),
+    };
+    const SM_T0: u64 = 1_000_000_000;
+    const SM_S: u64 = 1000;
+    const SM_NODE: u64 = 1;
+
+    /// A kernel map stand-in that remembers whether each entry observes.
+    #[derive(Default)]
+    struct SmModeLists {
+        sm_entries: HashMap<IpNet, bool>,
+        hits: HashMap<IpNet, u64>,
+        /// Entries rewritten in place.
+        rewrites: usize,
+    }
+
+    impl Blocklist for SmModeLists {
+        fn add(&mut self, sm_net: IpNet) -> Result<(), MapError> {
+            self.add_observing(sm_net, false)
+        }
+        fn add_observing(&mut self, sm_net: IpNet, observe: bool) -> Result<(), MapError> {
+            self.sm_entries.insert(sm_net, observe);
+            Ok(())
+        }
+        fn set_observing(&mut self, sm_net: IpNet, observe: bool) -> Result<(), MapError> {
+            match self.sm_entries.get_mut(&sm_net) {
+                Some(o) => {
+                    *o = observe;
+                    self.rewrites += 1;
+                    Ok(())
+                }
+                None => Err(MapError::KeyNotFound),
+            }
+        }
+        fn delete(&mut self, sm_net: IpNet) -> Result<(), MapError> {
+            self.sm_entries
+                .remove(&sm_net)
+                .map(|_| ())
+                .ok_or(MapError::KeyNotFound)
+        }
+        fn hits(&self, sm_net: IpNet) -> Option<u64> {
+            self.sm_entries
+                .contains_key(&sm_net)
+                .then(|| self.hits.get(&sm_net).copied().unwrap_or(0))
+        }
+    }
+
+    fn sm_net(s: &str) -> IpNet {
+        parse_target(s).unwrap()
+    }
+
+    /// A table whose `ids` source observes and every other source drops.
+    fn sm_moded() -> BlockTable<SmModeLists> {
+        let mut t = BlockTable::with_lists(SmModeLists::default(), SM_POLICY, SM_NODE);
+        t.set_source_modes(&[("ids".into(), SourceMode::Observe)], SourceMode::Drop)
+            .unwrap();
+        t
+    }
+
+    fn sm_signal(
+        t: &mut BlockTable<SmModeLists>,
+        source: &str,
+        id: Option<&str>,
+        target: &str,
+        now: u64,
+        ttl_secs: u64,
+    ) -> Detected {
+        t.detect_from(
+            sm_net(target),
+            "test",
+            now,
+            Some(source),
+            id.map(|id| (source, id)),
+            Some(Duration::from_secs(ttl_secs)),
+        )
+    }
+
+    fn sm_observing(t: &BlockTable<SmModeLists>, target: &str) -> Option<bool> {
+        t.lists.sm_entries.get(&sm_net(target)).copied()
+    }
+
+    #[test]
+    fn a_target_only_an_observing_source_holds_observes_in_the_kernel() {
+        let mut t = sm_moded();
+        assert!(matches!(
+            sm_signal(&mut t, "ids", Some("1"), "203.0.113.7", SM_T0, 300),
+            Detected::Added(_)
+        ));
+        assert_eq!(sm_observing(&t, "203.0.113.7"), Some(true));
+        assert!(t.observes_target(sm_net("203.0.113.7"), SM_T0));
+        assert!(
+            t.acting_ips().is_empty(),
+            "FlowSpec announces no sm_observing entry"
+        );
+        sm_signal(&mut t, "crowdsec", Some("2"), "203.0.113.8", SM_T0, 300);
+        assert_eq!(sm_observing(&t, "203.0.113.8"), Some(false));
+        assert_eq!(t.acting_ips(), HashSet::from([sm_net("203.0.113.8")]));
+    }
+
+    #[test]
+    fn a_dropping_source_joining_makes_the_entry_drop_and_its_end_observe_again() {
+        let mut t = sm_moded();
+        sm_signal(&mut t, "ids", Some("1"), "203.0.113.7", SM_T0, 600);
+        sm_signal(
+            &mut t,
+            "crowdsec",
+            Some("2"),
+            "203.0.113.7",
+            SM_T0 + SM_S,
+            60,
+        );
+        assert_eq!(sm_observing(&t, "203.0.113.7"), Some(false));
+        t.tick(SM_T0 + 62 * SM_S);
+        assert_eq!(
+            sm_observing(&t, "203.0.113.7"),
+            Some(true),
+            "the dropping reason ended; only the sm_observing one holds"
+        );
+        // A retraction of the dropping source's event has the same effect.
+        sm_signal(
+            &mut t,
+            "crowdsec",
+            Some("3"),
+            "203.0.113.7",
+            SM_T0 + 63 * SM_S,
+            60,
+        );
+        assert_eq!(sm_observing(&t, "203.0.113.7"), Some(false));
+        t.retract_detection("crowdsec", "3", sm_net("203.0.113.7"), SM_T0 + 64 * SM_S);
+        assert_eq!(sm_observing(&t, "203.0.113.7"), Some(true));
+    }
+
+    #[test]
+    fn an_operator_ban_on_an_observed_target_drops() {
+        let mut t = sm_moded();
+        sm_signal(&mut t, "ids", Some("1"), "203.0.113.7", SM_T0, 600);
+        t.add_local(
+            sm_net("203.0.113.7"),
+            ClaimKind::Operator,
+            "ban",
+            SM_T0 + SM_S,
+        )
+        .unwrap();
+        assert_eq!(sm_observing(&t, "203.0.113.7"), Some(false));
+    }
+
+    #[test]
+    fn an_own_claim_only_observing_sources_hold_is_not_offered_to_the_mesh() {
+        let mut t = sm_moded();
+        let empty = t.digest(SM_T0);
+        sm_signal(&mut t, "ids", Some("1"), "203.0.113.7", SM_T0, 600);
+        assert!(t.snapshot(SM_T0 + SM_S).0.is_empty());
+        assert_eq!(t.digest(SM_T0 + SM_S), empty);
+        sm_signal(
+            &mut t,
+            "crowdsec",
+            Some("2"),
+            "203.0.113.7",
+            SM_T0 + 2 * SM_S,
+            600,
+        );
+        assert_eq!(
+            t.snapshot(SM_T0 + 3 * SM_S).0.len(),
+            1,
+            "a dropping source joined"
+        );
+        assert_ne!(t.digest(SM_T0 + 3 * SM_S), empty);
+    }
+
+    #[test]
+    fn an_observing_sources_signal_that_finds_no_room_is_refused() {
+        let mut t = sm_moded();
+        t.support_reasons = MAX_SUPPORT_REASONS;
+        let out = sm_signal(&mut t, "ids", Some("1"), "203.0.113.7", SM_T0, 600);
+        assert!(matches!(out, Detected::Refused(why) if why == NO_ROOM_FOR_OBSERVE));
+        assert!(t.lists.sm_entries.is_empty());
+        // A dropping source's block still stands without its reason, as before ADR-0035.
+        let out = sm_signal(&mut t, "crowdsec", Some("2"), "203.0.113.7", SM_T0, 600);
+        assert!(matches!(out, Detected::Added(_)));
+        assert_eq!(sm_observing(&t, "203.0.113.7"), Some(false));
+    }
+
+    #[test]
+    fn a_shared_slot_keeps_the_dropping_source() {
+        let mut t = sm_moded();
+        // Reasons without an event id share the target's anonymous slot.
+        sm_signal(&mut t, "ids", None, "203.0.113.7", SM_T0, 600);
+        assert_eq!(sm_observing(&t, "203.0.113.7"), Some(true));
+        sm_signal(&mut t, "crowdsec", None, "203.0.113.7", SM_T0 + SM_S, 600);
+        assert_eq!(sm_observing(&t, "203.0.113.7"), Some(false));
+        sm_signal(&mut t, "ids", None, "203.0.113.7", SM_T0 + 2 * SM_S, 600);
+        assert_eq!(
+            sm_observing(&t, "203.0.113.7"),
+            Some(false),
+            "an sm_observing reason merged into the slot does not make it observe"
+        );
+    }
+
+    #[test]
+    fn reason_sources_survive_a_restart_and_unsourced_reasons_take_the_default() {
+        let mut t = sm_moded();
+        sm_signal(&mut t, "ids", Some("1"), "203.0.113.7", SM_T0, 600);
+        sm_signal(&mut t, "crowdsec", Some("2"), "203.0.113.8", SM_T0, 600);
+        let saved = t.take_persisted(SM_T0 + SM_S);
+        let mut back = sm_moded();
+        back.restore(
+            sm_parse_state(&serde_json::to_vec(&saved).unwrap()),
+            |_| true,
+            SM_T0 + 2 * SM_S,
+        );
+        assert_eq!(sm_observing(&back, "203.0.113.7"), Some(true));
+        assert_eq!(sm_observing(&back, "203.0.113.8"), Some(false));
+        // A file written before sources were kept: every reason is the default source's.
+        let mut old = saved;
+        old.sources.clear();
+        old.support_sources.clear();
+        let mut back = BlockTable::with_lists(SmModeLists::default(), SM_POLICY, SM_NODE);
+        back.set_source_modes(&[("ids".into(), SourceMode::Drop)], SourceMode::Observe)
+            .unwrap();
+        back.restore(old, |_| true, SM_T0 + 2 * SM_S);
+        assert_eq!(sm_observing(&back, "203.0.113.7"), Some(true));
+        assert_eq!(sm_observing(&back, "203.0.113.8"), Some(true));
+    }
+
+    fn sm_parse_state(bytes: &[u8]) -> Persisted {
+        crate::state_input::parse(bytes).unwrap()
+    }
+
+    #[test]
+    fn source_names_are_bounded_and_later_ones_take_the_default_mode() {
+        let mut t = BlockTable::with_lists(SmModeLists::default(), SM_POLICY, SM_NODE);
+        t.set_source_modes(&[], SourceMode::Observe).unwrap();
+        for i in 0..MAX_SOURCE_NAMES {
+            assert_eq!(usize::from(t.source_index(&format!("s{i}"))), i);
+        }
+        assert_eq!(t.source_index("one-too-many"), DEFAULT_SOURCE);
+        let named: Vec<(String, SourceMode)> = (0..=MAX_SOURCE_NAMES)
+            .map(|i| (format!("n{i}"), SourceMode::Drop))
+            .collect();
+        assert!(t.set_source_modes(&named, SourceMode::Drop).is_err());
+        assert!(t
+            .set_source_modes(
+                &[
+                    ("a".into(), SourceMode::Drop),
+                    ("a".into(), SourceMode::Observe)
+                ],
+                SourceMode::Drop
+            )
+            .is_err());
+    }
+
+    #[test]
+    fn an_outcome_says_whether_its_entry_observed_dropped_or_both() {
+        let mut t = sm_moded();
+        sm_signal(&mut t, "ids", Some("1"), "203.0.113.7", SM_T0, 60);
+        sm_signal(&mut t, "crowdsec", Some("2"), "203.0.113.8", SM_T0, 60);
+        sm_signal(&mut t, "ids", Some("3"), "203.0.113.9", SM_T0, 60);
+        sm_signal(&mut t, "crowdsec", Some("4"), "203.0.113.9", SM_T0, 30);
+        t.tick(SM_T0 + 31 * SM_S);
+        t.tick(SM_T0 + 61 * SM_S);
+        let (outcomes, _) = t.take_outcomes();
+        let mut got: Vec<(String, &str)> = outcomes
+            .iter()
+            .map(|o| (show(&o.net), o.modes.label()))
+            .collect();
+        got.sort();
+        assert_eq!(
+            got,
+            vec![
+                ("203.0.113.7".to_string(), "observe"),
+                ("203.0.113.8".to_string(), "drop"),
+                ("203.0.113.9".to_string(), "mixed"),
+            ]
+        );
+    }
+
+    fn sm_names(t: &BlockTable<SmModeLists>) -> Vec<&str> {
+        t.sources.iter().map(|(n, _)| n.as_str()).collect()
+    }
+
+    fn sm_reasons(t: &BlockTable<SmModeLists>, target: &str) -> Vec<(bool, u8)> {
+        t.support
+            .get(&sm_net(target))
+            .map(|l| l.iter().map(|s| (s.event.is_some(), s.source)).collect())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn setting_modes_keeps_the_sources_seen_and_their_reasons() {
+        let full: Vec<(String, SourceMode)> = (0..MAX_SOURCE_NAMES)
+            .map(|i| (format!("n{i}"), SourceMode::Drop))
+            .collect();
+        let mut t = BlockTable::with_lists(SmModeLists::default(), SM_POLICY, SM_NODE);
+        assert!(
+            t.set_source_modes(&full, SourceMode::Drop).is_ok(),
+            "exactly the bound"
+        );
+        // A source seen in a signal, in the default mode (observe), then the modes set again.
+        let mut t = BlockTable::with_lists(SmModeLists::default(), SM_POLICY, SM_NODE);
+        t.set_source_modes(&[], SourceMode::Observe).unwrap();
+        sm_signal(&mut t, "x", Some("1"), "203.0.113.7", SM_T0, 600);
+        t.set_source_modes(&[("ids".into(), SourceMode::Drop)], SourceMode::Observe)
+            .unwrap();
+        assert_eq!(sm_names(&t), ["ids", "x"]);
+        assert!(
+            t.observes_target(sm_net("203.0.113.7"), SM_T0 + SM_S),
+            "x's reason kept x's mode"
+        );
+        // Named now: no second entry, and its sm_reasons take the new mode.
+        t.set_source_modes(&[("x".into(), SourceMode::Drop)], SourceMode::Observe)
+            .unwrap();
+        assert_eq!(sm_names(&t), ["x", "ids"]);
+        assert!(!t.observes_target(sm_net("203.0.113.7"), SM_T0 + SM_S));
+        // No room left: x is no longer told apart; its reason is the default source's.
+        t.set_source_modes(&full, SourceMode::Observe).unwrap();
+        assert_eq!(t.sources.len(), MAX_SOURCE_NAMES);
+        assert!(!sm_names(&t).contains(&"x"));
+        assert_eq!(sm_reasons(&t, "203.0.113.7"), vec![(true, DEFAULT_SOURCE)]);
+        assert!(t.observes_target(sm_net("203.0.113.7"), SM_T0 + SM_S));
+    }
+
+    #[test]
+    fn a_reason_ending_now_no_longer_holds_or_is_saved() {
+        let mut t = sm_moded();
+        sm_signal(&mut t, "ids", Some("1"), "203.0.113.7", SM_T0, 600);
+        sm_signal(&mut t, "crowdsec", Some("2"), "203.0.113.7", SM_T0, 60);
+        let end = SM_T0 + 60 * SM_S;
+        assert!(!t.observes_target(sm_net("203.0.113.7"), end - 1));
+        assert!(t.observes_target(sm_net("203.0.113.7"), end));
+        let saved = t.take_persisted(end);
+        assert_eq!(saved.support.len(), 1);
+        assert_eq!(saved.support[0].1.len(), 1, "the ended reason is not saved");
+        assert_eq!(saved.support_sources, vec![("203.0.113.7".into(), vec![0])]);
+    }
+
+    #[test]
+    fn an_unchanged_mode_is_not_rewritten() {
+        let mut t = sm_moded();
+        sm_signal(&mut t, "ids", Some("1"), "203.0.113.7", SM_T0, 600);
+        sm_signal(&mut t, "ids", Some("2"), "203.0.113.7", SM_T0 + SM_S, 600);
+        sm_signal(&mut t, "crowdsec", Some("3"), "203.0.113.8", SM_T0, 600);
+        sm_signal(
+            &mut t,
+            "crowdsec",
+            Some("4"),
+            "203.0.113.8",
+            SM_T0 + SM_S,
+            600,
+        );
+        assert_eq!(t.lists.rewrites, 0);
+        sm_signal(
+            &mut t,
+            "crowdsec",
+            Some("5"),
+            "203.0.113.7",
+            SM_T0 + 2 * SM_S,
+            600,
+        );
+        assert_eq!(t.lists.rewrites, 1);
+    }
+
+    #[test]
+    fn an_unnamed_reason_in_a_dropping_default_turns_a_shared_slot_to_drop() {
+        let mut t = sm_moded(); // ids observes, the default drops
+        sm_signal(&mut t, "ids", None, "203.0.113.7", SM_T0, 600);
+        t.detect_from(
+            sm_net("203.0.113.7"),
+            "x",
+            SM_T0 + SM_S,
+            None,
+            None,
+            Some(Duration::from_secs(600)),
+        );
+        assert_eq!(sm_reasons(&t, "203.0.113.7"), vec![(false, DEFAULT_SOURCE)]);
+        assert_eq!(sm_observing(&t, "203.0.113.7"), Some(false));
+    }
+
+    #[test]
+    fn a_shared_slot_of_two_observing_sources_keeps_the_first() {
+        let mut t = BlockTable::with_lists(SmModeLists::default(), SM_POLICY, SM_NODE);
+        t.set_source_modes(
+            &[
+                ("ids".into(), SourceMode::Observe),
+                ("ids2".into(), SourceMode::Observe),
+            ],
+            SourceMode::Drop,
+        )
+        .unwrap();
+        sm_signal(&mut t, "ids", None, "203.0.113.7", SM_T0, 600);
+        sm_signal(&mut t, "ids2", None, "203.0.113.7", SM_T0 + SM_S, 600);
+        assert_eq!(
+            sm_reasons(&t, "203.0.113.7"),
+            vec![(false, 0)],
+            "one anonymous slot"
+        );
+    }
+
+    #[test]
+    fn a_dropping_reason_pushed_into_the_anonymous_slot_keeps_it_dropping() {
+        let mut t = sm_moded();
+        let target = "203.0.113.7";
+        sm_signal(&mut t, "crowdsec", Some("c"), target, SM_T0, 60); // ends first
+        sm_signal(&mut t, "ids", None, target, SM_T0 + SM_S, 600); // the anonymous slot
+        for i in 1..=MAX_SUPPORT_PER_TARGET - 2 {
+            sm_signal(
+                &mut t,
+                "ids",
+                Some(&i.to_string()),
+                target,
+                SM_T0 + SM_S,
+                600,
+            );
+        }
+        assert_eq!(sm_reasons(&t, target).len(), MAX_SUPPORT_PER_TARGET);
+        assert_eq!(sm_observing(&t, target), Some(false));
+        sm_signal(&mut t, "ids", Some("last"), target, SM_T0 + 2 * SM_S, 600);
+        let list = sm_reasons(&t, target);
+        assert_eq!(list.len(), MAX_SUPPORT_PER_TARGET);
+        assert!(
+            list.contains(&(false, 1)),
+            "crowdsec's evicted reason holds in the anonymous slot: {list:?}"
+        );
+        assert_eq!(sm_observing(&t, target), Some(false));
+    }
+
+    #[test]
+    fn an_observing_reason_pushed_into_an_observing_anonymous_slot_leaves_its_source() {
+        let mut t = BlockTable::with_lists(SmModeLists::default(), SM_POLICY, SM_NODE);
+        t.set_source_modes(
+            &[
+                ("ids".into(), SourceMode::Observe),
+                ("ids2".into(), SourceMode::Observe),
+            ],
+            SourceMode::Drop,
+        )
+        .unwrap();
+        let target = "203.0.113.7";
+        sm_signal(&mut t, "ids2", Some("c"), target, SM_T0, 60); // ends first
+        sm_signal(&mut t, "ids", None, target, SM_T0 + SM_S, 600); // the anonymous slot
+        for i in 1..=MAX_SUPPORT_PER_TARGET - 1 {
+            sm_signal(
+                &mut t,
+                "ids",
+                Some(&i.to_string()),
+                target,
+                SM_T0 + SM_S,
+                600,
+            );
+        }
+        assert!(sm_reasons(&t, target).contains(&(false, 0)));
+        assert!(!sm_reasons(&t, target).contains(&(false, 1)));
+    }
+
+    #[test]
+    fn this_nodes_claim_is_offered_only_while_a_dropping_source_holds_it() {
+        let mut t = sm_moded();
+        sm_signal(&mut t, "ids", Some("1"), "203.0.113.7", SM_T0, 600);
+        assert!(!t.offers_own(sm_net("203.0.113.7"), SM_T0 + SM_S));
+        sm_signal(
+            &mut t,
+            "crowdsec",
+            Some("2"),
+            "203.0.113.7",
+            SM_T0 + SM_S,
+            600,
+        );
+        assert!(t.offers_own(sm_net("203.0.113.7"), SM_T0 + 2 * SM_S));
+        t.set_share_own(false);
+        assert!(!t.offers_own(sm_net("203.0.113.7"), SM_T0 + 2 * SM_S));
+    }
+
+    #[test]
+    fn an_unnamed_reason_on_a_full_target_joins_the_slot_its_eviction_made() {
+        let mut t = sm_moded();
+        let target = "203.0.113.7";
+        for i in 1..=MAX_SUPPORT_PER_TARGET {
+            sm_signal(
+                &mut t,
+                "crowdsec",
+                Some(&i.to_string()),
+                target,
+                SM_T0,
+                60 + i as u64,
+            );
+        }
+        assert!(sm_reasons(&t, target).iter().all(|(id, _)| *id));
+        sm_signal(&mut t, "ids", None, target, SM_T0 + SM_S, 600);
+        let list = sm_reasons(&t, target);
+        // Eviction makes room by turning the earliest-ending sm_reasons into the anonymous slot;
+        // the new reason joins that slot instead of adding a second one.
+        assert_eq!(list.len(), MAX_SUPPORT_PER_TARGET - 1, "{list:?}");
+        assert_eq!(
+            list.iter().filter(|(id, _)| !id).count(),
+            1,
+            "one anonymous slot"
+        );
+        assert_eq!(
+            sm_observing(&t, target),
+            Some(false),
+            "it keeps the dropping source"
+        );
     }
 }

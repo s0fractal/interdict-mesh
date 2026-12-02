@@ -603,6 +603,16 @@ struct Args {
     #[arg(long, value_enum, default_value = "drop")]
     enforce: Enforce,
 
+    /// One detector source's mode, `NAME=observe` or `NAME=drop` (ADR-0035), repeatable, at
+    /// most 16 names. A block only observing sources hold lets its packets pass and counts
+    /// them, and stays off the mesh and FlowSpec. `--enforce observe` overrides every source.
+    #[arg(long = "source-mode", value_parser = parse_source_mode)]
+    source_mode: Vec<(String, Enforce)>,
+
+    /// The mode of every source `--source-mode` does not name (ADR-0035).
+    #[arg(long, value_enum, default_value = "drop")]
+    source_mode_default: Enforce,
+
     /// Rotate the audit log when it reaches this size (bytes); 0 disables rotation.
     #[arg(long, default_value = "104857600")]
     audit_max_bytes: u64,
@@ -665,6 +675,65 @@ const PROTECTED_REFRESH: Duration = Duration::from_secs(2);
 enum Enforce {
     Drop,
     Observe,
+}
+
+/// Whether `--enforce` makes every block only observe (ADR-0018).
+fn observes_everything(enforce: Enforce) -> bool {
+    enforce == Enforce::Observe
+}
+
+impl Enforce {
+    fn source_mode(self) -> block_table::SourceMode {
+        match self {
+            Self::Drop => block_table::SourceMode::Drop,
+            Self::Observe => block_table::SourceMode::Observe,
+        }
+    }
+}
+
+/// `NAME=observe|drop` (ADR-0035): NAME is a source as an adapter names it (1 to 64 bytes of
+/// letters, digits, `.`, `_`, `-`), and not `other`, the label of sources past the bound.
+fn parse_source_mode(text: &str) -> Result<(String, Enforce), String> {
+    let (name, mode) = text
+        .split_once('=')
+        .ok_or_else(|| format!("{text:?}: expected NAME=observe or NAME=drop"))?;
+    let plain = !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-');
+    if !plain || name == "other" {
+        return Err(format!("{name:?} is not a source name"));
+    }
+    let mode = match mode {
+        "observe" => Enforce::Observe,
+        "drop" => Enforce::Drop,
+        _ => return Err(format!("{mode:?}: the mode is observe or drop")),
+    };
+    Ok((name.to_string(), mode))
+}
+
+/// What a removed block did, for its BLOCK_OUTCOME (ADR-0035): a node in observe dropped
+/// nothing, whatever its sources' modes.
+fn outcome_mode(observe_node: bool, modes: block_table::EntryModes) -> &'static str {
+    if observe_node {
+        "observe"
+    } else {
+        modes.label()
+    }
+}
+
+/// The audit records of the configured source modes (ADR-0035), the default last.
+fn source_mode_records(named: &[(String, Enforce)], default: Enforce) -> Vec<String> {
+    let label = |m: Enforce| m.source_mode().label();
+    named
+        .iter()
+        .map(|(name, mode)| format!("SOURCE_MODE|Source:{}|Mode:{}", name, label(*mode)))
+        .chain(std::iter::once(format!(
+            "SOURCE_MODE|Source:*|Mode:{}",
+            label(default)
+        )))
+        .collect()
 }
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
@@ -1066,8 +1135,11 @@ async fn enforce_block_local<B: block_table::Blocklist>(
     }
     // One step under the table lock (event, strike and claim together, so no state save sees
     // one without the others); the same step audit replay takes (ADR-0016).
-    let detected = table.detect(ip, reason, now, event, requested);
-    let shares_own = table.shares_own();
+    let was_observing = table.observes_target(ip, now);
+    let detected = table.detect_from(ip, reason, now, Some(source), event, requested);
+    // An own claim only observing sources hold stays off the mesh (ADR-0035); one a dropping
+    // source joins now is offered then, though it is not new.
+    let shares_own = table.offers_own(ip, now);
     let added = match detected {
         block_table::Detected::Duplicate => {
             // The exact wording is an operator-facing contract (xdp-smoke greps it).
@@ -1137,7 +1209,7 @@ async fn enforce_block_local<B: block_table::Blocklist>(
     drop(table);
     // Mutation and audit submission share one poll. Shutdown may cancel publication or
     // the reply afterwards; a missing ACK is not evidence that the decision was refused.
-    if added.new && shares_own {
+    if (added.new || was_observing) && shares_own {
         let broadcast_cmd = MeshCommand::Claim { claim: added.claim };
         let _ = registry
             .broadcast(&broadcast_cmd, node_id, node_crypto)
@@ -1179,7 +1251,7 @@ fn flowspec_channel<B: block_table::Blocklist>(
     watch::Sender<std::collections::HashSet<IpNet>>,
     watch::Receiver<std::collections::HashSet<IpNet>>,
 ) {
-    watch::channel(blocks.active_ips())
+    watch::channel(blocks.acting_ips())
 }
 
 #[tokio::main]
@@ -1316,6 +1388,9 @@ async fn main() -> Result<(), anyhow::Error> {
             "drop"
         }
     ));
+    for record in source_mode_records(&args.source_mode, args.source_mode_default) {
+        sntl_db.append(record);
+    }
     {
         let map = bpf
             .take_map("TRAP_PORT")
@@ -1424,6 +1499,15 @@ async fn main() -> Result<(), anyhow::Error> {
         table.set_pinned(trust_store.node_ids(), block_table::local_ms());
         // ADR-0018: an observing node keeps its own decisions off the mesh.
         table.set_share_own(args.enforce == Enforce::Drop);
+        // ADR-0035: each source's mode, set before the restore so saved reasons take theirs.
+        let named: Vec<(String, block_table::SourceMode)> = args
+            .source_mode
+            .iter()
+            .map(|(name, mode)| (name.clone(), mode.source_mode()))
+            .collect();
+        table
+            .set_source_modes(&named, args.source_mode_default.source_mode())
+            .map_err(|e| anyhow::anyhow!("--source-mode: {e}"))?;
     }
     let state_file = args
         .state_file
@@ -2224,6 +2308,7 @@ async fn main() -> Result<(), anyhow::Error> {
     };
     let mut last_tick = std::time::Instant::now();
     let mut clock_watch = clock_watch::ClockWatch::default();
+    let observe_node = observes_everything(args.enforce);
 
     loop {
         tokio::select! {
@@ -2268,12 +2353,13 @@ async fn main() -> Result<(), anyhow::Error> {
                     );
                     // Cause last: it is free text (with any '|' replaced, the field separator).
                     sntl_db.append(format!(
-                        "BLOCK_OUTCOME|IP:{}|Dropped:{}|Seconds:{}|Applied:{}|Removed:{}|Cause:{}",
+                        "BLOCK_OUTCOME|IP:{}|Dropped:{}|Seconds:{}|Applied:{}|Removed:{}|Mode:{}|Cause:{}",
                         show(&o.net),
                         hits,
                         seconds,
                         o.applied_ms,
                         o.removed_ms,
+                        outcome_mode(observe_node, o.modes),
                         o.cause.replace('|', "/")
                     ));
                     match o.hits {
@@ -2484,7 +2570,7 @@ async fn main() -> Result<(), anyhow::Error> {
                 snapshot.cluster_storm_engaged = cluster.storm_engaged;
 
                 if flowspec_worker.is_some() {
-                    flowspec::update_wanted(&flowspec_tx, blocks.lock().await.active_ips());
+                    flowspec::update_wanted(&flowspec_tx, blocks.lock().await.acting_ips());
                 }
                 snapshot.sampled_at = Some(std::time::Instant::now());
                 *metrics_snapshot.write().unwrap_or_else(|p| p.into_inner()) = snapshot;
@@ -3965,6 +4051,55 @@ mod tests {
         assert!(
             second.is_err(),
             "two writers would interleave sequence numbers"
+        );
+    }
+}
+
+/// ADR-0035: the `--source-mode` flag and the audit records of the modes.
+#[cfg(test)]
+mod source_mode_flag_tests {
+    use super::*;
+
+    #[test]
+    fn a_source_mode_names_a_source_and_observe_or_drop() {
+        assert_eq!(
+            parse_source_mode("suricata=observe"),
+            Ok(("suricata".to_string(), Enforce::Observe))
+        );
+        assert_eq!(
+            parse_source_mode("crowd.sec_1-x=drop"),
+            Ok(("crowd.sec_1-x".to_string(), Enforce::Drop))
+        );
+        for bad in [
+            "suricata",
+            "=drop",
+            "other=drop",
+            "a b=drop",
+            "suricata=block",
+            &format!("{}=drop", "x".repeat(65)),
+        ] {
+            assert!(parse_source_mode(bad).is_err(), "{bad:?} was accepted");
+        }
+    }
+
+    #[test]
+    fn an_outcome_on_a_node_in_observe_says_observe_whatever_its_entry_did() {
+        let dropped = block_table::EntryModes::default().with(false);
+        assert!(observes_everything(Enforce::Observe));
+        assert!(!observes_everything(Enforce::Drop));
+        assert_eq!(outcome_mode(true, dropped), "observe");
+        assert_eq!(outcome_mode(false, dropped), "drop");
+        assert_eq!(outcome_mode(false, dropped.with(true)), "mixed");
+    }
+
+    #[test]
+    fn each_configured_source_mode_is_recorded_then_the_default() {
+        assert_eq!(
+            source_mode_records(&[("ids".into(), Enforce::Observe)], Enforce::Drop),
+            vec![
+                "SOURCE_MODE|Source:ids|Mode:observe".to_string(),
+                "SOURCE_MODE|Source:*|Mode:drop".to_string(),
+            ]
         );
     }
 }

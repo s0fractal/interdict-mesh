@@ -362,7 +362,7 @@ check "a block that saw no traffic records that it dropped none" \
 # found no audit gap, so the record was late, not lost).
 for _ in $(seq 1 25); do grep -aq "BLOCK_OUTCOME|IP:$OUT_BUSY|" "$WORK/events.sntl" && break; sleep 0.2; done
 check "an outcome names the decision behind the block" \
-    grep -aq "BLOCK_OUTCOME|IP:$OUT_BUSY|Dropped:[0-9]*|Seconds:[0-9]*|Applied:[0-9]*|Removed:[0-9]*|Cause:operator: operator" "$WORK/events.sntl"
+    grep -aq "BLOCK_OUTCOME|IP:$OUT_BUSY|Dropped:[0-9]*|Seconds:[0-9]*|Applied:[0-9]*|Removed:[0-9]*|Mode:drop|Cause:operator: operator" "$WORK/events.sntl"
 check "monitor --outcomes summarises outcomes by cause" bash -c \
     "'$(dirname "$BIN")/monitor' --outcomes '$WORK/events.sntl' | grep -Eq '^ +[0-9]+ +[0-9]+% +[0-9]+ +[0-9]+  operator: '"
 check "outcomes are in the audit log and the metrics" bash -c \
@@ -910,6 +910,24 @@ check "observe mode: what would have been dropped is counted, nothing is dropped
     obs=\$(curl -s http://127.0.0.1:9469/metrics | awk '\$1 ~ /^interdict_xdp_observed_packets_total/ {s += \$2} END {print s + 0}')
     drop=\$(curl -s http://127.0.0.1:9469/metrics | awk '\$1 ~ /^interdict_xdp_dropped_packets_total/ {s += \$2} END {print s + 0}')
     echo \"      observed \$obs, dropped \$drop\"; test \"\$obs\" -ge 2 && test \"\$drop\" = 0"
+stop_orchestrator
+# ADR-0035: one source observes while the others drop. Its block passes the packets it matches
+# and counts them as observed, in the kernel entry itself; a dropping source on the same address
+# makes the entry drop.
+start_orchestrator --xdp-mode native --source-mode smoke-observe=observe
+check "a source's mode is recorded in the audit" \
+    grep -aq 'SOURCE_MODE|Source:smoke-observe|Mode:observe' "$WORK/events.sntl"
+ipc_ack "SIGNAL#so-1:smoke-observe|$ALLOWED_IP|-|observed only" >/dev/null
+check "per-source observe: $ALLOWED_IP, held only by an observing source, is not dropped" \
+    ping_from "$ALLOWED_IP"
+sleep 1.2
+check "per-source observe: what the entry would have dropped is counted, nothing is dropped" bash -c "
+    obs=\$(curl -s http://127.0.0.1:9469/metrics | awk '\$1 ~ /^interdict_xdp_observed_packets_total/ {s += \$2} END {print s + 0}')
+    drop=\$(curl -s http://127.0.0.1:9469/metrics | awk '\$1 ~ /^interdict_xdp_dropped_packets_total/ {s += \$2} END {print s + 0}')
+    echo \"      observed \$obs, dropped \$drop\"; test \"\$obs\" -ge 2 && test \"\$drop\" = 0"
+ipc_ack "SIGNAL#sd-1:smoke-drop|$ALLOWED_IP|-|a dropping source joins" >/dev/null
+check "per-source observe: a dropping source's signal on the same address drops it" \
+    xdp_drop "$ALLOWED_IP" 1
 stop_orchestrator
 start_orchestrator --xdp-mode native
 
