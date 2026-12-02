@@ -44,6 +44,7 @@ mod replay;
 mod shutdown;
 mod signal;
 mod sokol;
+mod source_modes;
 mod state_input;
 mod state_store;
 #[cfg(test)]
@@ -613,6 +614,12 @@ struct Args {
     #[arg(long, value_enum, default_value = "drop")]
     source_mode_default: Enforce,
 
+    /// The per-source mode table the store's compiler writes (ADR-0037), read at start and on
+    /// `RELOAD_SOURCE_MODES`. Its entries override `--source-mode` for the names they list. No
+    /// file at start means none yet; a file that does not read refuses the start.
+    #[arg(long, value_name = "PATH")]
+    source_modes_file: Option<std::path::PathBuf>,
+
     /// Rotate the audit log when it reaches this size (bytes); 0 disables rotation.
     #[arg(long, default_value = "104857600")]
     audit_max_bytes: u64,
@@ -697,12 +704,7 @@ fn parse_source_mode(text: &str) -> Result<(String, Enforce), String> {
     let (name, mode) = text
         .split_once('=')
         .ok_or_else(|| format!("{text:?}: expected NAME=observe or NAME=drop"))?;
-    let plain = !name.is_empty()
-        && name.len() <= 64
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-');
-    if !plain || name == "other" {
+    if !source_modes::is_source_name(name) {
         return Err(format!("{name:?} is not a source name"));
     }
     let mode = match mode {
@@ -1284,6 +1286,21 @@ async fn main() -> Result<(), anyhow::Error> {
         return Ok(());
     }
 
+    // ADR-0037: the compiler's table, read once here, before the kernel is touched; its entries override --source-mode.
+    let file_modes: Vec<source_modes::Entry> = match &args.source_modes_file {
+        None => Vec::new(),
+        Some(path) => match source_modes::read(path) {
+            Ok(Some(entries)) => entries,
+            Ok(None) => {
+                log::warn!(
+                    "[Startup] --source-modes-file {} does not exist yet: --source-mode alone sets the modes",
+                    path.display()
+                );
+                Vec::new()
+            }
+            Err(e) => anyhow::bail!("--source-modes-file: {e}"),
+        },
+    };
     let trust_store = match &args.peers_file {
         Some(path) => TrustStore::load(path)?,
         None => {
@@ -1389,6 +1406,9 @@ async fn main() -> Result<(), anyhow::Error> {
         }
     ));
     for record in source_mode_records(&args.source_mode, args.source_mode_default) {
+        sntl_db.append(record);
+    }
+    for record in source_modes::start_records(&file_modes) {
         sntl_db.append(record);
     }
     {
@@ -1500,14 +1520,21 @@ async fn main() -> Result<(), anyhow::Error> {
         // ADR-0018: an observing node keeps its own decisions off the mesh.
         table.set_share_own(args.enforce == Enforce::Drop);
         // ADR-0035: each source's mode, set before the restore so saved reasons take theirs.
-        let named: Vec<(String, block_table::SourceMode)> = args
+        let cli: Vec<(String, block_table::SourceMode)> = args
             .source_mode
             .iter()
             .map(|(name, mode)| (name.clone(), mode.source_mode()))
             .collect();
+        let named = source_modes::merged(&cli, &file_modes);
         table
             .set_source_modes(&named, args.source_mode_default.source_mode())
-            .map_err(|e| anyhow::anyhow!("--source-mode: {e}"))?;
+            .map_err(|e| anyhow::anyhow!("--source-mode and --source-modes-file: {e}"))?;
+        if let Some(file) = &args.source_modes_file {
+            table.set_modes_config(source_modes::Config {
+                file: file.clone(),
+                cli,
+            });
+        }
     }
     let state_file = args
         .state_file

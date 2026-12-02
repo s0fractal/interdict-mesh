@@ -929,6 +929,35 @@ ipc_ack "SIGNAL#sd-1:smoke-drop|$ALLOWED_IP|-|a dropping source joins" >/dev/nul
 check "per-source observe: a dropping source's signal on the same address drops it" \
     xdp_drop "$ALLOWED_IP" 1
 stop_orchestrator
+# ADR-0037: the store's compiler switches a source at run time. Its table (--source-modes-file)
+# says observe at start; rewritten to drop, RELOAD_SOURCE_MODES makes the live entry drop at
+# once, recorded with the compiler's cause. A table that does not read changes nothing.
+MODES_FILE="$WORK/source-modes.json"
+modes_table() {   # modes_table <mode> <cause>
+    printf '{"format":"interdict-source-modes/1","sources":[{"source":"smoke-switch","mode":"%s","cause":"%s"}]}\n' \
+        "$1" "$2" >"$MODES_FILE"
+}
+modes_table observe "compiler: smoke start"
+start_orchestrator --xdp-mode native --source-modes-file "$MODES_FILE"
+check "the compiler's table is read at start and recorded with its cause" \
+    grep -aq 'SOURCE_MODE|Source:smoke-switch|Mode:observe|Cause:compiler: smoke start' "$WORK/events.sntl"
+ipc_ack "SIGNAL#ss-1:smoke-switch|$ALLOWED_IP|-|switched at run time" >/dev/null
+check "run-time switch: $ALLOWED_IP, held by a source in observe, is not dropped" ping_from "$ALLOWED_IP"
+modes_table drop "compiler: smoke eligible"
+check "run-time switch: RELOAD_SOURCE_MODES answers one change" \
+    bash -c "printf 'RELOAD_SOURCE_MODES\\n' | nc -U -q1 '$WORK/control.sock' | grep -q '^OK 1 source modes changed'"
+check "run-time switch: the live entry of $ALLOWED_IP drops at once" xdp_drop "$ALLOWED_IP" 1
+check "run-time switch: recorded with the compiler's cause" \
+    grep -aq 'SOURCE_MODE|Source:smoke-switch|Mode:drop|Cause:compiler: smoke eligible' "$WORK/events.sntl"
+printf '{"format":"interdict-source-modes/1","sources":[' >"$MODES_FILE"
+check "run-time switch: a table that does not read is refused and the modes are kept" \
+    bash -c "printf 'RELOAD_SOURCE_MODES\\n' | nc -U -q1 '$WORK/control.sock' | grep -q '^ERR .*previous source modes kept'"
+check "run-time switch: $ALLOWED_IP still drops" xdp_drop "$ALLOWED_IP" 1
+stop_orchestrator
+check "a table that does not read refuses the start" bash -c "
+    ! timeout 20 '$BIN' --interface '$HOST_IF' --db-path '$WORK/refused.sntl' --key-file '$WORK/node.key' \
+        --control-socket '$WORK/refused.sock' --source-modes-file '$MODES_FILE' >'$WORK/refused.log' 2>&1 &&
+    grep -q 'source-modes-file' '$WORK/refused.log'"
 start_orchestrator --xdp-mode native
 
 # BGP Flowspec: this node's gobgpd (AS 65001) peers with an "upstream" gobgpd (AS 65002).

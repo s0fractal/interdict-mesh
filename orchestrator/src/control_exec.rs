@@ -215,7 +215,46 @@ pub(crate) async fn execute_control<B: block_table::Blocklist>(
                 Err(e) => format!("ERR {:#}; previous trust store kept", e),
             },
         },
+        ControlCommand::ReloadSourceModes => reload_source_modes(blocks, sntl_db).await,
         ControlCommand::Unsupported(why) => format!("ERR {}", why),
+    }
+}
+
+/// `RELOAD_SOURCE_MODES` (ADR-0037): the file is read before the table lock is taken, and the
+/// whole switch is one step under it. A file that does not read, or names too many sources,
+/// changes nothing. Each source whose mode changed gets a SOURCE_MODE record with its cause.
+pub(crate) async fn reload_source_modes<B: block_table::Blocklist>(
+    blocks: &SharedBlockTable<B>,
+    sntl_db: &SentinelDb,
+) -> String {
+    let Some(config) = blocks.lock().await.modes_config() else {
+        return "ERR no --source-modes-file configured".to_string();
+    };
+    let entries = match source_modes::read(&config.file) {
+        Ok(Some(entries)) => entries,
+        Ok(None) => {
+            return format!(
+                "ERR {} does not exist; previous source modes kept",
+                config.file.display()
+            )
+        }
+        Err(e) => return format!("ERR {e}; previous source modes kept"),
+    };
+    let named = source_modes::merged(&config.cli, &entries);
+    let mut table = blocks.lock().await;
+    match table.switch_source_modes(&named, block_table::local_ms()) {
+        Err(e) => format!("ERR {e}; previous source modes kept"),
+        Ok(changed) => {
+            for (name, mode) in &changed {
+                sntl_db.append(format!(
+                    "SOURCE_MODE|Source:{}|Mode:{}|Cause:{}",
+                    name,
+                    mode.label(),
+                    source_modes::cause(name, &config.cli, &entries)
+                ));
+            }
+            format!("OK {} source modes changed", changed.len())
+        }
     }
 }
 
@@ -770,6 +809,132 @@ mod tests {
         assert!(
             reply.starts_with("OK"),
             "a ban the node keeps and enforces later was answered as a refusal: {reply}"
+        );
+        drop(ctx);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn rsm_modes_file(path: &std::path::Path, entries: &[(&str, &str, &str)]) {
+        let sources: Vec<serde_json::Value> = entries
+            .iter()
+            .map(|(s, m, c)| serde_json::json!({"source": s, "mode": m, "cause": c}))
+            .collect();
+        std::fs::write(
+            path,
+            serde_json::json!({"format": source_modes::FORMAT, "sources": sources}).to_string(),
+        )
+        .unwrap();
+    }
+
+    /// ADR-0037: the compiler's file switches a source at once, one step under the table lock,
+    /// and a file that does not read, or names too many sources, changes nothing.
+    #[tokio::test]
+    async fn reload_source_modes_switches_a_source_at_once_and_a_bad_file_keeps_the_modes() {
+        let dir = std::env::temp_dir().join(format!(
+            "sokol-rsm-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ttl = TtlPolicy {
+            base: Duration::from_secs(60),
+            max: Duration::from_secs(600),
+        };
+        let file = dir.join("modes.json");
+        let mut table = BlockTable::with_lists(AcceptLists, ttl, 1);
+        let cli = vec![("ids".to_string(), block_table::SourceMode::Observe)];
+        table
+            .set_source_modes(&cli, block_table::SourceMode::Drop)
+            .unwrap();
+        let target: IpNet = "198.51.100.40/32".parse().unwrap();
+        let now = block_table::local_ms();
+        table.detect_from(
+            target,
+            "test",
+            now,
+            Some("ids"),
+            Some(("ids", "1")),
+            Some(Duration::from_secs(600)),
+        );
+        let ctx = ControlCtx {
+            state: Arc::new(StateStore::new(dir.join("state.json"))),
+            peer_limits: PeerLimits {
+                default: Envelope::unlimited(ttl.max),
+                quorum: Quorum::OFF,
+            },
+            blocks: Arc::new(tokio::sync::Mutex::new(table)),
+            policy: PolicyHandle::new(BlockPolicy::builtin()),
+            sntl_db: Arc::new(
+                SentinelDb::init(dir.join("events.sntl").to_str().unwrap(), None).unwrap(),
+            ),
+            registry: PeerRegistry::new(TrustStore::default()),
+            peers_file: None,
+            node_id: 1,
+            crypto: Arc::new(NodeCrypto::generate()),
+        };
+        let reload = || execute_control(control::ControlCommand::ReloadSourceModes, &ctx);
+        let observes = || async {
+            ctx.blocks
+                .lock()
+                .await
+                .observes_target(target, block_table::local_ms())
+        };
+        assert_eq!(reload().await, "ERR no --source-modes-file configured");
+        ctx.blocks
+            .lock()
+            .await
+            .set_modes_config(source_modes::Config {
+                file: file.clone(),
+                cli,
+            });
+        assert!(observes().await);
+        assert!(reload()
+            .await
+            .ends_with("does not exist; previous source modes kept"));
+        rsm_modes_file(&file, &[("ids", "drop", "compiler: eligible")]);
+        assert_eq!(reload().await, "OK 1 source modes changed");
+        assert!(!observes().await, "ids drops now");
+        assert_eq!(reload().await, "OK 0 source modes changed");
+        std::fs::write(&file, "{").unwrap();
+        let got = reload().await;
+        assert!(
+            got.starts_with("ERR ") && got.ends_with("previous source modes kept"),
+            "{got}"
+        );
+        let many: Vec<(String, &str, &str)> = (0..block_table::MAX_SOURCE_NAMES)
+            .map(|i| (format!("s{i}"), "observe", "x"))
+            .collect();
+        let many: Vec<(&str, &str, &str)> =
+            many.iter().map(|(a, b, c)| (a.as_str(), *b, *c)).collect();
+        rsm_modes_file(&file, &many);
+        let got = reload().await;
+        assert!(
+            got.contains("MAX_SOURCE_NAMES"),
+            "the flag's ids and 16 more: {got}"
+        );
+        assert!(!observes().await, "nothing changed");
+        rsm_modes_file(&file, &[]);
+        assert_eq!(
+            reload().await,
+            "OK 1 source modes changed",
+            "back to the flag"
+        );
+        assert!(observes().await);
+        assert!(ctx.sntl_db.flush(Duration::from_secs(2)));
+        let mut reader = common::audit_log::AuditReader::open(&dir.join("events.sntl")).unwrap();
+        let mut records = Vec::new();
+        while let Some(record) = reader.next_record().unwrap() {
+            records.push(String::from_utf8(record.payload).unwrap());
+        }
+        assert_eq!(
+            records
+                .iter()
+                .filter(|r| r.starts_with("SOURCE_MODE|"))
+                .collect::<Vec<_>>(),
+            vec![
+                "SOURCE_MODE|Source:ids|Mode:drop|Cause:compiler: eligible",
+                "SOURCE_MODE|Source:ids|Mode:observe|Cause:--source-mode",
+            ],
         );
         drop(ctx);
         std::fs::remove_dir_all(dir).unwrap();
