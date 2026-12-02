@@ -15,6 +15,8 @@ into source modes is its own decision (G3), and reads these records under its ow
 Needs the pinned warrant-graph (.github/warrant-requirements.txt).
 """
 import argparse
+import contextlib
+import fcntl
 import json
 import re
 import subprocess
@@ -37,6 +39,13 @@ MONITOR_SECONDS = 600
 # A verdict that says the same is filed again once its newest version is this old, so a reader can tell
 # a current verdict from one the bridge stopped renewing.
 REFRESH_SECONDS = 3600
+# Runs on one store take turns: a run holds LOCK_NAME in the store's directory from the monitor's read to
+# its last filed version, so two runs never plan on the same leaf (a fork, which refuses every later run)
+# and the later holder reads a chain no older than the earlier one's. A run that waits longer than
+# LOCK_SECONDS (one whole run of the holder, and a minute) files nothing.
+LOCK_NAME = ".shadow-bridge.lock"
+LOCK_SECONDS = MONITOR_SECONDS + 60
+LOCK_POLL_SECONDS = 0.05
 VERDICTS = ("INVALID_POLICY", "INVALID_COUNTS", "INSUFFICIENT_DECISIONS", "INSUFFICIENT_UTILITY",
             "REGRET_EXCEEDED", "ELIGIBLE", "AUDIT_GAP")
 # JSON integers a Warrant record holds exactly.
@@ -136,7 +145,30 @@ def plan(doc, current, node, now):
     return out
 
 
+@contextlib.contextmanager
+def holding(store):
+    """The store's turn: an exclusive flock on LOCK_NAME, released when the run ends or dies."""
+    path = Path(store) / LOCK_NAME
+    if not path.parent.is_dir():
+        raise Refused(f"{store} is no directory")
+    with open(path, "a") as held:
+        deadline = time.monotonic() + LOCK_SECONDS
+        while True:
+            try:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise Refused(f"another run holds {path} past {LOCK_SECONDS} s: nothing is filed")
+                time.sleep(LOCK_POLL_SECONDS)
+        try:
+            yield
+        finally:
+            fcntl.flock(held, fcntl.LOCK_UN)
+
+
 def file(store, actor, key, gate, audit, monitor, node):
+    """One run's read and filing; its caller holds the store (`holding`)."""
     from warrant import records as R
     from warrant.repo import Repo, load_key
     doc = read_verdicts(run_monitor(monitor, audit, gate))
@@ -186,7 +218,9 @@ def main(argv=None):
     a = ap.parse_args(argv)
     from warrant.repo import Failed
     try:
-        print(json.dumps(file(a.store, a.actor, a.key, a.gate, a.audit, a.monitor, a.node), sort_keys=True))
+        with holding(a.store):
+            done = file(a.store, a.actor, a.key, a.gate, a.audit, a.monitor, a.node)
+        print(json.dumps(done, sort_keys=True))
     except (Refused, Failed) as e:
         print(f"FAIL {e}")
         return 1

@@ -6,12 +6,14 @@ orchestrator/src/bin/monitor.rs); the store is a real Warrant 3 store, read back
     python3 scripts/test_shadow_bridge.py     (needs warrant-graph: .github/warrant-requirements.txt)
 """
 import contextlib
+import fcntl
 import importlib.util
 import io
 import json
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import unittest
 
 from warrant import keys as K
@@ -186,6 +188,41 @@ class ShadowBridge(unittest.TestCase):
                          "a seed inside the store it writes to is refused")
         self.assertIn("a seed lives outside", self.printed)
         self.assertEqual(self.verdicts(), {})
+
+    def test_a_run_waits_for_the_run_that_holds_the_store_and_then_reads_what_it_filed(self):
+        # Codex's finding 12517a987499 on #95: two overlapping runs planned on the same leaf, filed two
+        # versions after it, and the forked lineage refused every later run.
+        self.assertEqual(self.run_bridge(sb_doc([sb_source("suricata")])), 0)
+        changed = sb_doc([sb_source("suricata", "REGRET_EXCEEDED", useful=5, regret=5)])
+        held = open(self.store / ".shadow-bridge.lock", "a")
+        fcntl.flock(held, fcntl.LOCK_EX)
+        try:
+            saved = getattr(bridge, "LOCK_SECONDS", None)
+            bridge.LOCK_SECONDS = 0.3
+            try:
+                self.assertEqual(self.run_bridge(changed), 1, "a run that cannot take the store in time files nothing")
+            finally:
+                bridge.LOCK_SECONDS = saved
+            self.assertIn("another run holds", self.printed)
+            self.assertEqual(len(self.verdicts()["suricata"]), 1)
+            waiting = threading.Thread(target=self.run_bridge, args=(changed,))
+            waiting.start()
+            waiting.join(0.5)
+            self.assertTrue(waiting.is_alive(), "a run waits while another holds the store")
+            self.assertEqual(len(self.verdicts()["suricata"]), 1)
+            # The holder files the change meanwhile; the waiting run must plan on that version, not the first.
+            self.audit.write_text(json.dumps(changed))
+            with contextlib.redirect_stdout(io.StringIO()):
+                bridge.file(self.store, "shadow-bridge", str(self.seed), ["1", "1", "1/5"], str(self.audit),
+                            str(self.monitor), "n1")
+        finally:
+            fcntl.flock(held, fcntl.LOCK_UN)
+            held.close()
+        waiting.join(bridge.MONITOR_SECONDS)
+        self.assertFalse(waiting.is_alive())
+        self.assertEqual([v["verdict"] for v in self.verdicts()["suricata"]], ["ELIGIBLE", "REGRET_EXCEEDED"],
+                         "the waiting run read the version filed while it waited: no fork, nothing twice")
+        self.assertEqual(self.run_bridge(changed), 0, "and later runs still file")
 
 
 if __name__ == "__main__":

@@ -35,6 +35,12 @@ Read off a terminal, the table carries none of that.
 - **`scripts/shadow-bridge.py file`** runs `monitor --shadow-verdicts`. It files the result in a
   Warrant 3 store with the node's own key: `scripts/shadow-bridge.py file --store DIR` names a directory holding `.warrant/`. It
   runs from a timer or by hand, never in the node's loop.
+- **Runs take turns.** A run holds an exclusive lock (`.shadow-bridge.lock` in the store's
+  directory) from the monitor's read to its last filed version. Two overlapping runs would
+  otherwise plan on the same newest version and fork the lineage, and a forked lineage refuses
+  every later run. Holding it across the read also means the later run reads a chain no older
+  than the earlier one's. A run that waits longer than `LOCK_SECONDS` (one whole run and a
+  minute) files nothing.
 - **The records.** Each local source has one `shadow-verdict@1` lineage. The fields are:
   - `state` = `judged`;
   - `source` and `verdict`;
@@ -59,6 +65,7 @@ Read off a terminal, the table carries none of that.
   - a field of its document does not read: an unknown verdict, a negative or non-integer count, a
     head that is not 64 hex digits, an extra member, another `format`;
   - it names a source twice, or more than `MAX_SOURCES` (64) local sources;
+  - another run holds the store past `LOCK_SECONDS`;
   - a lineage of the bridge's actor forks;
   - the store would not count the schema: it counts a schema only when a `schema/author` of its
     profile files it, and the bridge files it only when its actor holds that role;
