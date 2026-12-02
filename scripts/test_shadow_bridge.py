@@ -5,7 +5,9 @@ orchestrator/src/bin/monitor.rs); the store is a real Warrant 3 store, read back
 
     python3 scripts/test_shadow_bridge.py     (needs warrant-graph: .github/warrant-requirements.txt)
 """
+import contextlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import sys
@@ -72,9 +74,13 @@ class ShadowBridge(unittest.TestCase):
     def run_bridge(self, doc, code=0, seed=None, store=None):
         self.audit.write_text(doc if isinstance(doc, str) else json.dumps(doc))
         (self.out / "code").write_text(str(code))
-        return bridge.main(["file", "--store", str(store or self.store), "--actor", "shadow-bridge",
-                            "--key", str(seed or self.seed), "--gate", "1", "1", "1/5",
-                            "--audit", str(self.audit), "--monitor", str(self.monitor), "--node", "n1"])
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            status = bridge.main(["file", "--store", str(store or self.store), "--actor", "shadow-bridge",
+                                  "--key", str(seed or self.seed), "--gate", "1", "1", "1/5",
+                                  "--audit", str(self.audit), "--monitor", str(self.monitor), "--node", "n1"])
+        self.printed = printed.getvalue()
+        return status
 
     def verdicts(self):
         """{source: [bodies, oldest first]} of the store's shadow-verdict@1 lineages, and the report's problems."""
@@ -147,10 +153,14 @@ class ShadowBridge(unittest.TestCase):
         many = sb_doc([sb_source(f"d{i}") for i in range(bridge.MAX_SOURCES + 1)])
         other_format = dict(good, format="interdict-shadow-verdicts/2")
         extra = sb_doc([dict(sb_source("suricata"), mode="drop")])
-        for doc, code in [(good, 1), ("not json", 0), (bad_head, 0), (negative, 0), (unknown_verdict, 0),
-                          (twice, 0), (many, 0), (other_format, 0), (extra, 0)]:
+        for doc, code, why in [(good, 1, "monitor exited 1"), ("not json", 0, "no JSON document"),
+                               (bad_head, 0, "audit summary does not read"), (negative, 0, "does not read"),
+                               (unknown_verdict, 0, "does not read"), (twice, 0, "named a source twice"),
+                               (many, 0, f"more than {bridge.MAX_SOURCES}"), (other_format, 0, "is not " + bridge.FORMAT),
+                               (extra, 0, "does not read")]:
             with self.subTest(doc=str(doc)[:80], code=code):
                 self.assertEqual(self.run_bridge(doc, code), 1)
+                self.assertTrue(self.printed.startswith("FAIL ") and why in self.printed, self.printed)
                 self.assertEqual(self.verdicts(), {})
         self.assertEqual(self.run_bridge(sb_doc([sb_source(f"d{i}") for i in range(bridge.MAX_SOURCES)])), 0)
         self.assertEqual(len(self.verdicts()), bridge.MAX_SOURCES)
@@ -161,17 +171,20 @@ class ShadowBridge(unittest.TestCase):
         doc["profile"]["roles"] = {}
         v3.write_text(json.dumps(doc))
         self.assertEqual(self.run_bridge(sb_doc([sb_source("suricata")])), 1)
+        self.assertIn("is no schema/author", self.printed)
         self.assertEqual(Repo(self.store).report()["_recs"], {}, "not even the schema")
 
     def test_a_key_the_store_does_not_bind_to_the_actor_files_nothing(self):
         other = Path(self.temp.name) / "other.seed"
         other.write_text(K.Key.generate().seed_hex())
         self.assertEqual(self.run_bridge(sb_doc([sb_source("suricata")]), seed=other), 1)
+        self.assertIn("binds to 'shadow-bridge'", self.printed)
         self.assertEqual(self.verdicts(), {})
         inside = self.store / "bridge.seed"
         inside.write_text(self.key.seed_hex())
         self.assertEqual(self.run_bridge(sb_doc([sb_source("suricata")]), seed=inside), 1,
                          "a seed inside the store it writes to is refused")
+        self.assertIn("a seed lives outside", self.printed)
         self.assertEqual(self.verdicts(), {})
 
 

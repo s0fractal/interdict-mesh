@@ -88,7 +88,9 @@ Read off a terminal, the table carries none of that.
     sequence numbers are those of `verify_chain` on the same file;
   - `an_outcome_whose_entry_only_observed_is_counted_as_observed`;
   - `a_chain_that_declares_lost_records_judges_no_source_in_shadow_verdicts`;
-  - `shadow_verdicts_need_a_gate_and_a_chain_that_verifies`.
+  - `shadow_verdicts_need_a_gate_and_a_chain_that_verifies`;
+  - `the_monitor_binary_prints_shadow_verdicts_for_the_bridge` (`orchestrator/tests/shadow_verdicts_cli.rs`):
+    the real binary, within `SV_CLI_SECONDS`.
 - **The bridge** (`scripts/test_shadow_bridge.py`, against a real Warrant 3 store with
   warrant-graph, a stand-in monitor):
   - test_each_local_source_gets_a_signed_lineage_with_its_verdict_and_the_chain;
