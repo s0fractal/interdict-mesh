@@ -430,6 +430,9 @@ struct Regret {
     shadow_unknown: u64,
     /// Uncorrected blocks confirmed to have dropped `>= 1` packet.
     shadow_useful: u64,
+    /// Outcomes whose entry only observed (`Mode:observe`, ADR-0035): its `Dropped` counts what
+    /// it would have dropped. Shown beside the verdict (`--shadow-verdicts`), not part of it.
+    observed: u64,
 }
 
 #[cfg_attr(
@@ -553,6 +556,9 @@ fn regret_counted<'a>(
                 let since = at.saturating_sub(seconds.saturating_mul(1000).saturating_add(1000));
                 let s = by.entry(source.clone()).or_default();
                 s.blocks += 1;
+                if record.field("Mode") == Some("observe") {
+                    s.observed += 1;
+                }
                 match dropped {
                     Some(0) => s.idle += 1,
                     Some(n) => s.packets += n,
@@ -658,16 +664,24 @@ fn regret_counted<'a>(
 /// not read is an error naming the file, never a shorter report. A final record still being
 /// written ends the reading, as it ends every reader of a live log.
 fn chain_records(path: &str) -> Result<Vec<(u64, String)>, String> {
+    chain_with_summary(path).map(|(records, _)| records)
+}
+
+/// `chain_records`, with the summary of the chain they were read from: its head and sequence
+/// numbers name exactly which records a verdict was computed on (ADR-0036).
+fn chain_with_summary(
+    path: &str,
+) -> Result<(Vec<(u64, String)>, common::audit_log::ChainSummary), String> {
     // Read in the same pass that verifies chains and segment joins (ADR-0026).
     let mut records = Vec::new();
-    common::audit_log::visit_chain(Path::new(path), |r| {
+    let summary = common::audit_log::visit_chain(Path::new(path), |r| {
         records.push((
             r.timestamp_ms,
             String::from_utf8_lossy(&r.payload).into_owned(),
         ));
     })
     .map_err(|e| e.to_string())?;
-    Ok(records)
+    Ok((records, summary))
 }
 
 impl Regret {
@@ -742,6 +756,106 @@ fn parse_regret_args(
 /// The shadow gate's verdict for every source when the audit chain declares lost records.
 const AUDIT_GAP: &str = "AUDIT_GAP";
 
+/// What keeps the gate from judging any source: records the chain declares lost, and the
+/// records `regret_counted` could not judge.
+fn gate_gaps(records: &[(u64, String)], unjudged: u64) -> u64 {
+    records
+        .iter()
+        .filter(|(_, t)| {
+            matches!(
+                Record::parse(t).kind().map(|k| k.kind),
+                Some(Kind::AuditLost | Kind::AuditQueueOverflow | Kind::OutcomesLost)
+            )
+        })
+        .count() as u64
+        + unjudged
+}
+
+/// The gate's verdict on one source: `AUDIT_GAP` while anything keeps it from judging.
+fn gate_verdict(pol: common::shadow::ShadowPolicy, r: &Regret, gaps: u64) -> &'static str {
+    if gaps > 0 {
+        AUDIT_GAP
+    } else {
+        common::shadow::evaluate(pol, r.shadow_counts()).as_str()
+    }
+}
+
+/// `monitor --shadow-verdicts [path] --shadow-gate MIN_DECISIONS MIN_USEFUL NUM/DEN`: the gate's
+/// verdict for every source as one JSON document, with the chain it was computed on (ADR-0036).
+/// For `scripts/shadow-bridge.py`, which files it as signed records; it decides nothing itself.
+fn run_shadow_verdicts(args: &[String], out: &mut impl Write, err: &mut impl Write) -> i32 {
+    let (path, pol) = match parse_regret_args(args) {
+        Ok((path, Some(pol))) => (path, pol),
+        Ok((_, None)) => {
+            let _ = writeln!(
+                err,
+                "no shadow verdicts: --shadow-gate MIN_DECISIONS MIN_USEFUL NUM/DEN is required"
+            );
+            return 2;
+        }
+        Err(why) => {
+            let _ = writeln!(err, "no shadow verdicts: {why}");
+            return 2;
+        }
+    };
+    let (records, summary) = match chain_with_summary(&path) {
+        Ok(read) => read,
+        Err(why) => {
+            let _ = writeln!(err, "no shadow verdicts: {why}");
+            return 1;
+        }
+    };
+    let (rows, unjudged) = regret_counted(records.iter().map(|(at, t)| (*at, t.as_str())));
+    let gaps = gate_gaps(&records, unjudged);
+    let sources: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|(source, r)| {
+            let c = r.shadow_counts();
+            serde_json::json!({
+                "source": source,
+                "verdict": gate_verdict(pol, r, gaps),
+                "blocks": c.blocks,
+                "useful": c.useful_blocks,
+                "regret": c.regret_blocks,
+                "unknown": c.unknown_blocks,
+                "observed": r.observed,
+            })
+        })
+        .collect();
+    let doc = serde_json::json!({
+        "format": SHADOW_VERDICTS_FORMAT,
+        "audit": {
+            "head": to_hex(&summary.head),
+            "first_seq": summary.first_seq,
+            "next_seq": summary.next_seq,
+            "segments": summary.segments,
+        },
+        "policy": {
+            "min_decisions": pol.min_decisions,
+            "min_useful": pol.min_useful_blocks,
+            "max_regret_num": pol.max_regret_num,
+            "max_regret_den": pol.max_regret_den,
+        },
+        "gaps": gaps,
+        "sources": sources,
+    });
+    match writeln!(out, "{doc}") {
+        Ok(()) => 0,
+        Err(why) => {
+            let _ = writeln!(err, "no shadow verdicts: {why}");
+            1
+        }
+    }
+}
+
+/// The version of `--shadow-verdicts`' output: a reader refuses any other.
+const SHADOW_VERDICTS_FORMAT: &str = "interdict-shadow-verdicts/1";
+
+fn shadow_verdicts(args: &[String]) -> ! {
+    let code = run_shadow_verdicts(args, &mut io::stdout(), &mut io::stderr());
+    std::process::exit(code)
+}
+
 fn run_regret_report(args: &[String], out: &mut impl Write, err: &mut impl Write) -> i32 {
     let (path, gate) = match parse_regret_args(args) {
         Ok(parsed) => parsed,
@@ -799,16 +913,7 @@ fn run_regret_report(args: &[String], out: &mut impl Write, err: &mut impl Write
     if let Some(pol) = gate {
         // Unknown is unknown: a chain that declares lost records may have lost the corrections
         // too, so no source is judged on it (review of #86, finding a09d7730048a).
-        let gaps = records
-            .iter()
-            .filter(|(_, t)| {
-                matches!(
-                    Record::parse(t).kind().map(|k| k.kind),
-                    Some(Kind::AuditLost | Kind::AuditQueueOverflow | Kind::OutcomesLost)
-                )
-            })
-            .count() as u64
-            + unjudged;
+        let gaps = gate_gaps(&records, unjudged);
         let _ = writeln!(
             out,
             "\nshadow-to-action gate (min_decisions={}, min_useful={}, max_regret={}/{}):",
@@ -821,11 +926,7 @@ fn run_regret_report(args: &[String], out: &mut impl Write, err: &mut impl Write
         );
         for (source, r) in &rows {
             let counts = r.shadow_counts();
-            let verdict = if gaps > 0 {
-                AUDIT_GAP
-            } else {
-                common::shadow::evaluate(pol, counts).as_str()
-            };
+            let verdict = gate_verdict(pol, r, gaps);
             let _ = writeln!(
                 out,
                 "{:>7} {:>8} {:>8} {:>8}  {:<22}  {}",
@@ -866,6 +967,7 @@ fn main() -> io::Result<()> {
         Some("--dump") => dump(args.get(2).map(String::as_str).unwrap_or(DB_FILE)),
         Some("--outcomes") => outcomes(args.get(2).map(String::as_str).unwrap_or(DB_FILE)),
         Some("--regret") => regret_report(&args),
+        Some("--shadow-verdicts") => shadow_verdicts(&args),
         _ => {}
     }
 
@@ -2281,5 +2383,188 @@ mod tests {
             .contains("shadow-to-action gate (min_decisions=8, min_useful=2, max_regret=6/8):"));
         assert!(gated.contains("ELIGIBLE") && gated.contains("advisory only:"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// `--shadow-verdicts` (ADR-0036): the gate's verdict per source as JSON, bound to the chain.
+#[cfg(test)]
+mod shadow_verdict_tests {
+    use super::*;
+
+    fn sv_args(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    /// A fresh audit chain holding `records`, in a directory of its own.
+    fn sv_chain(name: &str, records: &[&str]) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("sv-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("audit.log");
+        let mut log = common::audit_log::AuditLog::open(&path).unwrap();
+        for r in records {
+            log.append(r.as_bytes()).unwrap();
+        }
+        log.sync().unwrap();
+        path
+    }
+
+    fn sv_run(args: &[&str]) -> (i32, serde_json::Value, String) {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = run_shadow_verdicts(&sv_args(args), &mut out, &mut err);
+        let doc = serde_json::from_slice(&out).unwrap_or(serde_json::Value::Null);
+        (code, doc, String::from_utf8(err).unwrap())
+    }
+
+    fn sv_source<'a>(doc: &'a serde_json::Value, name: &str) -> &'a serde_json::Value {
+        doc["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["source"] == name)
+            .unwrap_or_else(|| panic!("no {name} in {doc}"))
+    }
+
+    const SV_USEFUL: [&str; 2] = [
+        "DYNAMIC_BLOCK_V4|IP:198.51.100.1|TTL:600s|Reason:suricata: scan|Enforced|Claim:new|At:100000|Event:suricata/1",
+        "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:4|Seconds:5|Applied:100000|Removed:105000|Mode:observe|Cause:detector: suricata: scan",
+    ];
+    const SV_IDLE: [&str; 2] = [
+        "DYNAMIC_BLOCK_V4|IP:198.51.100.2|TTL:600s|Reason:crowdsec: ban|Enforced|Claim:new|At:100000|Event:crowdsec/1",
+        "BLOCK_OUTCOME|IP:198.51.100.2|Dropped:0|Seconds:5|Applied:100000|Removed:105000|Mode:drop|Cause:detector: crowdsec: ban",
+    ];
+
+    #[test]
+    fn shadow_verdicts_name_each_sources_verdict_counts_and_the_chain_they_read() {
+        let mut records: Vec<&str> = SV_USEFUL.to_vec();
+        records.extend(SV_IDLE);
+        let path = sv_chain("each", &records);
+        let p = path.to_str().unwrap();
+        let (code, doc, err) = sv_run(&[
+            "monitor",
+            "--shadow-verdicts",
+            p,
+            "--shadow-gate",
+            "1",
+            "1",
+            "0/1",
+        ]);
+        assert_eq!((code, err.as_str()), (0, ""));
+        assert_eq!(doc["format"], SHADOW_VERDICTS_FORMAT);
+        let summary = common::audit_log::verify_chain(&path).unwrap();
+        assert_eq!(doc["audit"]["head"], to_hex(&summary.head));
+        assert_eq!(doc["audit"]["next_seq"], summary.next_seq);
+        assert_eq!(doc["audit"]["first_seq"], summary.first_seq);
+        assert_eq!(doc["audit"]["segments"], 1);
+        assert_eq!(
+            doc["policy"],
+            serde_json::json!({"min_decisions": 1, "min_useful": 1, "max_regret_num": 0, "max_regret_den": 1})
+        );
+        assert_eq!(doc["gaps"], 0);
+        let suricata = sv_source(&doc, "suricata");
+        assert_eq!(
+            (
+                &suricata["verdict"],
+                &suricata["blocks"],
+                &suricata["useful"],
+                &suricata["regret"],
+                &suricata["unknown"]
+            ),
+            (
+                &serde_json::json!("ELIGIBLE"),
+                &serde_json::json!(1),
+                &serde_json::json!(1),
+                &serde_json::json!(0),
+                &serde_json::json!(0)
+            )
+        );
+        let crowdsec = sv_source(&doc, "crowdsec");
+        assert_eq!(crowdsec["verdict"], "INSUFFICIENT_UTILITY");
+        assert_eq!(
+            (&crowdsec["regret"], &crowdsec["useful"]),
+            (&serde_json::json!(1), &serde_json::json!(0))
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn an_outcome_whose_entry_only_observed_is_counted_as_observed() {
+        let records = [
+            SV_USEFUL[0],
+            SV_USEFUL[1],
+            "DYNAMIC_BLOCK_V4|IP:198.51.100.3|TTL:600s|Reason:suricata: scan|Enforced|Claim:new|At:100000|Event:suricata/2",
+            "BLOCK_OUTCOME|IP:198.51.100.3|Dropped:2|Seconds:5|Applied:100000|Removed:105000|Mode:mixed|Cause:detector: suricata: scan",
+            "DYNAMIC_BLOCK_V4|IP:198.51.100.4|TTL:600s|Reason:suricata: scan|Enforced|Claim:new|At:100000|Event:suricata/3",
+            "BLOCK_OUTCOME|IP:198.51.100.4|Dropped:2|Seconds:5|Applied:100000|Removed:105000|Cause:detector: suricata: scan",
+        ];
+        let path = sv_chain("observed", &records);
+        let (code, doc, _) = sv_run(&[
+            "monitor",
+            "--shadow-verdicts",
+            path.to_str().unwrap(),
+            "--shadow-gate",
+            "1",
+            "1",
+            "0/1",
+        ]);
+        assert_eq!(code, 0);
+        let suricata = sv_source(&doc, "suricata");
+        assert_eq!(
+            (&suricata["blocks"], &suricata["observed"]),
+            (&serde_json::json!(3), &serde_json::json!(1))
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn a_chain_that_declares_lost_records_judges_no_source_in_shadow_verdicts() {
+        let mut records: Vec<&str> = SV_USEFUL.to_vec();
+        records.push("AUDIT_LOST|Records:3");
+        let path = sv_chain("gap", &records);
+        let (code, doc, _) = sv_run(&[
+            "monitor",
+            "--shadow-verdicts",
+            path.to_str().unwrap(),
+            "--shadow-gate",
+            "1",
+            "1",
+            "0/1",
+        ]);
+        assert_eq!(code, 0);
+        assert_eq!(doc["gaps"], 1);
+        assert_eq!(sv_source(&doc, "suricata")["verdict"], AUDIT_GAP);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn shadow_verdicts_need_a_gate_and_a_chain_that_verifies() {
+        let path = sv_chain("refuse", &SV_USEFUL);
+        let p = path.to_str().unwrap();
+        let (code, doc, err) = sv_run(&["monitor", "--shadow-verdicts", p]);
+        assert_eq!((code, doc), (2, serde_json::Value::Null));
+        assert!(err.contains("--shadow-gate"), "{err}");
+        let (code, _, err) = sv_run(&[
+            "monitor",
+            "--shadow-verdicts",
+            p,
+            "--shadow-gate",
+            "0",
+            "1",
+            "0/1",
+        ]);
+        assert_eq!(code, 2, "{err}");
+        let absent = path.parent().unwrap().join("absent.log");
+        let (code, doc, err) = sv_run(&[
+            "monitor",
+            "--shadow-verdicts",
+            absent.to_str().unwrap(),
+            "--shadow-gate",
+            "1",
+            "1",
+            "0/1",
+        ]);
+        assert_eq!((code, doc), (1, serde_json::Value::Null));
+        assert!(err.starts_with("no shadow verdicts:"), "{err}");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }
