@@ -8047,7 +8047,8 @@ mod source_mode_tests {
         sm_signal(&mut t, "ids", Some("1"), "203.0.113.7", SM_T0, 600);
         sm_signal(&mut t, "crowdsec", Some("2"), "203.0.113.8", SM_T0, 600);
         assert_eq!(sm_observing(&t, "203.0.113.7"), Some(true));
-        let saved = t.dirty();
+        let _ = t.take_persisted(SM_T0);
+        assert!(!t.dirty());
         let changed = t
             .switch_source_modes(&[("ids".into(), SourceMode::Drop)], SM_T0 + SM_S)
             .unwrap();
@@ -8062,7 +8063,7 @@ mod source_mode_tests {
             HashSet::from([sm_net("203.0.113.7"), sm_net("203.0.113.8")])
         );
         assert!(t.offers_own(sm_net("203.0.113.7"), SM_T0 + SM_S));
-        assert!(t.dirty() || saved, "the names table goes to the state file");
+        assert!(t.dirty(), "the names table goes to the state file");
         let rewrites = t.lists.rewrites;
         let changed = t
             .switch_source_modes(&[("ids".into(), SourceMode::Observe)], SM_T0 + 2 * SM_S)
@@ -8079,11 +8080,13 @@ mod source_mode_tests {
             rewrites + 1,
             "rewritten in place, its slot kept"
         );
+        let _ = t.take_persisted(SM_T0 + 2 * SM_S);
         assert_eq!(
             t.switch_source_modes(&[("ids".into(), SourceMode::Observe)], SM_T0 + 3 * SM_S),
             Ok(vec![]),
             "the same modes change nothing"
         );
+        assert!(!t.dirty(), "nor the state file");
     }
 
     #[test]

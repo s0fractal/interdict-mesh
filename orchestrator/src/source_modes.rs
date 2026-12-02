@@ -306,6 +306,12 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("modes.json");
         assert_eq!(read(&path), Ok(None), "no file: nothing to read");
+        let not_a_dir = dir.join("plain");
+        std::fs::write(&not_a_dir, "x").unwrap();
+        assert!(
+            read(&not_a_dir.join("modes.json")).is_err(),
+            "a path that cannot be opened is no missing file"
+        );
         std::fs::write(&path, &text).unwrap();
         assert_eq!(read(&path).unwrap().unwrap().len(), MAX_SOURCE_NAMES);
         let padded = format!(
