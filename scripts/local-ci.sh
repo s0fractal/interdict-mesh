@@ -212,6 +212,7 @@ python3 scripts/test_check_claims.py
 python3 scripts/test_witness_pin.py
 python3 scripts/test_task_inputs.py
 python3 scripts/test_contract_store.py
+python3 scripts/test_shadow_bridge.py
 python3 scripts/test_gate_provenance.py
 python3 scripts/test_trust_root.py
 python3 scripts/test_sokol_dev.py
