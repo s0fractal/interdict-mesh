@@ -49,7 +49,7 @@ Warrant 3 already carries the counterexample:
 - **`scripts/mode-compiler.py compile --store DIR --verdicts-by ACTOR`** writes the table and
   asks the node to switch. It reads the store under its own `.warrant/v3.json`: its trust binds
   the keys and its profile names the replayers. It is decided per `shadow-verdict@1` lineage of
-  the `--verdicts-by` actor (the bridge):
+  the actor the compiler names as the verdicts' filer (the bridge):
   - **Drop** when the newest versions say ELIGIBLE, one after another no more than two hours
     apart (the bridge renews hourly), the newest no older than that, for at least the brake
     (`scripts/mode-compiler.py compile --brake SECONDS`, 60 s to 30 days). Each of those
