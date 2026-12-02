@@ -33,7 +33,7 @@ Read off a terminal, the table carries none of that.
   - `observed` counts outcomes whose entry only observed (`Mode:observe`, ADR-0035). It is shown
     beside the verdict and is not part of it.
 - **`scripts/shadow-bridge.py file`** runs `monitor --shadow-verdicts`. It files the result in a
-  Warrant 3 store with the node's own key: `--store DIR` is a directory holding `.warrant/`. It
+  Warrant 3 store with the node's own key: `scripts/shadow-bridge.py file --store DIR` names a directory holding `.warrant/`. It
   runs from a timer or by hand, never in the node's loop.
 - **The records.** Each local source has one `shadow-verdict@1` lineage. The fields are:
   - `state` = `judged`;
