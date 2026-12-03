@@ -667,6 +667,8 @@ pub struct BlockTable<B = KernelBlocklist> {
     support_reasons: usize,
     retraction_counts: [u64; RETRACTION_RESULTS.len()],
     dirty: bool,
+    /// `--source-modes-file` and `--source-mode`'s list, for `RELOAD_SOURCE_MODES` (ADR-0037).
+    modes_config: Option<crate::source_modes::Config>,
     /// What the last restore left out to stay within the runtime bounds (logged, and kept so a
     /// test can check the count rather than the log).
     restore_dropped: Dropped,
@@ -769,6 +771,7 @@ impl<B: Blocklist> BlockTable<B> {
             support_reasons: 0,
             retraction_counts: [0; RETRACTION_RESULTS.len()],
             dirty: false,
+            modes_config: None,
             restore_dropped: Dropped::default(),
             default_envelope: Envelope::unlimited(policy.max),
             envelopes: HashMap::new(),
@@ -843,6 +846,70 @@ impl<B: Blocklist> BlockTable<B> {
         }
         self.sources = sources;
         Ok(())
+    }
+
+    /// Keeps the source-modes file and `--source-mode`'s list for `RELOAD_SOURCE_MODES`.
+    pub fn set_modes_config(&mut self, config: crate::source_modes::Config) {
+        self.modes_config = Some(config);
+    }
+
+    /// The source-modes file and `--source-mode`'s list, if the node was given the file.
+    pub fn modes_config(&self) -> Option<crate::source_modes::Config> {
+        self.modes_config.clone()
+    }
+
+    /// Switches the sources' modes at run time (ADR-0037): `named` as in [`set_source_modes`],
+    /// the default mode kept, so a source `named` no longer lists takes the default. Every
+    /// applied entry is reconciled at once, so the kernel follows now rather than at a target's
+    /// next change; FlowSpec and the mesh read the modes live. Returns the sources whose mode
+    /// changed, in table order, then those it evicted from the names table (they take the
+    /// default); refused with nothing changed as [`set_source_modes`] refuses. A rewrite the
+    /// kernel refuses stays pending, as [`pending`] counts.
+    ///
+    /// [`set_source_modes`]: Self::set_source_modes
+    /// [`pending`]: Self::pending
+    pub fn switch_source_modes(
+        &mut self,
+        named: &[(String, SourceMode)],
+        now_ms: u64,
+    ) -> Result<Vec<(String, SourceMode)>, &'static str> {
+        let before = self.sources.clone();
+        let default = self.default_mode;
+        self.set_source_modes(named, default)?;
+        let mut changed: Vec<(String, SourceMode)> = self
+            .sources
+            .iter()
+            .filter(|(name, mode)| {
+                before
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .map_or(default, |(_, m)| *m)
+                    != *mode
+            })
+            .cloned()
+            .collect();
+        // A source the table no longer has room for: its reasons fall to the default source,
+        // so it now has the default mode (review of #96, F1).
+        changed.extend(
+            before
+                .iter()
+                .filter(|(name, mode)| {
+                    *mode != default && !self.sources.iter().any(|(n, _)| n == name)
+                })
+                .map(|(name, _)| (name.clone(), default)),
+        );
+        if self.sources != before {
+            // The names table is in the state file, and set_source_modes may have reordered it.
+            self.dirty = true;
+        }
+        if !changed.is_empty() {
+            let applied: Vec<IpNet> = self.applied.iter().copied().collect();
+            for net in applied {
+                // A failed rewrite stays pending and is retried as any map operation is.
+                let _ = self.reconcile(net, now_ms);
+            }
+        }
+        Ok(changed)
     }
 
     /// The index of `name` among the told-apart sources, adding it (in the default mode) while
@@ -7983,5 +8050,109 @@ mod source_mode_tests {
             Some(false),
             "it keeps the dropping source"
         );
+    }
+
+    // ADR-0037: the store's compiler switches a source at run time.
+
+    #[test]
+    fn a_source_switched_at_run_time_rewrites_its_applied_entries_at_once() {
+        let mut t = sm_moded();
+        sm_signal(&mut t, "ids", Some("1"), "203.0.113.7", SM_T0, 600);
+        sm_signal(&mut t, "crowdsec", Some("2"), "203.0.113.8", SM_T0, 600);
+        assert_eq!(sm_observing(&t, "203.0.113.7"), Some(true));
+        let _ = t.take_persisted(SM_T0);
+        assert!(!t.dirty());
+        let changed = t
+            .switch_source_modes(&[("ids".into(), SourceMode::Drop)], SM_T0 + SM_S)
+            .unwrap();
+        assert_eq!(changed, vec![("ids".to_string(), SourceMode::Drop)]);
+        assert_eq!(
+            sm_observing(&t, "203.0.113.7"),
+            Some(false),
+            "the entry drops now, not at the target's next change"
+        );
+        assert_eq!(
+            t.acting_ips(),
+            HashSet::from([sm_net("203.0.113.7"), sm_net("203.0.113.8")])
+        );
+        assert!(t.offers_own(sm_net("203.0.113.7"), SM_T0 + SM_S));
+        assert!(t.dirty(), "the names table goes to the state file");
+        let rewrites = t.lists.rewrites;
+        let changed = t
+            .switch_source_modes(&[("ids".into(), SourceMode::Observe)], SM_T0 + 2 * SM_S)
+            .unwrap();
+        assert_eq!(changed, vec![("ids".to_string(), SourceMode::Observe)]);
+        assert_eq!(sm_observing(&t, "203.0.113.7"), Some(true));
+        assert_eq!(
+            sm_observing(&t, "203.0.113.8"),
+            Some(false),
+            "crowdsec kept its mode"
+        );
+        assert_eq!(
+            t.lists.rewrites,
+            rewrites + 1,
+            "rewritten in place, its slot kept"
+        );
+        let _ = t.take_persisted(SM_T0 + 2 * SM_S);
+        assert_eq!(
+            t.switch_source_modes(&[("ids".into(), SourceMode::Observe)], SM_T0 + 3 * SM_S),
+            Ok(vec![]),
+            "the same modes change nothing"
+        );
+        assert!(!t.dirty(), "nor the state file");
+    }
+
+    /// Review of #96, F1: a switch that names MAX_SOURCE_NAMES new sources evicts an old one
+    /// from the names table, and its reasons fall to the default source. Its live entries take
+    /// the default mode now, and the evicted source is reported as changed.
+    #[test]
+    fn a_source_the_switch_evicts_from_the_names_table_takes_the_default_at_once() {
+        let mut t = BlockTable::with_lists(SmModeLists::default(), SM_POLICY, SM_NODE);
+        t.set_source_modes(&[("ids".into(), SourceMode::Drop)], SourceMode::Observe)
+            .unwrap();
+        sm_signal(&mut t, "ids", Some("1"), "203.0.113.7", SM_T0, 600);
+        assert_eq!(sm_observing(&t, "203.0.113.7"), Some(false));
+        let named: Vec<(String, SourceMode)> = (0..MAX_SOURCE_NAMES)
+            .map(|i| (format!("n{i}"), SourceMode::Observe))
+            .collect();
+        assert_eq!(
+            t.switch_source_modes(&named, SM_T0 + SM_S),
+            Ok(vec![("ids".to_string(), SourceMode::Observe)]),
+            "ids left the table: the default (observe) holds its reasons"
+        );
+        assert!(t.observes_target(sm_net("203.0.113.7"), SM_T0 + SM_S));
+        assert_eq!(
+            sm_observing(&t, "203.0.113.7"),
+            Some(true),
+            "the kernel entry observes now"
+        );
+    }
+
+    #[test]
+    fn a_source_the_switch_no_longer_names_takes_the_default_and_a_bad_switch_changes_nothing() {
+        let mut t = sm_moded();
+        sm_signal(&mut t, "ids", Some("1"), "203.0.113.7", SM_T0, 600);
+        assert_eq!(
+            t.switch_source_modes(&[], SM_T0 + SM_S),
+            Ok(vec![("ids".to_string(), SourceMode::Drop)]),
+            "ids is no longer named: the default (drop) holds it"
+        );
+        assert_eq!(sm_observing(&t, "203.0.113.7"), Some(false));
+        let named: Vec<(String, SourceMode)> = (0..=MAX_SOURCE_NAMES)
+            .map(|i| (format!("s{i}"), SourceMode::Observe))
+            .collect();
+        assert!(t.switch_source_modes(&named, SM_T0 + 2 * SM_S).is_err());
+        let twice = [
+            ("ids".to_string(), SourceMode::Observe),
+            ("ids".to_string(), SourceMode::Drop),
+        ];
+        assert!(t.switch_source_modes(&twice, SM_T0 + 2 * SM_S).is_err());
+        assert_eq!(
+            sm_observing(&t, "203.0.113.7"),
+            Some(false),
+            "nothing changed"
+        );
+        let ids = t.source_index("ids");
+        assert_eq!(t.mode_of(ids), SourceMode::Drop);
     }
 }

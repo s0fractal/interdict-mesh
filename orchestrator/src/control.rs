@@ -19,6 +19,8 @@ pub enum ControlCommand {
     ListBans,
     /// Re-reads `--peers-file` (key rotation / revocation without a restart).
     ReloadPeers,
+    /// Re-reads `--source-modes-file` and switches the sources' modes at once (ADR-0037).
+    ReloadSourceModes,
     /// Accepts running without state that failed to restore at startup (R27-04).
     AcceptStateLoss,
     /// A command the dashboard knows but this node cannot carry out.
@@ -73,6 +75,7 @@ pub fn parse(line: &str) -> Result<ControlCommand, String> {
         "UNBAN_IP" => ip(arg).map(ControlCommand::Unban),
         "FLUSH_BANS" if arg.is_none() => Ok(ControlCommand::FlushDynamic),
         "RELOAD_PEERS" if arg.is_none() => Ok(ControlCommand::ReloadPeers),
+        "RELOAD_SOURCE_MODES" if arg.is_none() => Ok(ControlCommand::ReloadSourceModes),
         "FLUSH_ALL" if arg.is_none() => Ok(ControlCommand::FlushAll),
         "LIST_BANS" if arg.is_none() => Ok(ControlCommand::ListBans),
         "ACCEPT_STATE_LOSS" if arg.is_none() => Ok(ControlCommand::AcceptStateLoss),
@@ -89,6 +92,15 @@ pub fn parse(line: &str) -> Result<ControlCommand, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reload_source_modes_is_a_command_without_an_argument() {
+        assert_eq!(
+            parse("RELOAD_SOURCE_MODES\n"),
+            Ok(ControlCommand::ReloadSourceModes)
+        );
+        assert!(parse("RELOAD_SOURCE_MODES:/etc/x").is_err());
+    }
 
     #[test]
     fn parses_the_dashboard_commands() {
