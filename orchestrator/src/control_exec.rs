@@ -253,7 +253,16 @@ pub(crate) async fn reload_source_modes<B: block_table::Blocklist>(
                     source_modes::cause(name, &config.cli, &entries)
                 ));
             }
-            format!("OK {} source modes changed", changed.len())
+            // As BAN: the modes are in force in the table and retried into the kernel, and
+            // the reply says the kernel has not followed yet (review of #96, F2).
+            match table.pending() {
+                0 => format!("OK {} source modes changed", changed.len()),
+                n => format!(
+                    "OK {} source modes changed; kernel update pending for {} entries, retried every second",
+                    changed.len(),
+                    n
+                ),
+            }
         }
     }
 }
@@ -812,6 +821,72 @@ mod tests {
         );
         drop(ctx);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A kernel whose in-place rewrites fail: an entry keeps its old mode.
+    struct RsmRejectRewrite;
+    impl block_table::Blocklist for RsmRejectRewrite {
+        fn add(&mut self, _: IpNet) -> Result<(), aya::maps::MapError> {
+            Ok(())
+        }
+        fn set_observing(&mut self, _: IpNet, _: bool) -> Result<(), aya::maps::MapError> {
+            Err(aya::maps::MapError::KeyNotFound)
+        }
+        fn delete(&mut self, _: IpNet) -> Result<(), aya::maps::MapError> {
+            Ok(())
+        }
+        fn hits(&self, _: IpNet) -> Option<u64> {
+            Some(0)
+        }
+    }
+
+    /// Review of #96, F2: a switch the kernel has not followed says so in its reply, as BAN
+    /// does, so the compiler does not take it for a switched node.
+    #[tokio::test]
+    async fn reload_source_modes_says_when_the_kernel_has_not_followed() {
+        let dir = std::env::temp_dir().join(format!(
+            "sokol-rsm-pending-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ttl = TtlPolicy {
+            base: Duration::from_secs(60),
+            max: Duration::from_secs(600),
+        };
+        let file = dir.join("modes.json");
+        let mut table = BlockTable::with_lists(RsmRejectRewrite, ttl, 1);
+        table
+            .set_source_modes(
+                &[("ids".to_string(), block_table::SourceMode::Drop)],
+                block_table::SourceMode::Drop,
+            )
+            .unwrap();
+        let target: IpNet = "198.51.100.41/32".parse().unwrap();
+        table.detect_from(
+            target,
+            "test",
+            block_table::local_ms(),
+            Some("ids"),
+            Some(("ids", "1")),
+            Some(Duration::from_secs(600)),
+        );
+        assert_eq!(table.pending(), 0);
+        table.set_modes_config(source_modes::Config {
+            file: file.clone(),
+            cli: vec![],
+        });
+        rsm_modes_file(
+            &file,
+            &[("ids", "observe", "compiler: reproduced challenge")],
+        );
+        let blocks = Arc::new(tokio::sync::Mutex::new(table));
+        let db = SentinelDb::init(dir.join("events.sntl").to_str().unwrap(), None).unwrap();
+        assert_eq!(
+            reload_source_modes(&blocks, &db).await,
+            "OK 1 source modes changed; kernel update pending for 1 entries, retried every second"
+        );
+        assert_eq!(blocks.lock().await.pending(), 1);
     }
 
     fn rsm_modes_file(path: &std::path::Path, entries: &[(&str, &str, &str)]) {

@@ -196,7 +196,8 @@ def write_table(path, table):
 
 
 def reload_node(control_socket):
-    """`RELOAD_SOURCE_MODES` on the node's control socket: its reply, refused unless it is `OK`."""
+    """`RELOAD_SOURCE_MODES` on the node's control socket: its reply, refused unless it is `OK`
+    with no kernel update pending."""
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
         s.settimeout(CONTROL_SECONDS)
         try:
@@ -213,6 +214,9 @@ def reload_node(control_socket):
     text = reply.decode(errors="replace").strip()
     if not text.startswith("OK"):
         raise Refused(f"the node did not switch: {text[:200]!r}")
+    if "pending" in text:
+        # The node took the modes and retries its kernel entries (review of #96, F2).
+        raise Refused(f"the node took the modes but its kernel has not followed: {text[:200]!r}")
     return text
 
 

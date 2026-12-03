@@ -295,5 +295,30 @@ class ModeCompiler(unittest.TestCase):
         self.assertIn("control socket", self.printed)
 
 
+    def test_a_node_whose_kernel_has_not_followed_fails_the_run(self):
+        # Review of #96, F2: the node took the modes but its kernel entries are pending.
+        self.run_of("suricata", MC_T0, 10)
+        now = MC_T0 + 10 * MC_HOUR
+        path = Path(self.temp.name) / "ctl-pending.sock"
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(str(path))
+        server.listen(1)
+
+        def serve():
+            conn, _ = server.accept()
+            with conn:
+                conn.recv(1024)
+                conn.sendall(b"OK 1 source modes changed; kernel update pending for 1 entries, "
+                             b"retried every second\n")
+
+        t = threading.Thread(target=serve)
+        t.start()
+        self.compile(now, extra=["--control-socket", str(path)])
+        t.join(5)
+        server.close()
+        self.assertEqual(self.status, 1, self.printed)
+        self.assertIn("its kernel has not followed", self.printed)
+        self.assertTrue(self.modes.exists(), "the table is written; the node retries")
+
 if __name__ == "__main__":
     unittest.main(verbosity=2) if len(sys.argv) > 1 else unittest.main()

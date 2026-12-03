@@ -862,9 +862,12 @@ impl<B: Blocklist> BlockTable<B> {
     /// the default mode kept, so a source `named` no longer lists takes the default. Every
     /// applied entry is reconciled at once, so the kernel follows now rather than at a target's
     /// next change; FlowSpec and the mesh read the modes live. Returns the sources whose mode
-    /// changed, in table order; refused with nothing changed as [`set_source_modes`] refuses.
+    /// changed, in table order, then those it evicted from the names table (they take the
+    /// default); refused with nothing changed as [`set_source_modes`] refuses. A rewrite the
+    /// kernel refuses stays pending, as [`pending`] counts.
     ///
     /// [`set_source_modes`]: Self::set_source_modes
+    /// [`pending`]: Self::pending
     pub fn switch_source_modes(
         &mut self,
         named: &[(String, SourceMode)],
@@ -873,7 +876,7 @@ impl<B: Blocklist> BlockTable<B> {
         let before = self.sources.clone();
         let default = self.default_mode;
         self.set_source_modes(named, default)?;
-        let changed: Vec<(String, SourceMode)> = self
+        let mut changed: Vec<(String, SourceMode)> = self
             .sources
             .iter()
             .filter(|(name, mode)| {
@@ -885,6 +888,16 @@ impl<B: Blocklist> BlockTable<B> {
             })
             .cloned()
             .collect();
+        // A source the table no longer has room for: its reasons fall to the default source,
+        // so it now has the default mode (review of #96, F1).
+        changed.extend(
+            before
+                .iter()
+                .filter(|(name, mode)| {
+                    *mode != default && !self.sources.iter().any(|(n, _)| n == name)
+                })
+                .map(|(name, _)| (name.clone(), default)),
+        );
         if self.sources != before {
             // The names table is in the state file, and set_source_modes may have reordered it.
             self.dirty = true;
@@ -8087,6 +8100,32 @@ mod source_mode_tests {
             "the same modes change nothing"
         );
         assert!(!t.dirty(), "nor the state file");
+    }
+
+    /// Review of #96, F1: a switch that names MAX_SOURCE_NAMES new sources evicts an old one
+    /// from the names table, and its reasons fall to the default source. Its live entries take
+    /// the default mode now, and the evicted source is reported as changed.
+    #[test]
+    fn a_source_the_switch_evicts_from_the_names_table_takes_the_default_at_once() {
+        let mut t = BlockTable::with_lists(SmModeLists::default(), SM_POLICY, SM_NODE);
+        t.set_source_modes(&[("ids".into(), SourceMode::Drop)], SourceMode::Observe)
+            .unwrap();
+        sm_signal(&mut t, "ids", Some("1"), "203.0.113.7", SM_T0, 600);
+        assert_eq!(sm_observing(&t, "203.0.113.7"), Some(false));
+        let named: Vec<(String, SourceMode)> = (0..MAX_SOURCE_NAMES)
+            .map(|i| (format!("n{i}"), SourceMode::Observe))
+            .collect();
+        assert_eq!(
+            t.switch_source_modes(&named, SM_T0 + SM_S),
+            Ok(vec![("ids".to_string(), SourceMode::Observe)]),
+            "ids left the table: the default (observe) holds its reasons"
+        );
+        assert!(t.observes_target(sm_net("203.0.113.7"), SM_T0 + SM_S));
+        assert_eq!(
+            sm_observing(&t, "203.0.113.7"),
+            Some(true),
+            "the kernel entry observes now"
+        );
     }
 
     #[test]
