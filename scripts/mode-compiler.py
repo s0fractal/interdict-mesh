@@ -211,6 +211,10 @@ def reload_node(control_socket):
                 reply += chunk
         except OSError as e:
             raise Refused(f"the node's control socket {control_socket}: {e}")
+    if not reply.endswith(b"\n") or len(reply) > MAX_REPLY_BYTES:
+        # The node ends every reply with a newline: anything else was cut off or is no reply
+        # of the node's, and its OK says nothing (review of #96, F3).
+        raise Refused(f"no whole reply from the node: {reply[:200]!r}")
     text = reply.decode(errors="replace").strip()
     if not text.startswith("OK"):
         raise Refused(f"the node did not switch: {text[:200]!r}")

@@ -320,5 +320,32 @@ class ModeCompiler(unittest.TestCase):
         self.assertIn("its kernel has not followed", self.printed)
         self.assertTrue(self.modes.exists(), "the table is written; the node retries")
 
+    def test_a_reply_cut_before_its_newline_fails_the_run(self):
+        # Review of #96, F3: the prefix of a pending reply, then the connection closes.
+        self.run_of("suricata", MC_T0, 10)
+        now = MC_T0 + 10 * MC_HOUR
+        path = Path(self.temp.name) / "ctl-cut.sock"
+        for answer in (b"OK 1 source modes changed; kernel update ",
+                       b"OK " + b"x" * compiler.MAX_REPLY_BYTES):
+            with self.subTest(answer=answer[:40]):
+                server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                path.unlink(missing_ok=True)
+                server.bind(str(path))
+                server.listen(1)
+
+                def serve():
+                    conn, _ = server.accept()
+                    with conn:
+                        conn.recv(1024)
+                        conn.sendall(answer)
+
+                t = threading.Thread(target=serve)
+                t.start()
+                self.compile(now, extra=["--control-socket", str(path)])
+                t.join(5)
+                server.close()
+                self.assertEqual(self.status, 1, self.printed)
+                self.assertIn("no whole reply", self.printed)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2) if len(sys.argv) > 1 else unittest.main()

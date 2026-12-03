@@ -75,8 +75,9 @@ Warrant 3 already carries the counterexample:
     reported (`rate_limited`) and do not count.
   - **Writes.** The table is written whole (a file beside it, then a rename) and only when it
     changes. With `scripts/mode-compiler.py compile --control-socket PATH` the compiler sends
-    `RELOAD_SOURCE_MODES` and fails unless the node answers `OK` with no kernel update
-    pending. A pending answer still leaves the table written: the node retries its kernel.
+    `RELOAD_SOURCE_MODES` and fails unless the node answers a whole line (at most 1 KiB, ending
+    in a newline) saying `OK` with no kernel update pending. A pending answer still leaves the
+    table written: the node retries its kernel.
   - **Refused, nothing written:** more than 16 judged sources, two lineages naming one source,
     a bad flag, or another run holding the store.
 - **Where the decision lives.** The rule is the compiler's, from records anyone holding the store
@@ -131,13 +132,13 @@ starts again from the first version after it.
     - `a_source_modes_file_that_does_not_read_is_refused_whole`;
     - `the_largest_source_modes_file_fits_its_read_bound`;
     - `the_file_overrides_the_flags_for_the_names_it_lists_and_says_why`.
-- **The compiler**, `scripts/test_mode_compiler.py` (9 tests): a real Warrant 3 store with records
+- **The compiler**, `scripts/test_mode_compiler.py` (10 tests): a real Warrant 3 store with records
   filed at chosen times, read back through warrant-graph 3.0.0a10, and a stand-in control socket.
   The rules covered: the brake to the second, each way a verdict stops counting, a challenge
   before and after its replay, unnamed challengers and non-replayers, the rate, the whole write,
-  a refused switch, and a switch whose kernel update is pending. These tests were written after
-  the compiler. Each rule was then broken by hand to see a test fail (18 changes). Four survived
-  at first and each got its case:
+  a refused switch, a switch whose kernel update is pending, and a reply cut short. These tests
+  were written after the compiler. Each rule was then broken by hand to see a test fail (18
+  changes). Four survived at first and each got its case:
   - a replay of another version;
   - the first of several replays;
   - a challenge read before its replay;
