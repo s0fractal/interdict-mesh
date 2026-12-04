@@ -38,7 +38,7 @@ nodes on one host, XDP generic on two veth pairs, meshed over loopback.
 `run-mesh.sh` is the runner of 2026-11-07 with two additions. It samples both nodes'
 counters every 5 s (`counters.csv`): digest mismatches, snapshots sent, throttled requests and
 dropped urgent broadcasts. `CHURN_AT=N` starts each driver's hold once it holds N claims.
-`drive.py` is the driver of 2026-11-06 with that option (`drive.py --churn-at`). As before:
+`drive.py` is the driver of 2026-11-06 with that option (`docs/measurements/2026-12-04-mesh-share-and-reasons/drive.py --churn-at`). As before:
 - A (node 1, measured) takes B's whole peer share (196 608);
 - B keeps its defaults (65 536 of A's claims);
 - each driver signals over 16 connections until its node first refuses, then holds.
