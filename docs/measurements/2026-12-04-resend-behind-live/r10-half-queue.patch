@@ -1,0 +1,61 @@
+commit ada5cbb7a308ed78c803b97a3c0f46219f2bbd40
+Author: s0fractal <sergey.glova@gmail.com>
+Date:   Fri Dec 4 16:04:06 2026 +0200
+
+    Mesh: a whole-table resend fills at most half a peer's urgent queue (RC-2 finding 4)
+    
+    Live claims and retractions are never waited for, so a snapshot that filled the
+    queue dropped every one sent meanwhile; a lost retraction left the peer's view
+    stale and its next digest asked for another snapshot (2026-12-04 r8).
+    
+    Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+diff --git a/orchestrator/src/p2p.rs b/orchestrator/src/p2p.rs
+index d521a7b..f9b905c 100644
+--- a/orchestrator/src/p2p.rs
++++ b/orchestrator/src/p2p.rs
+@@ -1044,6 +1044,10 @@ pub struct PeerLink {
+ pub const URGENT_QUEUE: usize = 256;
+ pub const BULK_QUEUE: usize = 64;
+ 
++/// How often a whole-table resend looks again for room in a peer's queue
++/// (`PeerRegistry::send_repair_to`).
++const REPAIR_POLL: Duration = Duration::from_millis(2);
++
+ impl PeerLink {
+     fn for_command(&self, command: &MeshCommand) -> &mpsc::Sender<SecureEnvelope> {
+         if command.urgent() {
+@@ -1231,7 +1235,32 @@ impl PeerRegistry {
+         node_id: u64,
+         crypto: &NodeCrypto,
+     ) -> Result<()> {
+-        self.send_to(addr, command, node_id, crypto).await
++        let tx = self
++            .peers
++            .read()
++            .await
++            .get(&addr)
++            .map(|(link, _, _)| link.for_command(command).clone())
++            .ok_or_else(|| anyhow::anyhow!("peer {} is not connected", addr))?;
++        // A frame goes in only while more than half the queue is free, so live decisions
++        // always find the other half. tokio's channel has no wait for k free slots (a waiter
++        // for many permits would hold the freed ones from `try_send`), so it polls.
++        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
++        while tx.capacity() <= tx.max_capacity() / 2 {
++            if tx.is_closed() {
++                bail!("peer {} writer closed", addr);
++            }
++            if tokio::time::Instant::now() >= deadline {
++                bail!("peer {} queue stayed half full for 2 s", addr);
++            }
++            tokio::time::sleep(REPAIR_POLL).await;
++        }
++        let envelope = seal(crypto, node_id, &NetworkMessage::Command(command.clone()))?;
++        match timeout(Duration::from_secs(2), tx.send(envelope)).await {
++            Ok(Ok(())) => Ok(()),
++            Ok(Err(_)) => Err(anyhow::anyhow!("peer {} writer closed", addr)),
++            Err(_) => Err(anyhow::anyhow!("peer {} queue stayed full for 2 s", addr)),
++        }
+     }
+ 
+     /// Replaces the trust store. Connections of peers whose key was removed are closed on

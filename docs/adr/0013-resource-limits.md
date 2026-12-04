@@ -1,6 +1,6 @@
 # ADR-0013. Контракт ресурсів мешу
 
-**Статус:** реалізовано. **Дата:** 2026-09-27.
+**Статус:** реалізовано. **Дата:** 2026-09-27. **Поправка:** 2026-12-04 (черги до піра, нижче).
 
 ## Контекст
 
@@ -149,3 +149,60 @@
 
 Після вимірювань на цільовому залізі та в пілоті (ліміти виведено з цін у контейнері), або коли
 потрібна пріоритезація заявок над телеметрією в межах бюджету піра.
+
+## Amendment 2026-12-04: a whole-table resend waits behind live claims; a digest goes among them
+
+**Found by measurement.** Two nodes at their bounds, one churning against the other's full
+table, sent each other whole tables about every 15 s for as long as the churn lasted: 25 in
+370 s (`docs/measurements/2026-12-04-mesh-share-and-reasons`, r8). The cause was the order of
+this ADR's queues (`docs/measurements/2026-12-04-resend-behind-live`):
+- **A snapshot does not fit the burst.** A node's whole share at the bounds is 196 592 claims,
+  about 525 frames and 58 MiB. The burst above is 32 MiB, so a snapshot is paced at 4 MiB/s
+  over seconds.
+- **It starved live claims.** In the urgent queue (256 frames) it kept the queue full that whole
+  time. Every live claim and retraction sent meanwhile was dropped (`broadcast` never waits): 12
+  970 in the hold of r8. A lost retraction of a claim the peer had refused left the peer's view
+  with an id the sender no longer had. The snapshot's own retraction list was taken before the
+  loss, so it did not carry it, and the next digest asked for another snapshot.
+- **A digest was out of its place.** It said "my claims as of here", but it travelled in the
+  background queue and was queued after the table lock was released. Live claims sent after it
+  could reach the peer first, so the peer's view differed from it even when nothing was lost.
+
+**Decision.**
+- **The order.** The urgent queue carries claims, retractions, digests and snapshot requests;
+  keepalives too, as before. The background queue carries snapshots, telemetry and alerts. The
+  writer still empties the urgent queue first. (The decision above put snapshots in the urgent
+  queue and digests in the background one.)
+- **A snapshot waits for room** (`send_to`, 2 s for each frame) and is never dropped. Live
+  claims overtake it, which is safe: claims are named by their content, and a retraction
+  recorded before its claim arrives still retracts it (ADR-0025).
+- **A node's own digest is hashed and queued under the table lock.** It is hashed over borrowed
+  ids, with no copy. The registry lock is taken after the table lock, as in a reload
+  (CONTROL-R1). A live claim changed under the lock before the digest is queued before it; one
+  changed after the lock is released is queued after it.
+- **The cost.** While a snapshot streams, telemetry and alerts are dropped first, as on any full
+  link (`interdict_mesh_broadcasts_dropped_total{class="bulk"}`). The table lock is held for one
+  hash of the node's own ids per `DIGEST_INTERVAL` (15 s).
+
+**Rejected.**
+- **Half the urgent queue kept free while a snapshot is sent** (r10). The paced link kept the
+  queue half full for 2 s at a time, so every snapshot after the first failed part way and the
+  view was never repaired.
+- **A third queue for snapshots** would add a field to `PeerLink`, whose literal a pinned witness
+  holds. The background queue already has the order wanted.
+- **Hashing under the lock but queueing after it** (r14): sealing the digest left room for live
+  claims to go first, and 5 whole tables were sent in the hold.
+
+**Effect** (r15, r8's workload). A's view of B differed from B's digest once, in the fill, and
+never in the hold. B sent 3 whole tables in all and none after the fill, against 25 in r8. It
+dropped no live broadcast in the hold, against 12 970. One run, agreeing with the diagnostic
+r13. S7 is not shown by it: B's longest tick crossed 500 ms in runs with and without the change
+(0.61 to 0.80 s; 0.48 s in r15). That is the RC-2 campaign's to judge.
+
+**Checked.**
+- `rc2_a_whole_table_resend_waits_behind_live_claims`: red before the change, with 4 of 4 live
+  claims dropped behind a resend.
+- `rc2_a_digest_goes_in_order_with_live_claims`: red before the change, the digest in the
+  background queue.
+- The tick's hash and queue under the lock are shown by r13 to r15, not by a test. The existing
+  witnesses that compare `digest` with a peer's `digest_of` cover the hash over borrowed ids.

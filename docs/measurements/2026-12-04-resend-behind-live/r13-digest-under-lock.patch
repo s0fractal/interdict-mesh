@@ -1,0 +1,27 @@
+diff --git a/orchestrator/src/main.rs b/orchestrator/src/main.rs
+index 2bc3d26..2d2b8d6 100644
+--- a/orchestrator/src/main.rs
++++ b/orchestrator/src/main.rs
+@@ -2418,16 +2418,12 @@ async fn main() -> Result<(), anyhow::Error> {
+                 // tick (RC-2: at every bound they are 0.1 s of a 0.13 s digest).
+                 if last_digest.elapsed() >= mesh_sync::DIGEST_INTERVAL {
+                     last_digest = std::time::Instant::now();
+-                    let ids = blocks
+-                        .lock()
+-                        .await
+-                        .digest_ids(block_table::local_ms());
+-                    let (registry, crypto) = (registry_tick.clone(), crypto_tick.clone());
+-                    tokio::spawn(async move {
+-                        let digest = block_table::digest_from(ids);
+-                        let cmd = MeshCommand::Digest { issuer: node_id_tick, digest };
+-                        let _ = registry.broadcast(&cmd, node_id_tick, &crypto).await;
+-                    });
++                    let held = blocks.lock().await;
++                    let ids = held.digest_ids(block_table::local_ms());
++                    let digest = block_table::digest_from(ids);
++                    let cmd = MeshCommand::Digest { issuer: node_id_tick, digest };
++                    let _ = registry_tick.broadcast(&cmd, node_id_tick, &crypto_tick).await;
++                    drop(held);
+                 }
+ 
+                 // ADR-0022 (opt-in): the durable head as a statement for an external stamp.

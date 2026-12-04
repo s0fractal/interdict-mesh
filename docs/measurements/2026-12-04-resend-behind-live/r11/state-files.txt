@@ -1,0 +1,2 @@
+-rw------- 1 root root 73167637 Dec  4 16:26 /home/s0fractal.guest/runs/r11/a/state.json
+-rw------- 1 root root 87053080 Dec  4 16:32 /home/s0fractal.guest/runs/r11/b/state.json
