@@ -2414,18 +2414,21 @@ async fn main() -> Result<(), anyhow::Error> {
                 let _ = submit_state(&state_store, &blocks).await;
 
                 // ADR-3 anti-entropy: a peer whose digest differs answers with its state. The
-                // digest is hashed under the lock and queued at once, in the urgent queue with
+                // digest is hashed and queued under the table lock, in the urgent queue with
                 // this node's live claims (RC-2 finding 4, ADR-0013 amendment 2026-12-04): a
-                // claim changed between taking the ids and queueing the digest made the peer's
-                // view differ from it. Over borrowed ids, without the copy the lock once gave
-                // the off-tick hash.
+                // claim changed before it was queued reached the peer first, and the peer's
+                // view differed from it (r14, queued after the lock: 5 whole tables in the
+                // hold; r13 under it: none). The registry lock comes after the table lock
+                // here as in a reload (CONTROL-R1), and `broadcast` never waits for a queue.
                 if last_digest.elapsed() >= mesh_sync::DIGEST_INTERVAL {
                     last_digest = std::time::Instant::now();
-                    let digest = blocks.lock().await.digest(block_table::local_ms());
+                    let table = blocks.lock().await;
+                    let digest = table.digest(block_table::local_ms());
                     let cmd = MeshCommand::Digest { issuer: node_id_tick, digest };
                     let _ = registry_tick
                         .broadcast(&cmd, node_id_tick, &crypto_tick)
                         .await;
+                    drop(table);
                 }
 
                 // ADR-0022 (opt-in): the durable head as a statement for an external stamp.
