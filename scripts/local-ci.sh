@@ -214,6 +214,7 @@ python3 scripts/test_task_inputs.py
 python3 scripts/test_contract_store.py
 python3 scripts/test_shadow_bridge.py
 python3 scripts/test_mode_compiler.py
+python3 scripts/test_source_challenge.py
 python3 scripts/test_gate_provenance.py
 python3 scripts/test_trust_root.py
 python3 scripts/test_sokol_dev.py
@@ -250,6 +251,10 @@ as_root SMOKE_REQUIRE="suricata crowdsec gobgp wireguard" scripts/xdp-smoke.sh t
 step "demo (3 nodes, attacker, rogue node, Suricata)"
 as_root DEMO_AUTO=1 demo/demo.sh target/release
 if pgrep -af '[o]rchestrator --interface sd-'; then echo "demo left nodes running"; exit 1; fi
+
+step "G3 stand (sensor and core, store, compiler, challenge)"
+as_root PY="$(command -v python3)" scripts/g3-stand.sh target/release
+if pgrep -af '[o]rchestrator --interface g3-'; then echo "the stand left nodes running"; exit 1; fi
 
 step "runbook rehearsal (systemd)"
 rm -rf /tmp/rh-a /tmp/rh-b && mkdir -p /tmp/rh-a /tmp/rh-b
