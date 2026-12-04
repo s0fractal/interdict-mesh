@@ -361,6 +361,7 @@ jobs:
           python3 scripts/test_contract_store.py
           python3 scripts/test_shadow_bridge.py
           python3 scripts/test_mode_compiler.py
+          python3 scripts/test_source_challenge.py
           python3 scripts/test_gate_provenance.py
           python3 scripts/test_trust_root.py
           python3 scripts/test_sokol_dev.py
@@ -408,6 +409,15 @@ jobs:
           sudo DEMO_AUTO=1 demo/demo.sh target/release
           # The demo leaves nothing behind (its nodes once kept running and heartbeating).
           if pgrep -af '[o]rchestrator --interface sd-'; then echo "demo left nodes running"; exit 1; fi
+
+      # G3 end to end (ADR-0038): a source from observe to drop on its record in the store and back on
+      # a reproduced challenge, sensor and core in netns with no route out, no person. About two minutes.
+      - name: G3 stand (sensor and core, store, compiler, challenge)
+        if: matrix.part == 'demo'
+        timeout-minutes: 6
+        run: |
+          sudo PY="$(command -v python3)" scripts/g3-stand.sh target/release
+          if pgrep -af '[o]rchestrator --interface g3-'; then echo "the stand left nodes running"; exit 1; fi
 
       - name: Build manifest and checksums
         if: always() && matrix.part == 'test'
