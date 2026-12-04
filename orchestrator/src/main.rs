@@ -875,6 +875,10 @@ async fn send_snapshot<B: block_table::Blocklist>(
             return;
         }
     }
+    registry
+        .stats
+        .snapshots_sent
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     log::info!("[Mesh] Sent {} shared blocks to {}", total, addr);
 }
 
@@ -2521,6 +2525,8 @@ async fn main() -> Result<(), anyhow::Error> {
                     snapshot.mesh_frames_delayed = stats.frames_delayed.load(Ordering::Relaxed);
                     snapshot.mesh_sync_requests_throttled =
                         sync_throttled.load(Ordering::Relaxed);
+                    snapshot.mesh_digest_mismatches = stats.digest_mismatches.load(Ordering::Relaxed);
+                    snapshot.mesh_snapshots_sent = stats.snapshots_sent.load(Ordering::Relaxed);
                     snapshot.audit_witnesses_recorded = witness_stats.recorded.load(Ordering::Relaxed);
                     if let Some(anchorer) = anchorer.as_ref() {
                         snapshot.audit_anchors_written = anchorer.stats.written.load(Ordering::Relaxed);
@@ -4078,6 +4084,50 @@ mod tests {
         assert!(
             second.is_err(),
             "two writers would interleave sequence numbers"
+        );
+    }
+
+    /// RC-2 finding 4: a whole table sent to a peer is counted once, when every frame is
+    /// queued; a snapshot to a peer that is not connected is not.
+    #[tokio::test]
+    async fn rc2_snapshot_count_counts_a_whole_table_once_and_not_an_unsent_one() {
+        use std::sync::atomic::Ordering;
+        let blocks = Arc::new(tokio::sync::Mutex::new(BlockTable::with_lists(
+            AcceptLists,
+            TtlPolicy {
+                base: Duration::from_secs(60),
+                max: Duration::from_secs(600),
+            },
+            1,
+        )));
+        let registry = PeerRegistry::new(TrustStore::default());
+        let (tx, mut rx) = mpsc::channel(64);
+        let link = p2p::PeerLink {
+            urgent: tx.clone(),
+            bulk: tx,
+            features: Arc::from(Vec::new()),
+        };
+        let peer: std::net::SocketAddr = "127.0.0.1:1".parse().unwrap();
+        registry.add_peer(peer, link, 2, 1).await;
+        let crypto = Arc::new(NodeCrypto::generate());
+        send_snapshot(peer, &blocks, &registry, 1, &crypto).await;
+        assert!(
+            rx.try_recv().is_ok(),
+            "the snapshot reached the peer's queue"
+        );
+        assert_eq!(registry.stats.snapshots_sent.load(Ordering::Relaxed), 1);
+        send_snapshot(
+            "127.0.0.9:1".parse().unwrap(),
+            &blocks,
+            &registry,
+            1,
+            &crypto,
+        )
+        .await;
+        assert_eq!(
+            registry.stats.snapshots_sent.load(Ordering::Relaxed),
+            1,
+            "a snapshot to a peer that is not connected was counted"
         );
     }
 }

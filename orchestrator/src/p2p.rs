@@ -139,6 +139,11 @@ pub struct MeshStats {
     /// Handshakes refused: a pinned node connected from an address its peers-file entry does
     /// not bind it to (ADR-0027). Its key was used from somewhere it is not.
     pub wrong_address: std::sync::atomic::AtomicU64,
+    /// Peer digests that differed from this node's view of that peer's own claims; each asks
+    /// the peer for its whole table when the peer is connected (RC-2 finding 4).
+    pub digest_mismatches: std::sync::atomic::AtomicU64,
+    /// Whole tables (snapshots) this node sent to a peer, every frame queued.
+    pub snapshots_sent: std::sync::atomic::AtomicU64,
 }
 
 /// Admission of connections that have not authenticated yet.

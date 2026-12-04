@@ -235,6 +235,10 @@ impl<B: Blocklist + Send + 'static, M: ConfigMap + 'static> MeshDispatch<B, M> {
                     .digest_ids_of(issuer, block_table::local_ms());
                 let ours = block_table::digest_from(ids);
                 if ours != digest {
+                    self.registry
+                        .stats
+                        .digest_mismatches
+                        .fetch_add(1, Ordering::Relaxed);
                     if let Some(addr) = self.registry.addr_of(issuer).await {
                         log::info!(
                             "[Mesh] Node {}'s claims differ from our view; asking it",
@@ -802,5 +806,51 @@ mod tests {
             "one mesh block became several operator telemetry lines: {line:?}"
         );
         assert!(line.ends_with('\n'));
+    }
+
+    /// RC-2 finding 4: a peer's digest that differs from this node's view of its claims is
+    /// counted (it asks the peer for its whole table); one that matches is not.
+    #[tokio::test]
+    async fn rc2_digest_count_counts_a_differing_digest_and_not_a_matching_one() {
+        use std::sync::atomic::Ordering;
+        let mut n = node("digest-count", None);
+        let matching = block_table::digest_from(Vec::new());
+        n.dispatch
+            .peer(MeshCommand::Digest {
+                issuer: PEER,
+                digest: matching.clone(),
+            })
+            .await;
+        let stats = n.dispatch.registry.stats.clone();
+        assert_eq!(stats.digest_mismatches.load(Ordering::Relaxed), 0);
+        n.dispatch
+            .peer(MeshCommand::Claim {
+                claim: peer_claim("198.51.100.90"),
+            })
+            .await;
+        n.dispatch
+            .peer(MeshCommand::Digest {
+                issuer: PEER,
+                digest: matching,
+            })
+            .await;
+        assert_eq!(
+            stats.digest_mismatches.load(Ordering::Relaxed),
+            1,
+            "a digest that leaves out a claim this node holds was not counted"
+        );
+        let held = n
+            .dispatch
+            .blocks
+            .lock()
+            .await
+            .digest_ids_of(PEER, block_table::local_ms());
+        n.dispatch
+            .peer(MeshCommand::Digest {
+                issuer: PEER,
+                digest: block_table::digest_from(held),
+            })
+            .await;
+        assert_eq!(stats.digest_mismatches.load(Ordering::Relaxed), 1);
     }
 }
