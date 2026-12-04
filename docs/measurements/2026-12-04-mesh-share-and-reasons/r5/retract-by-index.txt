@@ -1,0 +1,14 @@
+a
+{
+ "before_signal past": 42755,
+ "before_signal within": 27803,
+ "lifted within": 37685,
+ "not_holding within": 48
+}
+b
+{
+ "before_signal past": 43760,
+ "before_signal within": 37148,
+ "lifted within": 28372,
+ "not_holding within": 16
+}
