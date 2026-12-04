@@ -1,0 +1,14 @@
+# interdict-mesh / Sokol-Core (AI-for-AI entry point)
+
+> Do NOT start by ingesting 450 KB of prose docs (`ARCHITECTURE.md`, `docs/INVARIANTS.md`, `docs/RUNBOOK.md`). Orient from the Warrant 3 ledger and machine manifests first.
+
+## Deterministic read order
+1. `.warrant/v3.json` — bound Ed25519 keys, roles, and quorums (`pr/acceptor`, `roadmap/acceptor`, `pr/owner`).
+2. `python3 -m warrant.roadmap --root . view` (or `warrant-agent rely github.com/s0fractal/interdict-mesh <id>`) — live goals (`G1`–`G6`), `obligation@2` closures, pending acceptances, and `released` reopen triggers (`Take up again when ...`).
+3. `python3 scripts/sokol-dev.py next` — current `sokol-contract@1` pin correspondence, provisional owner-action candidates, and calibrated challenge catalog.
+4. `python3 scripts/task_inputs.py prepare` — bounded contract context packet from `docs/witness-manifest.json` (verifies `MATCH` vs `UNPINNED` against owner pins).
+
+## Verification & write discipline
+- `scripts/local-ci.sh` — local test, Kani, and witness verification gate.
+- `.warrant/merge.json` guards `owner_paths` (`.github/`, `.warrant/merge.json`, `docs/witness-manifest.json.sig`); never modify owner-pinned witnesses without owner merge.
+- Never hand-edit `.warrant/records.jsonl`; file PR heads (`pr-head@1`), closures, and `release` decisions through `warrant.review` / `warrant.roadmap`.
