@@ -1031,8 +1031,8 @@ fn check_canonical(payload: &str) -> Result<(), common::canonical::CanonicalErro
 /// remove only its own entry: a stale connection timing out after the peer already reconnected
 /// from the same address must not unregister the new one.
 /// A connected peer's two outgoing queues. The writer empties `urgent` first: block decisions,
-/// requests for repair and keepalives; `bulk` carries whole-table resends, telemetry, digests
-/// and alerts and is what a full link drops first (a resend waits for room instead).
+/// their digests, requests for repair and keepalives; `bulk` carries whole-table resends,
+/// telemetry and alerts and is what a full link drops first (a resend waits for room instead).
 #[derive(Clone)]
 pub struct PeerLink {
     pub urgent: mpsc::Sender<SecureEnvelope>,
