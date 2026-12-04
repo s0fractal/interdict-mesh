@@ -102,6 +102,11 @@ Each run is one build of this branch, in order. B's table was full at 88 s, and 
 - r7 (a full share at rest) and r9 (churn with no table full) were not rerun on these builds.
   Neither involved a snapshot after the fill.
 - Three or more nodes, and a link that drops frames, were not measured.
+- **After these runs**, the review of #99 (F1) found one more order r15 left open. A decision or
+  retraction waiting for the registry lock had already changed the table, so a tick in that
+  window could queue a digest that named it before it was queued. The fix: such a publication is
+  marked in flight, and the tick then sends no digest (ADR-0013, amendment 2026-12-04). r16
+  below is the run on that build.
 
 ## Files
 

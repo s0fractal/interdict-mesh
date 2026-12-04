@@ -178,8 +178,16 @@ this ADR's queues (`docs/measurements/2026-12-04-resend-behind-live`):
   recorded before its claim arrives still retracts it (ADR-0025).
 - **A node's own digest is hashed and queued under the table lock.** It is hashed over borrowed
   ids, with no copy. The registry lock is taken after the table lock, as in a reload
-  (CONTROL-R1). A live claim changed under the lock before the digest is queued before it; one
-  changed after the lock is released is queued after it.
+  (CONTROL-R1). A claim changed after the lock is released is queued after the digest.
+- **No digest while an own publication is in flight** (review of #99, F1). A producer of this
+  node's own claims and retractions (a decision, a detector's retraction, `UNBAN`, both
+  `FLUSH`es) releases the table before it waits for the registry, so that a cancelled
+  publication never holds the table (SHUTDOWN-S2). It marks its publication in flight under the
+  table lock with the change, and the mark ends once its frames are queued or it is cancelled.
+  The tick queues no digest while a mark is held and tries again at its next turn. So a change
+  in the digest's hash was queued before the digest. Without the mark, a tick that came while a
+  producer waited for the registry could go first, and a lossless peer read a digest naming a
+  claim it had not yet been sent.
 - **The cost.** While a snapshot streams, telemetry and alerts are dropped first, as on any full
   link (`interdict_mesh_broadcasts_dropped_total{class="bulk"}`). The table lock is held for one
   hash of the node's own ids per `DIGEST_INTERVAL` (15 s).
@@ -196,13 +204,19 @@ this ADR's queues (`docs/measurements/2026-12-04-resend-behind-live`):
 **Effect** (r15, r8's workload). A's view of B differed from B's digest once, 17 s after B's
 table filled, and not in the 280 s after. B sent 3 whole tables in all, the last at 110 s; in r8
 it sent 24, the last at 376 s. From 120 s to the end it dropped no live broadcast, against 12 970
-in r8. One run, agreeing with the diagnostic r13. S7 is not shown by it: B's longest tick crossed 500 ms in runs with and without the change
-(0.61 to 0.80 s; 0.48 s in r15). That is the RC-2 campaign's to judge.
+in r8. One run, agreeing with the diagnostic r13. S7 is not shown by it: B's longest tick crossed
+500 ms in runs with and without the change (0.61 to 0.80 s; 0.48 s in r15). That is the RC-2 campaign's to judge.
 
 **Checked.**
 - `rc2_a_whole_table_resend_waits_behind_live_claims`: red before the change, with 4 of 4 live
   claims dropped behind a resend.
 - `rc2_a_digest_goes_in_order_with_live_claims`: red before the change, the digest in the
   background queue.
+- `rc2_a_digest_never_overtakes_an_own_claim_in_flight` and
+  `rc2_a_digest_never_overtakes_an_own_retraction_in_flight`: red before the mark, a lossless
+  peer reading the digest before the claim or retraction it reflects. They run the tick's own
+  digest step (`queue_own_digest`) with the producer waiting on the registry's actual write lock.
+  `UNBAN` and the `FLUSH`es take the same mark and are not tested apart.
 - The tick's hash and queue under the lock are shown by r13 to r15, not by a test. The existing
   witnesses that compare `digest` with a peer's `digest_of` cover the hash over borrowed ids.
+- r15 ran before the mark; no run has measured it.
