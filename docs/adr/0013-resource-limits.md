@@ -193,10 +193,10 @@ this ADR's queues (`docs/measurements/2026-12-04-resend-behind-live`):
 - **Hashing under the lock but queueing after it** (r14): sealing the digest left room for live
   claims to go first, and 5 whole tables were sent in the hold.
 
-**Effect** (r15, r8's workload). A's view of B differed from B's digest once, in the fill, and
-never in the hold. B sent 3 whole tables in all and none after the fill, against 25 in r8. It
-dropped no live broadcast in the hold, against 12 970. One run, agreeing with the diagnostic
-r13. S7 is not shown by it: B's longest tick crossed 500 ms in runs with and without the change
+**Effect** (r15, r8's workload). A's view of B differed from B's digest once, 17 s after B's
+table filled, and not in the 280 s after. B sent 3 whole tables in all, the last at 110 s; in r8
+it sent 24, the last at 376 s. From 120 s to the end it dropped no live broadcast, against 12 970
+in r8. One run, agreeing with the diagnostic r13. S7 is not shown by it: B's longest tick crossed 500 ms in runs with and without the change
 (0.61 to 0.80 s; 0.48 s in r15). That is the RC-2 campaign's to judge.
 
 **Checked.**

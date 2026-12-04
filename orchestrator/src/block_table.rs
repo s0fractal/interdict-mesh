@@ -2712,8 +2712,8 @@ impl<B: Blocklist> BlockTable<B> {
     /// ids: the tick takes it under the table lock (RC-2 finding 4, 2026-12-04). A digest
     /// names the claims as of its place among this node's live claims and retractions; hashed
     /// after the lock, claims changed meanwhile were sent before it, the peer's view differed
-    /// from it, and the peer asked for a whole table (r12: 7 in 300 s; r13 under the lock:
-    /// none after the fill). Own claims are never refused here, so these are the ids
+    /// from it, and the peer asked for a whole table (r12 to r15 of the measurement
+    /// 2026-12-04-resend-behind-live). Own claims are never refused here, so these are the ids
     /// [`Self::digest_ids_of`] takes for this node. Not `cfg(test)`: pinned witnesses reach it.
     pub fn digest(&self, now_ms: u64) -> String {
         let mut ids: Vec<&ClaimId> = self

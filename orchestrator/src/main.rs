@@ -2417,9 +2417,9 @@ async fn main() -> Result<(), anyhow::Error> {
                 // digest is hashed and queued under the table lock, in the urgent queue with
                 // this node's live claims (RC-2 finding 4, ADR-0013 amendment 2026-12-04): a
                 // claim changed before it was queued reached the peer first, and the peer's
-                // view differed from it (r14, queued after the lock: 5 whole tables in the
-                // hold; r13 under it: none). The registry lock comes after the table lock
-                // here as in a reload (CONTROL-R1), and `broadcast` never waits for a queue.
+                // view differed from it (docs/measurements/2026-12-04-resend-behind-live, r14
+                // queued after the lock, r15 under it). The registry lock comes after the table
+                // lock here as in a reload (CONTROL-R1), and `broadcast` never waits for a queue.
                 if last_digest.elapsed() >= mesh_sync::DIGEST_INTERVAL {
                     last_digest = std::time::Instant::now();
                     let table = blocks.lock().await;

@@ -26,9 +26,9 @@ in 370 s. It did not find the cause.
   - a digest goes in the urgent queue with the live claims, hashed and queued under the table
     lock.
 
-  With B churning against A's full table, A's view differed from B's digest once, in the fill,
-  and never in the hold. B sent 3 whole tables in all and none after the fill; it dropped no live
-  broadcast in the hold.
+  With B churning against A's full table, A's view differed from B's digest once, 17 s after
+  B's table filled, and not in the 280 s after. B sent 3 whole tables in all, the last at 110 s
+  (25 in r8, the last at 376 s); it dropped no live broadcast from 120 s to the end.
 - **Not shown:** that S7 holds. B's longest tick crossed 500 ms in r10, r12 and r14 (0.62 s,
   0.61 s, 0.80 s), on builds with and without these changes; in r15 it was 0.48 s. That goes to
   the RC-2 campaign `48d8c59b9677` with the 0.705 s of the measurement before.
@@ -45,18 +45,18 @@ sudo docs/measurements/2026-12-04-mesh-share-and-reasons/run-mesh.sh target/rele
 
 ## 1. Runs
 
-Each run is one build of this branch, in order. The counters are those of `counters.csv`: the
-value about 30 s into the hold (120 s; B's table was full at 88 s) and at the end (386 s).
+Each run is one build of this branch, in order. B's table was full at 88 s, and the hold ran to
+386 s. The counts are from `counters.csv`: the run's total and when the last one came.
 
-| Run | Build | Change | A: digest mismatches | B: whole tables sent | B: live broadcasts dropped in the hold |
+| Run | Build | Change | A: digest mismatches (last at) | B: whole tables sent (last at) | B: live broadcasts dropped, 120 s to the end |
 |---|---|---|---|---|---|
-| r8 (before) | `18262a54` | none | 5 → 22 | 8 → 24 | 12 970 |
-| r10 | `ada5cbb7` | a snapshot fills at most half the urgent queue | 7 → 24 | 1 → 1 (25 failed) | 743 |
-| r11 | `6a61b613` | a snapshot goes in the background queue | 5 → 11 | 6 → 12 | 0 |
-| r12 | `9f662443` | r11, and a digest goes in the urgent queue | 3 → 8 | 4 → 9 | 0 |
-| r13 | `9f662443-dirty` | r12, the digest hashed and queued under the lock as it was (`r13-digest-under-lock.patch`) | 4 → 4 | 5 → 6 | 0 |
-| r14 | `1768f302` | r12, hashed under the lock over borrowed ids, queued after it | 1 → 6 | 2 → 7 | 0 |
-| r15 | `d07d2c3b` | r14, queued under the lock too | 1 → 1 | 3 → 3 | 0 |
+| r8 (before) | `18262a54` | none | 22 (381 s) | 24 (376 s) | 12 970 |
+| r10 | `ada5cbb7` | a snapshot fills at most half the urgent queue | 24 (376 s) | 1 (0 s), 25 failed part way | 743 |
+| r11 | `6a61b613` | a snapshot goes in the background queue | 11 (356 s) | 12 (361 s) | 0 |
+| r12 | `9f662443` | r11, and a digest goes in the urgent queue | 8 (341 s) | 9 (346 s) | 0 |
+| r13 | `9f662443-dirty` | r12, the digest hashed and queued under the lock as it was (`r13-digest-under-lock.patch`) | 4 (95 s) | 6 (120 s) | 0 |
+| r14 | `1768f302` | r12, hashed under the lock over borrowed ids, queued after it | 6 (391 s) | 7 (391 s) | 0 |
+| r15 | `d07d2c3b` | r14, queued under the lock too | 1 (105 s) | 3 (110 s) | 0 |
 
 - **r10, rejected.** It left half the urgent queue free while a snapshot was sent
   (`r10-half-queue.patch`). The paced link kept the queue half full for 2 s at a time, so every
@@ -69,11 +69,12 @@ value about 30 s into the hold (120 s; B's table was full at 88 s) and at the en
   40 s. The tick took the ids under the lock, but hashed and queued them in a task of its own,
   and claims changed in between were queued first. Live broadcasts are queued after the table
   lock is released (IPC, `ipc.rs`).
-- **r13** was a diagnostic build that hashed and queued the digest under the lock. After the fill
-  there was no mismatch.
+- **r13** was a diagnostic build that hashed and queued the digest under the lock. The last
+  mismatch came 7 s after B's table filled, and none in the 290 s after.
 - **r14.** Hashing under the lock but queueing after it was not enough. Sealing the digest left
   room for live claims to go first.
-- **r15** is the form on this branch. Nothing differed after the fill.
+- **r15** is the form on this branch. Its one mismatch came 17 s after B's table filled, and none
+  in the 280 s after.
 
 ## 2. What it costs
 
