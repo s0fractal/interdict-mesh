@@ -284,5 +284,21 @@ class SourceChallenge(unittest.TestCase):
         self.assertEqual(len(self.replays_by("replayer1")), challenge.MAX_REPLAYS + 1)
 
 
+    def test_a_prefix_signal_covering_a_known_good_host_is_challenged_and_reproduced(self):
+        # Review of #97, F1: the node takes prefix signals; a /29 drops the one client the operator
+        # knows is good, though the rest of the /29 is not known to be good.
+        self.verdict("stand-ids", self.t0)
+        covering = sc_signal("stand-ids", "10.251.0.40/29")
+        [seq] = self.append(covering)
+        self.append(sc_signal("stand-ids", "10.251.1.0/24"), sc_signal("stand-ids", "10.251.0.48/29"))
+        status, out = self.file_as(good=("10.251.0.42/32",))
+        self.assertEqual(status, 0, self.printed)
+        self.assertEqual(out["filed"], 1)
+        self.assertEqual(self.challenges_by("alice")[out["challenge"]]["records"], [{"seq": seq, "text": covering}],
+                         "only the prefix that covers the good host; disjoint prefixes are not cited")
+        self.replay_as(good=("10.251.0.42/32",))
+        self.assertEqual({b["verdict"] for b in self.replays_by("replayer1").values()}, {"reproduces"})
+
+
 if __name__ == "__main__":
     sys.exit(unittest.main())

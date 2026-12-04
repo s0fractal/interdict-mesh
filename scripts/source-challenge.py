@@ -11,14 +11,15 @@ whoever sent them. A detector that signals a client the operator knows is good p
 client keeps sending. That is a counterexample only someone who knows the client can give.
 
 `file` reads the node's audit chain (`monitor --verify`, then `monitor --dump`) and finds the `SIGNAL`
-records of source S whose target lies in a `--good` network. It cites up to MAX_RECORDS of those not cited
-before by A, each by its sequence number and its exact text, in one `challenge` against the newest
-`shadow-verdict@1` version of S filed by B (scripts/shadow-bridge.py, ADR-0036).
+records of source S whose target holds an address of a `--good` network (a prefix that covers one counts).
+It cites up to MAX_RECORDS of those not cited before by A, each by its sequence number and its exact
+text, in one `challenge` against the newest `shadow-verdict@1` version of S filed by B
+(scripts/shadow-bridge.py, ADR-0036).
 
 `replay`, run by an actor holding the store's `replayer` role, attests on each challenge of a `--challenger`
 it has not replayed yet, on the version that challenge targets (Warrant 3 §5):
 - `reproduces`: every cited record is on its own verified chain with the same text, is a `SIGNAL` of the
-  challenged version's source, and targets an address in the replayer's own `--good` networks;
+  challenged version's source, and its target holds an address of the replayer's own `--good` networks;
 - `does_not_reproduce`: a cited record says otherwise;
 - `no_result`: a cited record is not in the chain's active file (rotated away, or never there);
 - `does_not_apply`: the challenge does not read as one of these.
@@ -85,12 +86,13 @@ def fields(text):
 
 
 def known_good(target, good):
-    """Whether a signal's target lies in one of the `good` networks."""
+    """Whether a signal's target holds any address of the `good` networks: a prefix that covers a known-good
+    client blocks it, however much else it covers (review of #97, F1)."""
     try:
         net = ipaddress.ip_network(target, strict=False)
     except ValueError:
         return False
-    return any(net.version == g.version and net.subnet_of(g) for g in good)
+    return any(net.version == g.version and net.overlaps(g) for g in good)
 
 
 def signal_on_good(text, source, good):

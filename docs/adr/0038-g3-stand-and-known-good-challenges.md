@@ -26,8 +26,10 @@ someone who knows the client can say the block was wrong, and a challenge is whe
 
 - **`scripts/source-challenge.py file`** is the challenger's run.
   - It reads the node's audit chain: `monitor --verify` must pass, then `monitor --dump`.
-  - It finds the `SIGNAL` records of source S whose target lies in one of its known-good networks
-    (`source-challenge.py file --good`). A `SIGNAL` is a detection the node accepted. It is on the
+  - It finds the `SIGNAL` records of source S whose target holds an address of one of its
+    known-good networks (`source-challenge.py file --good`). A prefix target that covers a
+    known-good client counts, however much else it covers: it blocks that client (review of #97,
+    F1). A `SIGNAL` is a detection the node accepted. It is on the
     chain at once, while its block is still live, so the challenge need not wait for the block's
     outcome.
   - It cites at most `MAX_RECORDS` (16) of the records it has not cited before, each by its sequence
@@ -40,8 +42,8 @@ someone who knows the client can say the block was wrong, and a challenge is whe
   challenger (`source-challenge.py replay --challenger`, at most 8) that it has not replayed yet,
   it attests on the version the challenge targets (`on`). The verdict is one of:
   - `reproduces`: every cited record is on the replayer's own verified chain with the same text, is
-    a `SIGNAL` of the challenged version's source, and targets an address in the replayer's own
-    known-good networks (`source-challenge.py replay --good`);
+    a `SIGNAL` of the challenged version's source, and its target holds an address of the
+    replayer's own known-good networks (`source-challenge.py replay --good`);
   - `does_not_reproduce`: a cited record says otherwise;
   - `no_result`: a cited record is not in the chain's active file;
   - `does_not_apply`: the challenge does not read as one of these (from 1 to 16 records, each a
@@ -98,7 +100,7 @@ someone who knows the client can say the block was wrong, and a challenge is whe
 
 ## Verification
 
-- **`scripts/test_source_challenge.py`** (7 tests) uses a real Warrant 3 store and a stand-in
+- **`scripts/test_source_challenge.py`** (8 tests) uses a real Warrant 3 store and a stand-in
   monitor; the compiler of ADR-0037 reads the store:
   - test_a_challenger_cites_the_sources_signals_on_known_good_addresses_against_its_newest_verdict;
   - test_a_challenge_cites_at_most_its_bound_and_the_next_run_cites_the_rest;
@@ -106,7 +108,11 @@ someone who knows the client can say the block was wrong, and a challenge is whe
   - test_the_compiler_returns_the_source_to_observe_on_the_reproduced_challenge;
   - test_a_chain_that_does_not_verify_or_a_signer_without_its_role_files_nothing;
   - test_good_networks_and_challengers_are_bounded_and_must_read;
-  - test_a_replay_run_attests_on_at_most_its_bound_and_the_next_run_on_the_rest.
+  - test_a_replay_run_attests_on_at_most_its_bound_and_the_next_run_on_the_rest;
+  - from the review of #97 (Codex, F1 `1caf13af189c`):
+    test_a_prefix_signal_covering_a_known_good_host_is_challenged_and_reproduced. A prefix signal
+    covering one known-good host was neither filed nor reproduced, since the target had to lie
+    inside a known-good network. The test failed on its assertion before the fix.
 
   The first six were written before the code and failed on their assertions against a stub. Each
   rule was then broken by hand to see a test fail (26 changes). Five survived at first, and each
