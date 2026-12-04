@@ -1,0 +1,54 @@
+a 2026-12-04T12:10:42Z digest ids 47531
+a 2026-12-04T12:10:46Z mismatch from 2: held 13033 all 13033 refused 67592000000 no_room None (refused + 1e6*claims)
+a 2026-12-04T12:10:58Z digest ids 77537
+a 2026-12-04T12:11:02Z mismatch from 2: held 60024 all 60024 refused 145753000000 no_room None (refused + 1e6*claims)
+a 2026-12-04T12:11:13Z digest ids 107539
+a 2026-12-04T12:11:14Z mismatch from 2: held 105295 all 105295 refused 216230000000 no_room None (refused + 1e6*claims)
+a 2026-12-04T12:11:28Z digest ids 137543
+a 2026-12-04T12:11:29Z mismatch from 2: held 118319 all 118319 refused 259720000000 no_room None (refused + 1e6*claims)
+a 2026-12-04T12:11:44Z digest ids 142743
+a 2026-12-04T12:11:45Z mismatch from 2: held 119401 all 119401 refused 262144027908 no_room Some("too many known claims") (refused + 1e6*claims)
+a 2026-12-04T12:11:59Z digest ids 142743
+a 2026-12-04T12:12:01Z mismatch from 2: held 119401 all 119401 refused 262144054101 no_room Some("too many known claims") (refused + 1e6*claims)
+a 2026-12-04T12:12:15Z digest ids 142743
+a 2026-12-04T12:12:17Z mismatch from 2: held 119401 all 119401 refused 262144077295 no_room Some("too many known claims") (refused + 1e6*claims)
+a 2026-12-04T12:12:30Z digest ids 142743
+a 2026-12-04T12:12:33Z mismatch from 2: held 119401 all 119401 refused 262144077278 no_room Some("too many known claims") (refused + 1e6*claims)
+a 2026-12-04T12:12:45Z digest ids 142743
+a 2026-12-04T12:12:49Z mismatch from 2: held 119401 all 119401 refused 262144077288 no_room Some("too many known claims") (refused + 1e6*claims)
+a 2026-12-04T12:13:01Z digest ids 142743
+a 2026-12-04T12:13:05Z mismatch from 2: held 119401 all 119401 refused 262144077307 no_room Some("too many known claims") (refused + 1e6*claims)
+a 2026-12-04T12:13:16Z digest ids 142743
+a 2026-12-04T12:13:21Z mismatch from 2: held 119401 all 119401 refused 262144077322 no_room Some("too many known claims") (refused + 1e6*claims)
+a 2026-12-04T12:13:31Z digest ids 142743
+a 2026-12-04T12:13:37Z mismatch from 2: held 119401 all 119401 refused 262144077281 no_room Some("too many known claims") (refused + 1e6*claims)
+a 2026-12-04T12:13:46Z digest ids 142743
+a 2026-12-04T12:13:53Z mismatch from 2: held 119401 all 119401 refused 262144077287 no_room Some("too many known claims") (refused + 1e6*claims)
+a 2026-12-04T12:14:01Z digest ids 142743
+a 2026-12-04T12:14:09Z mismatch from 2: held 119401 all 119401 refused 262144077295 no_room Some("too many known claims") (refused + 1e6*claims)
+a 2026-12-04T12:14:16Z digest ids 142743
+a 2026-12-04T12:14:25Z mismatch from 2: held 119401 all 119401 refused 262144077313 no_room Some("too many known claims") (refused + 1e6*claims)
+a 2026-12-04T12:14:32Z digest ids 142743
+a 2026-12-04T12:14:41Z mismatch from 2: held 119401 all 119401 refused 262144077300 no_room Some("too many known claims") (refused + 1e6*claims)
+a 2026-12-04T12:14:48Z digest ids 142743
+a 2026-12-04T12:14:57Z mismatch from 2: held 119401 all 119401 refused 262144077296 no_room Some("too many known claims") (refused + 1e6*claims)
+a 2026-12-04T12:15:03Z digest ids 142743
+a 2026-12-04T12:15:13Z mismatch from 2: held 119401 all 119401 refused 262144077299 no_room Some("too many known claims") (refused + 1e6*claims)
+b 2026-12-04T12:10:42Z digest ids 47527
+b 2026-12-04T12:10:58Z digest ids 77533
+b 2026-12-04T12:11:13Z digest ids 107533
+b 2026-12-04T12:11:28Z digest ids 137533
+b 2026-12-04T12:11:43Z digest ids 167541
+b 2026-12-04T12:11:59Z digest ids 196592
+b 2026-12-04T12:12:14Z digest ids 196592
+b 2026-12-04T12:12:29Z digest ids 196592
+b 2026-12-04T12:12:45Z digest ids 196592
+b 2026-12-04T12:13:01Z digest ids 196592
+b 2026-12-04T12:13:17Z digest ids 196592
+b 2026-12-04T12:13:32Z digest ids 196592
+b 2026-12-04T12:13:48Z digest ids 196592
+b 2026-12-04T12:14:03Z digest ids 196592
+b 2026-12-04T12:14:19Z digest ids 196592
+b 2026-12-04T12:14:34Z digest ids 196592
+b 2026-12-04T12:14:50Z digest ids 196592
+b 2026-12-04T12:15:05Z digest ids 196593

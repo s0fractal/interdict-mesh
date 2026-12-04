@@ -99,7 +99,9 @@ def connection(k: int, conns: int, count: int, ttl: int, churn: str, path: str, 
             with sh.lock:
                 sh.held += 1
         with sh.lock:
-            if sh.full_at is None and "too many known claims" in reply:   # TOO_MANY_CLAIMS
+            # --churn-at: the hold starts once the connections hold that many, below any bound.
+            if sh.full_at is None and ("too many known claims" in reply   # TOO_MANY_CLAIMS
+                                       or (CHURN_AT and sh.held >= CHURN_AT)):
                 sh.full_at = time.monotonic()
                 hold_until[0] = sh.full_at + HOLD
         i += conns
@@ -137,10 +139,11 @@ def pct(xs: list[float], p: float) -> float:
 
 
 HOLD = 600.0
+CHURN_AT = 0
 
 
 def main() -> None:
-    global HOLD, FIRST
+    global HOLD, FIRST, CHURN_AT
     ap = argparse.ArgumentParser()
     ap.add_argument("--socket", required=True)
     ap.add_argument("--metrics", required=True)
@@ -158,8 +161,13 @@ def main() -> None:
     ap.add_argument("--churn", choices=["none", "retract", "retract-oldest"], default="none")
     # Where this driver's addresses start: two drivers of two meshed nodes use their own.
     ap.add_argument("--first", default="11.0.0.0")
+    # Start the hold (and its churn) once the connections hold this many claims, so no table is
+    # full (0: at the first "too many known claims", as before). Added 2026-12-04 for r9 of
+    # ../2026-12-04-mesh-share-and-reasons.
+    ap.add_argument("--churn-at", type=int, default=0)
     a = ap.parse_args()
     HOLD = a.hold
+    CHURN_AT = a.churn_at
     FIRST = int(ipaddress.IPv4Address(a.first))
     out = pathlib.Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
