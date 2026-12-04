@@ -248,14 +248,16 @@ pub(crate) async fn retract_detection<B: block_table::Blocklist>(
 ) -> String {
     let shown = show(&r.target);
     // Time read and record submitted under the table lock.
-    let (out, shares_own, still_blocked) = {
+    let (out, shares_own, still_blocked, publication) = {
         let mut table = c.blocks.lock().await;
         let now = block_table::local_ms();
         let out = table.retract_detection(&r.source, &r.id, r.target, now);
         c.db.append(retraction_record(&shown, &out, now, r));
         // A shorter claim only observing sources hold stays off the mesh (ADR-0035).
         let shares = table.offers_own(r.target, now);
-        (out, shares, table.still_blocks(r.target, now))
+        // In flight until queued: no digest goes ahead of it (review of #99, F1).
+        let publication = table.begin_publication();
+        (out, shares, table.still_blocks(r.target, now), publication)
     };
     let mut reply = retraction_reply(&out, still_blocked);
     // Everything but a duplicate or a capacity refusal changed what a restart restores.
@@ -291,6 +293,7 @@ pub(crate) async fn retract_detection<B: block_table::Blocklist>(
             let _ = c.registry.broadcast(&cmd, c.node_id, &c.crypto).await;
         }
     }
+    drop(publication);
     // ADR-4, as for an operator decision (R26-04): the answer waits until the retraction is on
     // disk. The outbox takes `OK lifted` as final; a crash before the next tick's write would
     // otherwise restore the claim and its support, blocking the target again until its end.

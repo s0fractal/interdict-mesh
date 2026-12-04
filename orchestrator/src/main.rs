@@ -1212,14 +1212,18 @@ async fn enforce_block_local<B: block_table::Blocklist>(
             Enforcement::Pending
         }
     });
+    // In flight from here until it is queued: no digest goes ahead of it (review of #99, F1).
+    let publication =
+        ((added.new || was_observing) && shares_own).then(|| table.begin_publication());
     drop(table);
     // Mutation and audit submission share one poll. Shutdown may cancel publication or
     // the reply afterwards; a missing ACK is not evidence that the decision was refused.
-    if (added.new || was_observing) && shares_own {
+    if let Some(publication) = publication {
         let broadcast_cmd = MeshCommand::Claim { claim: added.claim };
         let _ = registry
             .broadcast(&broadcast_cmd, node_id, node_crypto)
             .await;
+        drop(publication);
     }
     if outcome == Enforcement::Enforced {
         push_telemetry(&enforced_telemetry(node_id, &shown, reason)).await;
@@ -1228,7 +1232,10 @@ async fn enforce_block_local<B: block_table::Blocklist>(
 }
 
 /// Queues this node's digest (ADR-3) in the urgent queue, hashed and queued under the table lock
-/// (RC-2 finding 4, ADR-0013 amendment 2026-12-04). Returns whether it was queued.
+/// (RC-2 finding 4, ADR-0013 amendment 2026-12-04). Not while a publication of its own claims or
+/// retractions is in flight: that change is in the hash but not yet queued, and a peer reading
+/// the digest first would ask for a whole table (review of #99, F1). Returns whether it was
+/// queued; the tick tries again at its next turn.
 pub(crate) async fn queue_own_digest<B: block_table::Blocklist>(
     blocks: &SharedBlockTable<B>,
     registry: &PeerRegistry,
@@ -1236,6 +1243,9 @@ pub(crate) async fn queue_own_digest<B: block_table::Blocklist>(
     crypto: &NodeCrypto,
 ) -> bool {
     let table = blocks.lock().await;
+    if table.publication_in_flight() {
+        return false;
+    }
     let digest = table.digest(block_table::local_ms());
     let cmd = MeshCommand::Digest {
         issuer: node_id,

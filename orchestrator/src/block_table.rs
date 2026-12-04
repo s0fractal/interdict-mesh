@@ -15,6 +15,7 @@
 //!   retried, and only applied entries are counted.
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use ipnet::IpNet;
@@ -707,6 +708,21 @@ pub struct BlockTable<B = KernelBlocklist> {
     /// Nodes whose claims may count here (the pinned peers). `None` until configured: no
     /// restriction (tests). A peer removed from the peers file loses its claims' effect.
     pinned: Option<HashSet<u64>>,
+    /// Publications of this node's own claims and retractions in flight: begun under the table
+    /// lock by the change they carry, ended once their frames are queued (or the publication is
+    /// cancelled). A digest is not queued while one is (review of #99, F1).
+    in_flight: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// One publication of this node's own claims or retractions in flight, from the change under
+/// the table lock until its frames are queued; dropping it ends it ([`BlockTable::begin_publication`]).
+#[must_use = "the publication ends when this is dropped"]
+pub struct Publication(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for Publication {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::Release);
+    }
 }
 
 /// This table's clock (ADR-0017): monotonic, anchored to the wall clock at its first use. A
@@ -788,7 +804,25 @@ impl<B: Blocklist> BlockTable<B> {
             default_mode: SourceMode::Drop,
             entry_modes: HashMap::new(),
             lease_ends: HashMap::new(),
+            in_flight: Arc::default(),
         }
+    }
+
+    /// Marks a publication of this node's own claims or retractions as in flight; take it under
+    /// the table lock with the change it carries and keep it until its frames are queued. A
+    /// producer releases the table before it waits for the registry (SHUTDOWN-S2), so without
+    /// the mark a tick could hash the change and queue the digest first, and a lossless peer
+    /// would read a digest naming a claim it has not yet been sent (review of #99, F1).
+    pub fn begin_publication(&self) -> Publication {
+        self.in_flight
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Publication(self.in_flight.clone())
+    }
+
+    /// Whether a publication of this node's own claims or retractions is in flight. Its frames
+    /// were queued before it ended, so a digest queued after this answers false follows them.
+    pub fn publication_in_flight(&self) -> bool {
+        self.in_flight.load(std::sync::atomic::Ordering::Acquire) != 0
     }
 
     /// Sets the nodes whose claims may count here (R26-01: an unknown or revoked origin's
