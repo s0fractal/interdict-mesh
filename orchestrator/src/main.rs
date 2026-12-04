@@ -2413,21 +2413,19 @@ async fn main() -> Result<(), anyhow::Error> {
                 // expiry; while the writer has not taken the last handoff this skips (RC-2).
                 let _ = submit_state(&state_store, &blocks).await;
 
-                // ADR-3 anti-entropy: a peer whose digest differs answers with its state.
-                // The ids are taken under the lock; sorting, hashing and sending run off the
-                // tick (RC-2: at every bound they are 0.1 s of a 0.13 s digest).
+                // ADR-3 anti-entropy: a peer whose digest differs answers with its state. The
+                // digest is hashed under the lock and queued at once, in the urgent queue with
+                // this node's live claims (RC-2 finding 4, ADR-0013 amendment 2026-12-04): a
+                // claim changed between taking the ids and queueing the digest made the peer's
+                // view differ from it. Over borrowed ids, without the copy the lock once gave
+                // the off-tick hash.
                 if last_digest.elapsed() >= mesh_sync::DIGEST_INTERVAL {
                     last_digest = std::time::Instant::now();
-                    let ids = blocks
-                        .lock()
-                        .await
-                        .digest_ids(block_table::local_ms());
-                    let (registry, crypto) = (registry_tick.clone(), crypto_tick.clone());
-                    tokio::spawn(async move {
-                        let digest = block_table::digest_from(ids);
-                        let cmd = MeshCommand::Digest { issuer: node_id_tick, digest };
-                        let _ = registry.broadcast(&cmd, node_id_tick, &crypto).await;
-                    });
+                    let digest = blocks.lock().await.digest(block_table::local_ms());
+                    let cmd = MeshCommand::Digest { issuer: node_id_tick, digest };
+                    let _ = registry_tick
+                        .broadcast(&cmd, node_id_tick, &crypto_tick)
+                        .await;
                 }
 
                 // ADR-0022 (opt-in): the durable head as a statement for an external stamp.

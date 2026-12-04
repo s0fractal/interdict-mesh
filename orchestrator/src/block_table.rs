@@ -2677,8 +2677,9 @@ impl<B: Blocklist> BlockTable<B> {
         digest_from(self.digest_ids_of(issuer, now_ms))
     }
 
-    /// The ids `digest_of` hashes, unsorted: the part that needs the table (RC-2). The tick and
-    /// a peer's digest take these under the lock and leave sorting and hashing to [`digest_from`].
+    /// The ids `digest_of` hashes, unsorted: the part that needs the table (RC-2). A peer's
+    /// digest takes these under the lock and leaves sorting and hashing to [`digest_from`]; the
+    /// peer's messages are applied in order, so nothing it sent changes the view meanwhile.
     ///
     /// A peer's claims this node refused for want of room count too, while that peer still has
     /// no room here: the view is of what the peer said, not of what this node could keep, so a
@@ -2707,22 +2708,26 @@ impl<B: Blocklist> BlockTable<B> {
         held.chain(refused).collect()
     }
 
-    /// Digest of this node's own shared claims. Not `cfg(test)`: pinned witnesses reach it, and
-    /// a test item they reach is part of their pins.
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "the tick takes digest_ids and hashes off the lock"
-        )
-    )]
+    /// Digest of this node's own shared claims, as [`digest_from`] hashes them, over borrowed
+    /// ids: the tick takes it under the table lock (RC-2 finding 4, 2026-12-04). A digest
+    /// names the claims as of its place among this node's live claims and retractions; hashed
+    /// after the lock, claims changed meanwhile were sent before it, the peer's view differed
+    /// from it, and the peer asked for a whole table (r12: 7 in 300 s; r13 under the lock:
+    /// none after the fill). Own claims are never refused here, so these are the ids
+    /// [`Self::digest_ids_of`] takes for this node. Not `cfg(test)`: pinned witnesses reach it.
     pub fn digest(&self, now_ms: u64) -> String {
-        digest_from(self.digest_ids(now_ms))
-    }
-
-    /// The ids of this node's own shared claims, unsorted ([`digest_from`] hashes them).
-    pub fn digest_ids(&self, now_ms: u64) -> Vec<ClaimId> {
-        self.digest_ids_of(self.node_id, now_ms)
+        let mut ids: Vec<&ClaimId> = self
+            .claims
+            .iter()
+            .filter(|(id, h)| h.claim.issuer == self.node_id && self.shared(id, h, now_ms))
+            .map(|(id, _)| id)
+            .collect();
+        ids.sort_unstable();
+        let mut hasher = blake3::Hasher::new();
+        for id in ids {
+            hasher.update(id.as_bytes());
+        }
+        hasher.finalize().to_hex().to_string()
     }
 
     /// Whether the durable part changed since the last [`Self::take_persisted`].
