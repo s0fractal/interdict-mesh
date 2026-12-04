@@ -4044,6 +4044,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rc2_a_digest_goes_in_order_with_live_claims() {
+        let registry = PeerRegistry::new(TrustStore::default());
+        let crypto = NodeCrypto::generate();
+        let (urgent, mut urgent_rx) = mpsc::channel(4);
+        let (bulk, mut bulk_rx) = mpsc::channel(4);
+        registry
+            .add_peer(
+                "127.0.0.1:9".parse().unwrap(),
+                PeerLink {
+                    urgent,
+                    bulk,
+                    features: Arc::from(vec![]),
+                },
+                2,
+                1,
+            )
+            .await;
+        // A digest names the sender's claims as of its place among them: a live claim sent after
+        // it must not reach the peer before it, as one in another queue can.
+        let digest = MeshCommand::Digest {
+            issuer: 1,
+            digest: "d".into(),
+        };
+        registry.broadcast(&digest, 1, &crypto).await.unwrap();
+        assert!(
+            urgent_rx.try_recv().is_ok(),
+            "the digest is not in the live claims' queue"
+        );
+        assert!(bulk_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
     async fn the_writer_empties_the_urgent_queue_first() {
         let crypto = NodeCrypto::generate();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
