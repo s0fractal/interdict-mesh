@@ -536,4 +536,116 @@ mod tests {
         drop(c);
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    /// Review of #99 (F1), for a retraction: the detector took back its event, the claim is
+    /// retracted in the table, and its retraction waits for the registry (its actual write lock
+    /// held) when a tick comes. A lossless peer that reads the queue in order must not hold the
+    /// claim when it reads a digest that leaves it out.
+    #[tokio::test]
+    async fn rc2_a_digest_never_overtakes_an_own_retraction_in_flight() {
+        let dir = std::env::temp_dir().join(format!(
+            "sokol-ipc-retract-order-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let c = IpcCtx {
+            blocks: Arc::new(tokio::sync::Mutex::new(table())),
+            db: Arc::new(SentinelDb::init(dir.join("audit.log").to_str().unwrap(), None).unwrap()),
+            registry: PeerRegistry::new(TrustStore::default()),
+            node_id: 1,
+            crypto: Arc::new(NodeCrypto::generate()),
+            policy: PolicyHandle::new(BlockPolicy::builtin()),
+            reports: Arc::new(std::sync::Mutex::new(attack_reports::AttackReports::new(
+                Duration::from_secs(60),
+            ))),
+            state: None,
+        };
+        let (urgent, mut rx) = tokio::sync::mpsc::channel(8);
+        let (bulk, _bulk_rx) = tokio::sync::mpsc::channel(8);
+        c.registry
+            .add_peer(
+                "127.0.0.1:9".parse().unwrap(),
+                p2p::PeerLink {
+                    urgent,
+                    bulk,
+                    features: Arc::from(vec![]),
+                },
+                2,
+                1,
+            )
+            .await;
+        let mut peer = BlockTable::with_lists(
+            AcceptLists,
+            TtlPolicy {
+                base: Duration::from_secs(60),
+                max: Duration::from_secs(600),
+            },
+            2,
+        );
+        let (mut claims, mut retractions, mut digests, mut mismatches) = (0, 0, 0, 0);
+        let mut read = |rx: &mut tokio::sync::mpsc::Receiver<p2p::SecureEnvelope>| {
+            while let Ok(envelope) = rx.try_recv() {
+                let now = block_table::local_ms();
+                match serde_json::from_slice(&envelope.payload).unwrap() {
+                    p2p::NetworkMessage::Command(MeshCommand::Claim { claim }) => {
+                        peer.adopt(claim, true, now);
+                        claims += 1;
+                    }
+                    p2p::NetworkMessage::Command(MeshCommand::Retract { issuer, claims }) => {
+                        peer.retract(issuer, &claims, now);
+                        retractions += 1;
+                    }
+                    p2p::NetworkMessage::Command(MeshCommand::Digest { issuer, digest }) => {
+                        mismatches += usize::from(peer.digest_of(issuer, now) != digest);
+                        digests += 1;
+                    }
+                    other => panic!("unexpected queued message {:?}", other),
+                }
+            }
+        };
+        assert_eq!(
+            handle_ipc_line("SIGNAL#18:crowdsec|198.51.100.63|-|scan", &c).await,
+            "OK applied"
+        );
+        read(&mut rx);
+        let peers = c.registry.peers_for_test();
+        let guard = peers.write().await;
+        // The pinned futures borrow the context; they end with this block.
+        let (queued, reply) = {
+            let retraction = handle_ipc_line("RETRACT#18:crowdsec|198.51.100.63", &c);
+            tokio::pin!(retraction);
+            assert!(futures_util::poll!(&mut retraction).is_pending());
+            let tick = queue_own_digest(&c.blocks, &c.registry, 1, &c.crypto);
+            tokio::pin!(tick);
+            let early = futures_util::poll!(&mut tick);
+            drop(guard);
+            let (queued, reply) = tokio::join!(
+                biased;
+                async {
+                    match early {
+                        std::task::Poll::Ready(queued) => queued,
+                        std::task::Poll::Pending => (&mut tick).await,
+                    }
+                },
+                retraction
+            );
+            (queued, reply)
+        };
+        assert_eq!(reply, "OK lifted");
+        if !queued {
+            assert!(
+                queue_own_digest(&c.blocks, &c.registry, 1, &c.crypto).await,
+                "no digest once nothing was in flight"
+            );
+        }
+        read(&mut rx);
+        assert_eq!((claims, retractions, digests), (1, 1, 1));
+        assert_eq!(
+            mismatches, 0,
+            "a digest reached the peer before an own retraction it reflects"
+        );
+        drop(c);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
