@@ -17,7 +17,7 @@
 set -euo pipefail
 BIN=$(realpath "$1"); OUT=$(realpath -m "$2"); HOLD=${3:-600}; CONNS=${4:-16}; CHURN_A=${5:-retract-oldest}; CHURN_B=${6:-retract-oldest}
 HERE=$(dirname "$(realpath "$0")")
-DRIVE="$HERE/drive.py"
+DRIVE="$HERE/../2026-11-06-tick-at-bounds/drive.py"
 # CHURN_AT=N in the environment starts each driver's hold once it holds N claims (no table full).
 CHURN_AT=${CHURN_AT:-0}
 rm -rf "$OUT"; mkdir -p "$OUT/a" "$OUT/b"

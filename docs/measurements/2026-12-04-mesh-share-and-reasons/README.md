@@ -38,7 +38,8 @@ nodes on one host, XDP generic on two veth pairs, meshed over loopback.
 `run-mesh.sh` is the runner of 2026-11-07 with two additions. It samples both nodes'
 counters every 5 s (`counters.csv`): digest mismatches, snapshots sent, throttled requests and
 dropped urgent broadcasts. `CHURN_AT=N` starts each driver's hold once it holds N claims.
-`drive.py` is the driver of 2026-11-06 with that option (`docs/measurements/2026-12-04-mesh-share-and-reasons/drive.py --churn-at`). As before:
+The driver of 2026-11-06 gained that option (`drive.py --churn-at`; 0, its default, starts
+the hold as before). As before:
 - A (node 1, measured) takes B's whole peer share (196 608);
 - B keeps its defaults (65 536 of A's claims);
 - each driver signals over 16 connections until its node first refuses, then holds.
@@ -59,7 +60,8 @@ sudo env CHURN_AT=20000 docs/measurements/2026-12-04-mesh-share-and-reasons/run-
 ```
 
 r5 and r6 ran with the 2026-11-07 runner (the same, without `counters.csv`), r7 and r8 with this
-copy before `CHURN_AT` (and the 2026-11-06 driver), and r9 with this copy as it is.
+copy before `CHURN_AT`, and r9 with this copy and the driver's new option (then a copy of the
+driver beside it; the same code).
 
 ## 2. A full share and its peer's digest
 
@@ -159,7 +161,8 @@ The RC-2 campaign (`48d8c59b9677`) is where S7 is judged. This result goes to it
 
 ## Files
 
-- `run-mesh.sh`, `drive.py`: the runner and the driver (copies, changed as §1 says).
+- `run-mesh.sh`: the runner (a copy, changed as §1 says); the driver is
+  `../2026-11-06-tick-at-bounds/drive.py`.
 - `retract-by-index.py`: retraction results by target index, from a node's audit records.
 - `rN/version.txt`, `rN/state-files.txt`: the build and both state files' sizes.
 - `rN/counters.csv` (r7 to r9): both nodes' mesh repair counters every 5 s.
