@@ -57,6 +57,7 @@ Each run is one build of this branch, in order. B's table was full at 88 s, and 
 | r13 | `9f662443-dirty` | r12, the digest hashed and queued under the lock as it was (`r13-digest-under-lock.patch`) | 4 (95 s) | 6 (120 s) | 0 |
 | r14 | `1768f302` | r12, hashed under the lock over borrowed ids, queued after it | 6 (391 s) | 7 (391 s) | 0 |
 | r15 | `d07d2c3b` | r14, queued under the lock too | 1 (105 s) | 3 (110 s) | 0 |
+| r16 | `df18e573` | r15, and no digest while an own publication is in flight (review of #99, F1) | 4 (110 s) | 5 (126 s) | 0 |
 
 - **r10, rejected.** It left half the urgent queue free while a snapshot was sent
   (`r10-half-queue.patch`). The paced link kept the queue half full for 2 s at a time, so every
@@ -86,6 +87,7 @@ Each run is one build of this branch, in order. B's table was full at 88 s, and 
 | r13 | 0.218 s | 0.406 s | 0.322 s | 0.623 / 0.790 s |
 | r14 | 0.340 s | 0.798 s | 0.259 s | 0.645 / 0.808 s |
 | r15 | 0.241 s | 0.482 s | 0.202 s | 0.875 / 1.177 s |
+| r16 | 0.302 s | 0.498 s | 0.207 s | 0.690 / 0.978 s |
 
 - **The lock.** It is now held while B hashes its own ids (196 592 borrowed, not copied) and
   queues the digest, once per 15 s. One run each cannot separate that from the noise. B's longest
@@ -105,8 +107,11 @@ Each run is one build of this branch, in order. B's table was full at 88 s, and 
 - **After these runs**, the review of #99 (F1) found one more order r15 left open. A decision or
   retraction waiting for the registry lock had already changed the table, so a tick in that
   window could queue a digest that named it before it was queued. The fix: such a publication is
-  marked in flight, and the tick then sends no digest (ADR-0013, amendment 2026-12-04). r16
-  below is the run on that build.
+  marked in flight, and the tick then sends no digest (ADR-0013, amendment 2026-12-04). r16 in
+  the tables above is the run on that build. A's view differed 4 times up to 22 s after B's
+  table filled, and B's last whole table went at 126 s; none came in the 260 s after. B's longest
+  tick was 0.498 s, just under S7, and its retraction round trip reached 0.98 s. One run, so it
+  shows that the mark does not starve the digest under this churn, not that it lowers the count.
 
 ## Files
 

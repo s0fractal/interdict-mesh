@@ -219,4 +219,6 @@ in r8. One run, agreeing with the diagnostic r13. S7 is not shown by it: B's lon
   `UNBAN` and the `FLUSH`es take the same mark and are not tested apart.
 - The tick's hash and queue under the lock are shown by r13 to r15, not by a test. The existing
   witnesses that compare `digest` with a peer's `digest_of` cover the hash over borrowed ids.
-- r15 ran before the mark; no run has measured it.
+- r15 ran before the mark. r16, with it, sent its last whole table at 126 s and none in the
+  260 s after; B's longest tick was 0.498 s. One run: the mark does not starve the digest under
+  this churn.
