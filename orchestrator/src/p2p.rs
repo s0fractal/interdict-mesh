@@ -1031,8 +1031,8 @@ fn check_canonical(payload: &str) -> Result<(), common::canonical::CanonicalErro
 /// remove only its own entry: a stale connection timing out after the peer already reconnected
 /// from the same address must not unregister the new one.
 /// A connected peer's two outgoing queues. The writer empties `urgent` first: block decisions,
-/// their repairs and keepalives; `bulk` carries telemetry, digests and alerts and is what a full
-/// link drops first.
+/// requests for repair and keepalives; `bulk` carries whole-table resends, telemetry, digests
+/// and alerts and is what a full link drops first (a resend waits for room instead).
 #[derive(Clone)]
 pub struct PeerLink {
     pub urgent: mpsc::Sender<SecureEnvelope>,
@@ -4033,7 +4033,10 @@ mod tests {
             "a live claim was dropped behind a whole-table resend"
         );
         // The resend waits in the background queue instead, and the urgent one stays bounded.
-        assert!(bulk_rx.try_recv().is_ok(), "the resend is not queued behind");
+        assert!(
+            bulk_rx.try_recv().is_ok(),
+            "the resend is not queued behind"
+        );
         registry.broadcast(&live(5), 1, &crypto).await.unwrap();
         assert_eq!(registry.stats.dropped_urgent.load(Ordering::Relaxed), 1);
         assert!(urgent_rx.try_recv().is_ok());
