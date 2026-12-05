@@ -15,11 +15,34 @@
   "owner_paths": [
     ".github/",
     ".warrant/merge.json",
-    ".warrant/v3.json",
-    "AGENTS.md",
-    "docs/adr/",
-    "docs/witness-manifest.json",
-    "docs/witness-manifest.json.sig",
-    "scripts/witness-pin.py"
-  ]
+    "docs/witness-manifest.json.sig"
+  ],
+  "watched": {
+    "paths": [
+      "docs/adr/",
+      "docs/witness-manifest.json",
+      "scripts/witness-pin.py"
+    ],
+    "window_hours": 6,
+    "solo_window_hours": 24,
+    "families": 2,
+    "veto_role": "pr/owner"
+  },
+  "constitutional": {
+    "paths": [
+      ".warrant/v3.json",
+      "AGENTS.md"
+    ],
+    "window_hours": 24,
+    "solo_window_hours": 72,
+    "families": 2,
+    "veto_role": "pr/owner",
+    "notify": [
+      "s0fractal"
+    ]
+  },
+  "solo": {
+    "window_hours": 0,
+    "veto_role": "pr/owner"
+  }
 }
