@@ -16,6 +16,8 @@
     "claude"
    ],
    "pr/acceptor": [
+    "antigravity",
+    "claude",
     "codex"
    ],
    "pr/owner": [
@@ -23,14 +25,17 @@
    ],
    "roadmap/acceptor": [
     "antigravity",
+    "claude",
     "codex"
    ],
    "roadmap/owner": [
+    "antigravity",
     "claude",
     "codex",
     "s0fractal"
    ],
    "schema/author": [
+    "antigravity",
     "claude",
     "codex"
    ]
@@ -48,6 +53,9 @@
    ],
    "codex": [
     "793e615ef5693cf6be7304aa284c6cc6f1fae9e3a2996cfafd23e1c160023b12"
+   ],
+   "s0fractal": [
+    "a44c7a84b7ab91a2d5654ebd0647cbb3224551dce294c87255d3538e0fc39ca3"
    ]
   },
   "warrant": "trust/3"
