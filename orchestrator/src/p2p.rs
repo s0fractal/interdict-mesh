@@ -1031,8 +1031,8 @@ fn check_canonical(payload: &str) -> Result<(), common::canonical::CanonicalErro
 /// remove only its own entry: a stale connection timing out after the peer already reconnected
 /// from the same address must not unregister the new one.
 /// A connected peer's two outgoing queues. The writer empties `urgent` first: block decisions,
-/// their repairs and keepalives; `bulk` carries telemetry, digests and alerts and is what a full
-/// link drops first.
+/// their digests, requests for repair and keepalives; `bulk` carries whole-table resends,
+/// telemetry and alerts and is what a full link drops first (a resend waits for room instead).
 #[derive(Clone)]
 pub struct PeerLink {
     pub urgent: mpsc::Sender<SecureEnvelope>,
@@ -3972,6 +3972,107 @@ mod tests {
             "the claim is queued as urgent"
         );
         assert_eq!(bulk_rx.try_recv().map(|_| ()), Ok(()));
+    }
+
+    #[tokio::test]
+    async fn rc2_a_whole_table_resend_waits_behind_live_claims() {
+        use crate::block_table::{Claim, ClaimKind};
+        use std::sync::atomic::Ordering;
+        let registry = Arc::new(PeerRegistry::new(TrustStore::default()));
+        let crypto = Arc::new(NodeCrypto::generate());
+        let addr: SocketAddr = "127.0.0.1:9".parse().unwrap();
+        // Nothing reads the queues: the link is paced (ADR-0013), as a large snapshot makes it.
+        let (urgent, mut urgent_rx) = mpsc::channel(4);
+        let (bulk, mut bulk_rx) = mpsc::channel(2);
+        registry
+            .add_peer(
+                addr,
+                PeerLink {
+                    urgent,
+                    bulk,
+                    features: Arc::from(vec![]),
+                },
+                2,
+                1,
+            )
+            .await;
+        // A whole table of more frames than either queue holds, sent as `send_snapshot` does.
+        let resend = {
+            let (registry, crypto) = (registry.clone(), crypto.clone());
+            tokio::spawn(async move {
+                for _ in 0..6 {
+                    let frame = MeshCommand::BlockSync {
+                        issuer: 1,
+                        claims: Vec::new(),
+                        retracted: Vec::new(),
+                    };
+                    if registry.send_to(addr, &frame, 1, &crypto).await.is_err() {
+                        return;
+                    }
+                }
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let live = |i: u32| MeshCommand::Claim {
+            claim: Claim {
+                issuer: 1,
+                kind: ClaimKind::Detector,
+                target: format!("203.0.113.{}", i),
+                issued_ms: now_ms(),
+                expires_ms: Some(now_ms() + 60_000),
+                reason: "x".into(),
+            },
+        };
+        // Live decisions sent meanwhile take the whole urgent queue.
+        for i in 1..=4 {
+            registry.broadcast(&live(i), 1, &crypto).await.unwrap();
+        }
+        assert_eq!(
+            registry.stats.dropped_urgent.load(Ordering::Relaxed),
+            0,
+            "a live claim was dropped behind a whole-table resend"
+        );
+        // The resend waits in the background queue instead, and the urgent one stays bounded.
+        assert!(
+            bulk_rx.try_recv().is_ok(),
+            "the resend is not queued behind"
+        );
+        registry.broadcast(&live(5), 1, &crypto).await.unwrap();
+        assert_eq!(registry.stats.dropped_urgent.load(Ordering::Relaxed), 1);
+        assert!(urgent_rx.try_recv().is_ok());
+        resend.abort();
+    }
+
+    #[tokio::test]
+    async fn rc2_a_digest_goes_in_order_with_live_claims() {
+        let registry = PeerRegistry::new(TrustStore::default());
+        let crypto = NodeCrypto::generate();
+        let (urgent, mut urgent_rx) = mpsc::channel(4);
+        let (bulk, mut bulk_rx) = mpsc::channel(4);
+        registry
+            .add_peer(
+                "127.0.0.1:9".parse().unwrap(),
+                PeerLink {
+                    urgent,
+                    bulk,
+                    features: Arc::from(vec![]),
+                },
+                2,
+                1,
+            )
+            .await;
+        // A digest names the sender's claims as of its place among them: a live claim sent after
+        // it must not reach the peer before it, as one in another queue can.
+        let digest = MeshCommand::Digest {
+            issuer: 1,
+            digest: "d".into(),
+        };
+        registry.broadcast(&digest, 1, &crypto).await.unwrap();
+        assert!(
+            urgent_rx.try_recv().is_ok(),
+            "the digest is not in the live claims' queue"
+        );
+        assert!(bulk_rx.try_recv().is_err());
     }
 
     #[tokio::test]

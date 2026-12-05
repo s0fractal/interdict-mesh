@@ -67,7 +67,7 @@ pub(crate) async fn execute_control<B: block_table::Blocklist>(
         }
         ControlCommand::Unban(ip) => {
             let shown = show(&ip);
-            let (result, still_blocked) = {
+            let (result, still_blocked, publication) = {
                 let mut table = blocks.lock().await;
                 let at = block_table::local_ms();
                 let result = table.lift(ip, at);
@@ -81,12 +81,14 @@ pub(crate) async fn execute_control<B: block_table::Blocklist>(
                         at
                     ));
                 }
-                (result, table.is_blocked(ip))
+                // In flight until queued: no digest goes ahead of it (review of #99, F1).
+                (result, table.is_blocked(ip), table.begin_publication())
             };
             match result {
                 Ok(lifted) => {
                     log::warn!("[Control] Operator unban for {}", shown);
                     broadcast_retraction(ctx, lifted.retracted).await;
+                    drop(publication);
                     if still_blocked {
                         format!(
                             "OK unbanned {} (kernel removal pending, retried every second)",
@@ -104,7 +106,7 @@ pub(crate) async fn execute_control<B: block_table::Blocklist>(
             }
         }
         ControlCommand::FlushDynamic => {
-            let (released, lifted) = {
+            let (released, lifted, publication) = {
                 let mut table = blocks.lock().await;
                 let at = block_table::local_ms();
                 let (released, lifted) = table.flush_detector(at);
@@ -113,17 +115,19 @@ pub(crate) async fn execute_control<B: block_table::Blocklist>(
                     released.len(),
                     at
                 ));
-                (released, lifted)
+                // In flight until queued: no digest goes ahead of it (review of #99, F1).
+                (released, lifted, table.begin_publication())
             };
             log::warn!(
                 "[Control] Operator flushed {} dynamic blocks",
                 released.len()
             );
             broadcast_retraction(ctx, lifted.retracted).await;
+            drop(publication);
             format!("OK released {} dynamic blocks", released.len())
         }
         ControlCommand::FlushAll => {
-            let (released, lifted) = {
+            let (released, lifted, publication) = {
                 let mut table = blocks.lock().await;
                 let at = block_table::local_ms();
                 let (released, lifted) = table.flush_all(at);
@@ -132,13 +136,15 @@ pub(crate) async fn execute_control<B: block_table::Blocklist>(
                     released.len(),
                     at
                 ));
-                (released, lifted)
+                // In flight until queued: no digest goes ahead of it (review of #99, F1).
+                (released, lifted, table.begin_publication())
             };
             log::warn!(
                 "[Control] Operator flushed {} blocks (operator and dynamic)",
                 released.len()
             );
             broadcast_retraction(ctx, lifted.retracted).await;
+            drop(publication);
             format!("OK released {} blocks", released.len())
         }
         ControlCommand::AcceptStateLoss => {
