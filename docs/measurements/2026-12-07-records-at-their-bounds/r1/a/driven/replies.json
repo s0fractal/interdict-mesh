@@ -1,0 +1,9 @@
+{
+ "OK applied": 196228,
+ "OK duplicate": 65536,
+ "OK lifted": 142738,
+ "OK lifted; WARNING: not yet durable after 0 ms (write pending)": 16,
+ "OK pending": 115755,
+ "OK refused retraction state capacity": 169213,
+ "OK refused too many known claims": 1359882
+}
