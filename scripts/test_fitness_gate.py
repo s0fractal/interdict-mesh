@@ -99,6 +99,11 @@ class TestFitnessGate(unittest.TestCase):
         self.assertIn("role_decay", rep)
         self.assertEqual(rep["role_decay"]["stage1_mechanical_strengthening"]["status"], "active")
 
+    def test_rev_argument_injection_refused(self):
+        for bad in ("--output=/tmp/x", "-f", "main..HEAD", "bad rev"):
+            with self.assertRaises(ValueError):
+                FG._resolve_commit_oid(ROOT, bad)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -16,6 +16,7 @@ import argparse
 import importlib.util
 import json
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -25,6 +26,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 DEFAULT_FAMILIES = {"claude": "anthropic", "codex": "openai", "antigravity": "google"}
 DEFAULT_TIMELOCK_HOURS = 72
 DEFAULT_MIN_FAMILIES = 2
+REV_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./~^-]{0,119}\Z")
+HEX40 = re.compile(r"[0-9a-f]{40}\Z")
 
 
 def _load_witness_pin():
@@ -38,7 +41,11 @@ WP = _load_witness_pin()
 
 
 def _tier_of(contract: dict) -> str:
-    return "provisional" if WP.provisional(contract) else ("retired" if WP.retired(contract) else "active")
+    if WP.provisional(contract):
+        return "provisional"
+    if WP.retired(contract):
+        return "retired"
+    return "active"
 
 
 def _closure_map(tree_root: pathlib.Path, witness_names: set[str]) -> dict[str, list[str]]:
@@ -60,27 +67,21 @@ def _closure_map(tree_root: pathlib.Path, witness_names: set[str]) -> dict[str, 
 
 
 def _preserved_witnesses(base_w: set[str], base_cl: dict, head_cl: dict) -> list[str]:
-    reasons: list[str] = []
-    for w in sorted(base_w):
-        if base_cl.get(w) != head_cl.get(w):
-            reasons.append(f"closure_changed:{w}")
-    return reasons
+    return [f"closure_changed:{w}" for w in sorted(base_w) if base_cl.get(w) != head_cl.get(w)]
 
 
-def classify_contract_delta(base_contract: dict | None, head_contract: dict | None,
-                            base_closures: dict, head_closures: dict) -> tuple[str, list[str]]:
-    """Classify one contract transition as UNCHANGED, STRENGTHENING, PROMOTION, or WEAKENING."""
-    if base_contract is None:
-        if head_contract is None:
-            return "UNCHANGED", []
-        if WP.retired(head_contract):
-            return "WEAKENING", ["new_retired_contract"]
-        if head_contract.get("witnesses"):
-            return "STRENGTHENING", ["new_witnessed_contract"]
-        return "WEAKENING", ["unwitnessed_contract"]
+def _classify_new(head_contract: dict | None) -> tuple[str, list[str]]:
     if head_contract is None:
-        return "WEAKENING", ["removed_contract"]
+        return "UNCHANGED", []
+    if WP.retired(head_contract):
+        return "WEAKENING", ["new_retired_contract"]
+    if head_contract.get("witnesses"):
+        return "STRENGTHENING", ["new_witnessed_contract"]
+    return "WEAKENING", ["unwitnessed_contract"]
 
+
+def _classify_existing(base_contract: dict, head_contract: dict,
+                       base_closures: dict, head_closures: dict) -> tuple[str, list[str]]:
     bw = set(base_contract.get("witnesses") or ())
     hw = set(head_contract.get("witnesses") or ())
     b_tier, h_tier = _tier_of(base_contract), _tier_of(head_contract)
@@ -88,7 +89,6 @@ def classify_contract_delta(base_contract: dict | None, head_contract: dict | No
     if (base_contract["statement"] == head_contract["statement"] and bw == hw
             and b_tier == h_tier and same_closures):
         return "UNCHANGED", []
-
     if WP.retired(head_contract):
         return "WEAKENING", ["retired_contract"]
     if WP.retired(base_contract):
@@ -96,14 +96,10 @@ def classify_contract_delta(base_contract: dict | None, head_contract: dict | No
     if head_contract["statement"] != base_contract["statement"]:
         return "WEAKENING", ["statement_changed"]
 
-    reasons: list[str] = []
-    dropped = sorted(bw - hw)
-    if dropped:
-        reasons.extend(f"witness_dropped:{w}" for w in dropped)
+    reasons = [f"witness_dropped:{w}" for w in sorted(bw - hw)]
     reasons.extend(_preserved_witnesses(bw & hw, base_closures, head_closures))
     if reasons:
         return "WEAKENING", reasons
-
     if b_tier == "provisional" and h_tier == "active":
         return "PROMOTION", ["provisional_to_active"]
     if b_tier == "active" and h_tier == "provisional":
@@ -111,6 +107,16 @@ def classify_contract_delta(base_contract: dict | None, head_contract: dict | No
     if len(hw) > len(bw):
         return "STRENGTHENING", [f"witnesses_added:{','.join(sorted(hw - bw))}"]
     return "WEAKENING", ["closure_changed"]
+
+
+def classify_contract_delta(base_contract: dict | None, head_contract: dict | None,
+                            base_closures: dict, head_closures: dict) -> tuple[str, list[str]]:
+    """Classify one contract transition as UNCHANGED, STRENGTHENING, PROMOTION, or WEAKENING."""
+    if base_contract is None:
+        return _classify_new(head_contract)
+    if head_contract is None:
+        return "WEAKENING", ["removed_contract"]
+    return _classify_existing(base_contract, head_contract, base_closures, head_closures)
 
 
 def _has_counterexample(head_record: dict, lineage_ids: set[str], store_recs: dict) -> bool:
@@ -121,10 +127,8 @@ def _has_counterexample(head_record: dict, lineage_ids: set[str], store_recs: di
     dec = body.get("decision") or {}
     if isinstance(dec, dict) and dec.get("counterexample_id") in store_recs:
         return True
-    for rid, rec in store_recs.items():
-        if rec.get("kind") == "challenge" and (rec.get("body") or {}).get("target") in lineage_ids:
-            return True
-    return False
+    return any(rec.get("kind") == "challenge" and (rec.get("body") or {}).get("target") in lineage_ids
+               for rec in store_recs.values())
 
 
 def _has_shadow_evidence(head_record: dict, store_recs: dict) -> bool:
@@ -203,8 +207,19 @@ def evaluate_weakening(contract_id: str, head_id: str, store_recs: dict, *,
     }
 
 
+def _resolve_commit_oid(root: pathlib.Path, rev: str) -> str:
+    if not isinstance(rev, str) or not REV_PATTERN.fullmatch(rev) or ".." in rev:
+        raise ValueError(f"invalid git revision syntax: {rev!r}")
+    out = subprocess.run(["git", "-C", str(root), "rev-parse", "--verify", "--end-of-options", f"{rev}^{{commit}}"],
+                         capture_output=True, text=True, check=True).stdout.strip()
+    if not HEX40.fullmatch(out):
+        raise ValueError(f"resolved commit is not 40-hex: {out!r}")
+    return out
+
+
 def _export_rev(root: pathlib.Path, rev: str, dest: pathlib.Path) -> None:
-    archive = subprocess.run(["git", "-C", str(root), "archive", "--format=tar", rev],
+    oid = _resolve_commit_oid(root, rev)
+    archive = subprocess.run(["git", "-C", str(root), "archive", "--format=tar", oid],
                              capture_output=True, check=True).stdout
     subprocess.run(["tar", "-xf", "-", "-C", str(dest)], input=archive, check=True)
     subprocess.run(["git", "-C", str(dest), "init", "-q"], check=True)
@@ -254,73 +269,88 @@ def classify_revs(root: pathlib.Path, base_rev: str, head_rev: str, *, enforce: 
         return {"base": base_rev, "head": head_rev, "changes": rows, "blocked": blocked, "ok": len(blocked) == 0}
 
 
+def _contract_acceptors(recs: dict) -> dict[str, list[str]]:
+    by_target: dict[str, list[str]] = {}
+    for rec in recs.values():
+        if rec.get("kind") == "attest" and (rec.get("body") or {}).get("verdict") == "accept":
+            by_target.setdefault((rec.get("body") or {}).get("target", ""), []).append(rec.get("actor", ""))
+    return by_target
+
+
+def _evolution_counts(recs: dict) -> tuple[int, int, int]:
+    contract_recs = {rid: rec for rid, rec in recs.items()
+                     if rec.get("kind") == "entity" and rec.get("schema") == WP.SCHEMA}
+    children: dict[str, list[str]] = {}
+    for rid, rec in contract_recs.items():
+        if rec.get("lineage"):
+            children.setdefault(rec["lineage"], []).append(rid)
+
+    counts = {"STRENGTHENING": 0, "PROMOTION": 0, "WEAKENING": 0}
+    for root_id in sorted(rid for rid, r in contract_recs.items() if r.get("lineage") is None):
+        path = [root_id]
+        while children.get(path[-1]):
+            path.append(children[path[-1]][0])
+        for a_id, b_id in zip(path, path[1:]):
+            kind, _ = classify_contract_delta(recs[a_id]["body"], recs[b_id]["body"], {}, {})
+            if kind in counts:
+                counts[kind] += 1
+    return counts["STRENGTHENING"], counts["PROMOTION"], counts["WEAKENING"]
+
+
+def _is_external_anchor(contract: dict, acc: list[str], ext_actors: set[str]) -> bool:
+    if (contract.get("retirement") or {}).get("mode") == "REFUTED":
+        return True
+    return any(a in ext_actors or a.startswith("checker sha256:") for a in acc)
+
+
+def _classify_contracts(contracts: dict, by_target: dict[str, list[str]],
+                        ext_actors: set[str], owner_actors: set[str],
+                        af: dict[str, str]) -> dict[str, int]:
+    stats = {"external": 0, "owner": 0, "model_only": 0, "multi_family": 0, "single_family": 0}
+    for contract in contracts.values():
+        if WP.retired(contract):
+            continue
+        acc = by_target.get(contract["version"], [])
+        if _is_external_anchor(contract, acc, ext_actors):
+            stats["external"] += 1
+        elif any(a in owner_actors for a in acc):
+            stats["owner"] += 1
+        else:
+            stats["model_only"] += 1
+        fams = {af.get(a, a) for a in acc}
+        if len(fams) >= 2:
+            stats["multi_family"] += 1
+        elif fams:
+            stats["single_family"] += 1
+    return stats
+
+
 def grounding_report(root: pathlib.Path) -> dict:
     """Audit standing contracts, external grounding ratio, model-family diversity, and role-decay stages."""
     recs = WP.store_records(root)
     contracts = WP.load_contracts(root)
     af = _merge_families(root)
-    v3 = _load_json_if(root / ".warrant" / "v3.json")
-    ext_actors = set((v3.get("profile") or {}).get("roles", {}).get("replayer") or ()) | {"claims-checker"}
-    owner_actors = set((v3.get("profile") or {}).get("roles", {}).get("contract/owner") or ())
+    roles = (_load_json_if(root / ".warrant" / "v3.json").get("profile") or {}).get("roles") or {}
+    ext_actors = set(roles.get("replayer") or ()) | {"claims-checker"}
+    owner_actors = set(roles.get("contract/owner") or ())
 
-    by_target: dict[str, list[str]] = {}
-    for rec in recs.values():
-        if rec.get("kind") == "attest" and (rec.get("body") or {}).get("verdict") == "accept":
-            by_target.setdefault((rec.get("body") or {}).get("target", ""), []).append(rec.get("actor", ""))
-
-    children: dict[str, list[str]] = {}
-    for rid, rec in recs.items():
-        if rec.get("kind") == "entity" and rec.get("schema") == WP.SCHEMA and rec.get("lineage"):
-            children.setdefault(rec["lineage"], []).append(rid)
-
-    strengthenings = promotions = weakenings = 0
-    for rid, rec in recs.items():
-        if rec.get("kind") == "entity" and rec.get("schema") == WP.SCHEMA and rec.get("lineage") is None:
-            path = [rid]
-            while children.get(path[-1]):
-                path.append(children[path[-1]][0])
-            for a_id, b_id in zip(path, path[1:]):
-                kind, _ = classify_contract_delta(recs[a_id]["body"], recs[b_id]["body"], {}, {})
-                if kind == "STRENGTHENING":
-                    strengthenings += 1
-                elif kind == "PROMOTION":
-                    promotions += 1
-                elif kind == "WEAKENING":
-                    weakenings += 1
-
-    external = model_only = owner_signed = 0
-    multi_family = single_family = 0
-    for cid, c in contracts.items():
-        if WP.retired(c):
-            continue
-        acc = by_target.get(c["version"], [])
-        has_refuted = ((c.get("retirement") or {}).get("mode") == "REFUTED")
-        if has_refuted or any(a in ext_actors or a.startswith("checker sha256:") for a in acc):
-            external += 1
-        elif any(a in owner_actors for a in acc):
-            owner_signed += 1
-        else:
-            model_only += 1
-        fams = {af.get(a, a) for a in acc}
-        if len(fams) >= 2:
-            multi_family += 1
-        elif fams:
-            single_family += 1
+    by_target = _contract_acceptors(recs)
+    strengthenings, promotions, weakenings = _evolution_counts(recs)
+    stats = _classify_contracts(contracts, by_target, ext_actors, owner_actors, af)
 
     active_count = sum(1 for c in contracts.values() if not WP.retired(c))
     provisional_count = sum(1 for c in contracts.values() if WP.provisional(c))
-    ratio = round(external / active_count, 4) if active_count else None
-    stage1_ok = True
+    ratio = round(stats["external"] / active_count, 4) if active_count else None
     stage2_progress = strengthenings + promotions
     stage2_met = stage2_progress >= 5
     return {
         "contracts": {"active": active_count, "provisional": provisional_count, "retired": len(contracts) - active_count},
-        "grounding": {"external_anchored": external, "owner_signed": owner_signed, "model_only": model_only,
-                      "grounding_ratio": ratio},
-        "families": {"multi_family": multi_family, "single_family": single_family},
+        "grounding": {"external_anchored": stats["external"], "owner_signed": stats["owner"],
+                      "model_only": stats["model_only"], "grounding_ratio": ratio},
+        "families": {"multi_family": stats["multi_family"], "single_family": stats["single_family"]},
         "evolution": {"strengthenings": strengthenings, "promotions": promotions, "weakenings": weakenings},
         "role_decay": {
-            "stage1_mechanical_strengthening": {"status": "active", "met": stage1_ok},
+            "stage1_mechanical_strengthening": {"status": "active", "met": True},
             "stage2_quorum_promotion": {"status": "ready" if stage2_met else "waiting",
                                         "progress": stage2_progress, "target": 5, "met": stage2_met},
             "stage3_evidence_weakening": {"status": "waiting", "grounding_ratio": ratio, "target_ratio": 0.5, "met": False},
