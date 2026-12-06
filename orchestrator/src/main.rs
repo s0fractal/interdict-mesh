@@ -38,6 +38,8 @@ mod kernel_events;
 mod mesh_dispatch;
 mod mesh_sync;
 mod metrics;
+#[cfg(test)]
+mod numeric_contracts_tests;
 mod p2p;
 mod protection;
 mod replay;

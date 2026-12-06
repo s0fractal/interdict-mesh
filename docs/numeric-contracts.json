@@ -1,0 +1,733 @@
+{
+  "format": "interdict.numeric-contracts@1",
+  "about": "Numeric contracts of the node's critical bounds (roadmap goal G5). Each entry names one constant by a stable id and says its unit, its scope, where its value comes from, what it promises and what it does not. The value is never written here: orchestrator/src/numeric_contracts_tests.rs reads it from the constant itself, holds this file's ids to the constants it lists (both ways) and renders docs/NUMERIC-CONTRACTS.md, which CI compares byte for byte (NUMERIC_CONTRACTS_WRITE=1 rewrites it). Behaviour that depends on a bound stays a sokol-contract@1 row of docs/INVARIANTS.md; an entry here cites it.",
+  "groups": [
+    {
+      "title": "Mesh handshake and connections (ADR-0013)",
+      "contracts": [
+        {
+          "id": "NC-HANDSHAKE-TIMEOUT",
+          "unit": "s",
+          "scope": "each mesh connection, until its handshake authenticates it",
+          "source": "compile-time constant",
+          "promises": "a connection that has not authenticated within this time is closed and frees its pending slot",
+          "not": "a bound on an authenticated connection's idle time or on the time a handshake takes on a slow link",
+          "refs": [
+            "ADR-0013",
+            "silent_connections_cannot_hold_the_node"
+          ]
+        },
+        {
+          "id": "NC-PENDING-HANDSHAKES",
+          "unit": "connections",
+          "scope": "the node, all inbound connections not yet authenticated",
+          "source": "compile-time constant",
+          "promises": "at most this many unauthenticated connections are held at once; one more is refused at once",
+          "not": "a bound on outbound connections to seed peers, which take no pending slot",
+          "refs": [
+            "ADR-0013",
+            "pending_handshakes_are_bounded_per_address_and_in_total"
+          ]
+        },
+        {
+          "id": "NC-PENDING-PER-ADDRESS",
+          "unit": "connections",
+          "scope": "one remote IP address, unauthenticated inbound connections",
+          "source": "compile-time constant",
+          "promises": "one address holds at most this many pending slots, so it cannot take the slots pinned peers need",
+          "not": "protection against many addresses (a botnet), which only the total bound limits",
+          "refs": [
+            "ADR-0013",
+            "pending_handshakes_are_bounded_per_address_and_in_total"
+          ]
+        },
+        {
+          "id": "NC-CONNECTIONS-PER-NODE",
+          "unit": "connections",
+          "scope": "one authenticated peer node",
+          "source": "compile-time constant",
+          "promises": "at most this many authenticated connections per node: the one it dialled and the one this node dialled",
+          "not": "a bound on the number of peer nodes",
+          "refs": [
+            "ADR-0013"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Mesh traffic of an authenticated peer (ADR-0013)",
+      "contracts": [
+        {
+          "id": "NC-PEER-FRAME-RATE",
+          "unit": "frames/s",
+          "scope": "one authenticated connection, frames read from it",
+          "source": "compile-time constant (token bucket refill)",
+          "promises": "past the budget the reader waits: the peer is slowed by TCP and no frame is dropped",
+          "not": "a delivery deadline: a peer that keeps sending above the rate is delayed without bound",
+          "refs": [
+            "ADR-0013",
+            "a_bucket_allows_its_burst_then_paces",
+            "a_fast_peer_is_paced_not_dropped"
+          ]
+        },
+        {
+          "id": "NC-PEER-FRAME-BURST",
+          "unit": "frames",
+          "scope": "one authenticated connection, token bucket capacity",
+          "source": "compile-time constant",
+          "promises": "this many frames pass at once before pacing starts",
+          "not": "a queue length: nothing is buffered beyond what TCP holds",
+          "refs": [
+            "ADR-0013",
+            "a_bucket_allows_its_burst_then_paces"
+          ]
+        },
+        {
+          "id": "NC-PEER-BYTE-RATE",
+          "unit": "bytes/s",
+          "scope": "one authenticated connection, bytes read from it",
+          "source": "compile-time constant (token bucket refill)",
+          "promises": "past the budget the reader waits, as for frames",
+          "not": "a bound on what this node sends to the peer",
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-PEER-BYTE-BURST",
+          "unit": "bytes",
+          "scope": "one authenticated connection, token bucket capacity",
+          "source": "compile-time constant",
+          "promises": "a whole snapshot (its frames at the frame limit) fits the burst",
+          "not": "a memory reservation: the bucket is a counter",
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-MAX-FRAME",
+          "unit": "bytes",
+          "scope": "one mesh frame on the wire",
+          "source": "compile-time constant",
+          "promises": "a frame whose length prefix exceeds this is refused before its payload is read",
+          "not": "the size of a payload, which the envelope, signature and framing reduce (see NC-SNAPSHOT-PAYLOAD)",
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-SNAPSHOT-PAYLOAD",
+          "unit": "bytes",
+          "scope": "the JSON of one BlockSync snapshot frame",
+          "source": "compile-time constant, derived from NC-MAX-FRAME less signature, envelope and framing (R26-02)",
+          "promises": "a snapshot frame built under this budget fits NC-MAX-FRAME",
+          "not": "a bound on a snapshot's total size: a table is split over as many frames as it needs",
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-SYNC-COOLDOWN",
+          "unit": "s",
+          "scope": "one peer, snapshots this node sends it in answer to SyncRequest",
+          "source": "compile-time constant",
+          "promises": "a peer gets at most one snapshot per this time; a refused request is repeated by the peer at the next digest difference, so nothing is lost",
+          "not": "a bound on how soon two nodes converge",
+          "refs": [
+            "ADR-0013",
+            "a_peer_gets_one_snapshot_per_cooldown"
+          ]
+        },
+        {
+          "id": "NC-URGENT-QUEUE",
+          "unit": "messages",
+          "scope": "one peer link, the urgent send queue (claims, retractions, snapshots, sync requests, keepalive)",
+          "source": "compile-time constant",
+          "promises": "the writer empties this queue before the bulk queue",
+          "not": "that an urgent message is never dropped on a link that stays full",
+          "refs": [
+            "ADR-0013",
+            "claims_go_first_and_reports_are_dropped_first",
+            "the_writer_empties_the_urgent_queue_first"
+          ]
+        },
+        {
+          "id": "NC-BULK-QUEUE",
+          "unit": "messages",
+          "scope": "one peer link, the bulk send queue (telemetry, digests, notices)",
+          "source": "compile-time constant",
+          "promises": "on a full link the bulk queue loses first, and each loss is counted by class",
+          "not": "delivery of telemetry or digests",
+          "refs": [
+            "ADR-0013",
+            "claims_go_first_and_reports_are_dropped_first"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Replay memory (ADR-0013, common::replay)",
+      "contracts": [
+        {
+          "id": "NC-CLOCK-SKEW",
+          "unit": "ms",
+          "scope": "an envelope's timestamp against this node's clock, both ways",
+          "source": "compile-time constant",
+          "promises": "an envelope stamped further than this from the local clock is refused; the bound is inclusive",
+          "not": "clock synchronisation: two nodes further apart than this refuse each other",
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-REPLAY-WINDOW",
+          "unit": "ms",
+          "scope": "one sender, nonces remembered after arrival",
+          "source": "derived: 2 x NC-CLOCK-SKEW",
+          "promises": "a nonce is remembered until a frame carrying it could no longer pass the skew check, inclusive",
+          "not": "a memory bound by itself: the per-sender count bound follows from NC-PEER-FRAME-RATE and NC-PEER-FRAME-BURST over this window",
+          "refs": [
+            "ADR-0013",
+            "replay_memory_expires_by_arrival_and_keeps_its_window",
+            "one_sender_cannot_crowd_out_another_in_the_replay_memory"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Local sockets (ADR-0013, F11)",
+      "contracts": [
+        {
+          "id": "NC-IPC-CONNECTIONS",
+          "unit": "connections",
+          "scope": "the detector IPC socket",
+          "source": "compile-time constant",
+          "promises": "at most this many open connections: a local producer cannot make the node spawn tasks without bound",
+          "not": "who may connect, which the socket's file mode decides",
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-IPC-IDLE",
+          "unit": "s",
+          "scope": "one detector IPC connection",
+          "source": "compile-time constant",
+          "promises": "a connection idle this long is closed",
+          "not": "a deadline on a line the node is handling",
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-IPC-LINE-BYTES",
+          "unit": "bytes",
+          "scope": "one line on the detector IPC socket",
+          "source": "compile-time constant",
+          "promises": "a line that reaches this length without its newline closes the connection; it is never buffered whole",
+          "not": "a bound on a line's fields, which the IPC parser checks one by one",
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-IPC-LINE-RATE",
+          "unit": "lines/s",
+          "scope": "one detector IPC connection",
+          "source": "compile-time constant (token bucket refill)",
+          "promises": "past the budget the reader waits; every line is still handled",
+          "not": "an answer deadline: an adapter in ACK mode gets its answers later",
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-IPC-LINE-BURST",
+          "unit": "lines",
+          "scope": "one detector IPC connection, token bucket capacity",
+          "source": "compile-time constant",
+          "promises": "this many lines pass at once before pacing starts",
+          "not": "a buffer: lines wait in the socket",
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-IPC-TOTAL-RATE",
+          "unit": "lines/s",
+          "scope": "all detector IPC connections together",
+          "source": "compile-time constant (token bucket refill)",
+          "promises": "together the connections are paced to this rate; a new block costs a signature (~0.2 ms), so this bounds the signing cost of IPC",
+          "not": "fairness between connections beyond their own per-connection bucket",
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-IPC-TOTAL-BURST",
+          "unit": "lines",
+          "scope": "all detector IPC connections together, token bucket capacity",
+          "source": "compile-time constant",
+          "promises": "this many lines pass at once across all connections before pacing starts",
+          "not": "a buffer",
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-CONTROL-CONNECTIONS",
+          "unit": "connections",
+          "scope": "the operator control socket",
+          "source": "compile-time constant",
+          "promises": "at most this many open control connections",
+          "not": "who may connect, which the socket's file mode decides",
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-CONTROL-IDLE",
+          "unit": "s",
+          "scope": "one control connection",
+          "source": "compile-time constant",
+          "promises": "a control connection idle this long is closed",
+          "not": "a deadline on a command the node is executing",
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-CONTROL-LINE-BYTES",
+          "unit": "bytes",
+          "scope": "one command line on the control socket",
+          "source": "compile-time constant",
+          "promises": "a command line that reaches this length without its newline is refused and the connection closed",
+          "not": "a bound on a reply, which interdict-ctl bounds on its side",
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-CONTROL-LINE-RATE",
+          "unit": "lines/s",
+          "scope": "one control connection",
+          "source": "compile-time constant (token bucket refill)",
+          "promises": "past the budget the reader waits",
+          "not": "a bound across control connections",
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-CONTROL-LINE-BURST",
+          "unit": "lines",
+          "scope": "one control connection, token bucket capacity",
+          "source": "compile-time constant",
+          "promises": "this many commands pass at once before pacing starts",
+          "not": "a buffer",
+          "refs": [
+            "ADR-0013"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Block table memory (ADR-0009, ADR-0013, ADR-0025)",
+      "contracts": [
+        {
+          "id": "NC-BLOCKLIST-CAPACITY",
+          "unit": "entries",
+          "scope": "one XDP blocklist map (IPv4 and IPv6 each)",
+          "source": "compile-time constant shared by the kernel program and the node",
+          "promises": "at most this many enforced targets per address family",
+          "not": "how many targets the node knows of: claims beyond what it enforces are kept within NC-KNOWN-CLAIMS",
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-KNOWN-CLAIMS",
+          "unit": "claims",
+          "scope": "the node's block table, known claims and retraction records",
+          "source": "derived: 4 x NC-BLOCKLIST-CAPACITY",
+          "promises": "a claim past this bound is refused, so a flooding peer cannot exhaust memory",
+          "not": "that every refused claim is remembered by id (see NC-REFUSED-CLAIMS)",
+          "refs": [
+            "ADR-0025"
+          ]
+        },
+        {
+          "id": "NC-OWN-RESERVE",
+          "unit": "claims",
+          "scope": "the node's block table, room only its own decisions may use",
+          "source": "derived: 1 x NC-BLOCKLIST-CAPACITY",
+          "promises": "peers' claims together stop at NC-KNOWN-CLAIMS less this reserve, so a table full of peer claims never refuses this node's own detections",
+          "not": "a reservation of enforcement slots in the blocklist maps",
+          "refs": [
+            "ADR-0025"
+          ]
+        },
+        {
+          "id": "NC-PEER-SHARE-DEFAULT",
+          "unit": "claims",
+          "scope": "one peer, its claims this node keeps, enforced or not",
+          "source": "compile-time default; a peer's envelope may say less",
+          "promises": "one peer cannot make this node keep more of its claims than this",
+          "not": "how many of them this node enforces, which the peer's max_active bounds",
+          "refs": [
+            "ADR-0025",
+            "a_full_share_of_a_peer_matches_its_digest_until_room_frees"
+          ]
+        },
+        {
+          "id": "NC-REFUSED-CLAIMS",
+          "unit": "claim ids",
+          "scope": "peers' claims refused for want of room, remembered by id",
+          "source": "derived: NC-KNOWN-CLAIMS - NC-OWN-RESERVE",
+          "promises": "as many refusals are remembered as peers' claims may hold; a refusal past it is forgotten and that peer is asked for a snapshot at most once per NC-SYNC-COOLDOWN",
+          "not": "that a forgotten refusal never costs a snapshot",
+          "refs": [
+            "ADR-0025",
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-STRIKE-TARGETS",
+          "unit": "targets",
+          "scope": "targets whose strikes (TTL escalation) are remembered at once",
+          "source": "derived: 1 x NC-BLOCKLIST-CAPACITY",
+          "promises": "past the bound the oldest target is forgotten first and a forgotten target restarts at the base TTL",
+          "not": "that an attacker who floods distinct sources cannot reset some target's escalation",
+          "refs": [
+            "ADR-0013",
+            "strike_memory_is_bounded_by_count"
+          ]
+        },
+        {
+          "id": "NC-STRIKE-MEMORY",
+          "unit": "s",
+          "scope": "one address, its past blocks counted towards escalation",
+          "source": "compile-time constant",
+          "promises": "a block older than this no longer escalates a new one",
+          "not": "a retention bound on the audit log",
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-EVENT-IDS",
+          "unit": "event ids",
+          "scope": "detector event ids remembered at once",
+          "source": "derived: 1 x NC-BLOCKLIST-CAPACITY",
+          "promises": "past the bound the oldest id is forgotten first, and each eviction is counted",
+          "not": "that a replay of an evicted event id is recognised",
+          "refs": [
+            "ADR-0009",
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-EVENT-MEMORY",
+          "unit": "s",
+          "scope": "one detector event id",
+          "source": "derived: equal to NC-STRIKE-MEMORY",
+          "promises": "a replay within this time adds no strike, so a replay can never escalate a block",
+          "not": "recognition beyond NC-EVENT-IDS ids",
+          "refs": [
+            "ADR-0009",
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-REASON-BYTES",
+          "unit": "bytes",
+          "scope": "one claim's reason",
+          "source": "compile-time constant (R26-02)",
+          "promises": "a reason this node writes is cut to this length on a character boundary, and a peer's claim carrying a longer one is refused, so every claim's size is bounded",
+          "not": "that a reason's text is meaningful or unique",
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-SUPPORT-PER-TARGET",
+          "unit": "reasons",
+          "scope": "one target, detector reasons remembered for retraction",
+          "source": "compile-time constant",
+          "promises": "past this the earliest-ending reasons become anonymous: they still hold the block, but no retraction takes them back",
+          "not": "that every reason can be retracted",
+          "refs": [
+            "ADR-0019"
+          ]
+        },
+        {
+          "id": "NC-SUPPORT-TARGETS",
+          "unit": "targets",
+          "scope": "targets whose reasons are remembered",
+          "source": "derived: equal to NC-KNOWN-CLAIMS",
+          "promises": "every own detector claim the table can hold can carry its reasons",
+          "not": "reasons for a target past this bound, whose claim then has none to retract",
+          "refs": [
+            "ADR-0019"
+          ]
+        },
+        {
+          "id": "NC-SUPPORT-REASONS",
+          "unit": "reasons",
+          "scope": "reasons remembered across all targets",
+          "source": "derived: NC-SUPPORT-PER-TARGET x NC-BLOCKLIST-CAPACITY",
+          "promises": "the memory and state-file bound of reasons stays what it was when targets were bounded at one blocklist; once they are taken, a new reason of a remembered target becomes anonymous",
+          "not": "that every target holds NC-SUPPORT-PER-TARGET reasons at once",
+          "refs": [
+            "ADR-0019"
+          ]
+        },
+        {
+          "id": "NC-FORGET-GRACE",
+          "unit": "s",
+          "scope": "a retraction or lift record, past the moment its claim can no longer count",
+          "source": "compile-time constant (twenty times NC-CLOCK-SKEW)",
+          "promises": "a clock stepped back by less than this (NTP, a resumed VM) cannot bring a lifted claim back to life",
+          "not": "protection against a longer step back",
+          "refs": [
+            "ADR-0019"
+          ]
+        },
+        {
+          "id": "NC-RETRIES-PER-TICK",
+          "unit": "operations",
+          "scope": "pending kernel map operations retried in one tick",
+          "source": "compile-time constant",
+          "promises": "a full map does not cost a system call per entry per tick",
+          "not": "how soon a failed operation succeeds",
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-MESH-FLOORS",
+          "unit": "floors",
+          "scope": "saved mesh replay floors in one state file",
+          "source": "compile-time constant",
+          "promises": "a state file holds at most this many floors, one per trusted sender",
+          "not": "a limit on how many senders the node trusts at run time",
+          "refs": [
+            "ADR-0013"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "State file and durability (RC-2)",
+      "contracts": [
+        {
+          "id": "NC-STATE-FILE-BYTES",
+          "unit": "bytes",
+          "scope": "one state file read at start",
+          "source": "derived from the maximal compact writer profile (state_input.rs); its counts and record sizes are checked against real serialisation",
+          "promises": "a larger state file is refused",
+          "not": "that a writer profile beyond it fits: raising a count past this ceiling needs a new input policy, not a larger cap",
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-DURABLE-WAIT",
+          "unit": "s",
+          "scope": "one operator decision, its state write",
+          "source": "compile-time constant",
+          "promises": "the decision waits at most this long for its write; past that its answer says the outcome is not yet known",
+          "not": "that the write has failed when the wait ends",
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-STALE-AFTER",
+          "unit": "s",
+          "scope": "a change waiting for its state write",
+          "source": "compile-time constant",
+          "promises": "a change not durable after this long makes the node DEGRADED",
+          "not": "a bound on when it becomes durable",
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-COPY-SPACING",
+          "unit": "times the previous copy's duration",
+          "scope": "state copies handed to the writer",
+          "source": "compile-time constant",
+          "promises": "a copy starts at least this many times its predecessor's duration after that one started, so copies hold the table lock at most a quarter of the time",
+          "not": "a wall-clock period between copies",
+          "refs": [
+            "ADR-0013"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Audit log",
+      "contracts": [
+        {
+          "id": "NC-AUDIT-RECORD-PAYLOAD",
+          "unit": "bytes",
+          "scope": "one audit record's payload",
+          "source": "compile-time constant",
+          "promises": "a longer payload is refused when written and when read back",
+          "not": "a bound on a segment's size",
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-AUDIT-SEGMENTS",
+          "unit": "segments",
+          "scope": "retained segments in one audit directory",
+          "source": "compile-time constant",
+          "promises": "a directory beyond this budget is refused before its inventory grows",
+          "not": "a disk-space bound",
+          "refs": [
+            "ADR-0013"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Kernel events and labels",
+      "contracts": [
+        {
+          "id": "NC-EVENTS-PER-CPU",
+          "unit": "events/s",
+          "scope": "one CPU, events written to the ring buffer",
+          "source": "compile-time constant shared by the kernel program and the node (N03)",
+          "promises": "past this the events of that CPU are only counted",
+          "not": "a node-wide bound: P busy CPUs can emit P times this",
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-EVENTS-RING",
+          "unit": "bytes",
+          "scope": "the shared kernel event ring buffer",
+          "source": "compile-time constant (a power of two, as the kernel requires)",
+          "promises": "the ring has this size",
+          "not": "that no event is lost when user space falls behind",
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-SOURCE-LABELS",
+          "unit": "labels",
+          "scope": "detection source labels in metrics, besides other",
+          "source": "compile-time constant",
+          "promises": "the first this many source names get their own label; every later one counts as other",
+          "not": "a bound on the sources the node accepts",
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-ISSUER-LABELS",
+          "unit": "labels",
+          "scope": "issuer labels in metrics, besides other",
+          "source": "compile-time constant",
+          "promises": "the first this many issuers get their own label; later ones count as other",
+          "not": "a bound on the peers the node trusts",
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-CLOCK-STEP",
+          "unit": "ms",
+          "scope": "the disagreement between the wall clock and the monotonic clock",
+          "source": "compile-time constant",
+          "promises": "a disagreement below this is drift or scheduling, not a step",
+          "not": "clock correction",
+          "refs": [
+            "ADR-0013"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "FlowSpec (ADR-0020)",
+      "contracts": [
+        {
+          "id": "NC-FLOWSPEC-OPS-PER-ROUND",
+          "unit": "operations",
+          "scope": "rule changes in one FlowSpec round",
+          "source": "compile-time constant",
+          "promises": "the rest wait for the next round",
+          "not": "a time budget: a slow gobgpd can stretch an error-free round to (2 + 64 + 2) calls of NC-FLOWSPEC-CALL-TIMEOUT",
+          "refs": [
+            "ADR-0020"
+          ]
+        },
+        {
+          "id": "NC-FLOWSPEC-CALL-TIMEOUT",
+          "unit": "s",
+          "scope": "one gobgp call",
+          "source": "compile-time constant",
+          "promises": "a call that takes longer is killed, and both RIB families are read again before the plan continues",
+          "not": "a remote rollback of what the killed call did",
+          "refs": [
+            "ADR-0020"
+          ]
+        },
+        {
+          "id": "NC-FLOWSPEC-RIB-BYTES",
+          "unit": "bytes",
+          "scope": "one RIB family read from the gobgp CLI",
+          "source": "compile-time constant",
+          "promises": "above it readback is unavailable, and a truncated RIB never authorises a write",
+          "not": "that a larger RIB is read",
+          "refs": [
+            "ADR-0020"
+          ]
+        },
+        {
+          "id": "NC-FLOWSPEC-SHUTDOWN",
+          "unit": "s",
+          "scope": "the attempt to withdraw the node's rules on shutdown",
+          "source": "compile-time constant",
+          "promises": "the attempt ends by this deadline",
+          "not": "that any number of rules is withdrawn in it",
+          "refs": [
+            "ADR-0020"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Detector adapters (delivery)",
+      "contracts": [
+        {
+          "id": "NC-SIGNAL-BYTES",
+          "unit": "bytes",
+          "scope": "one signal line an adapter sends, newline included",
+          "source": "compile-time constant, equal to NC-IPC-LINE-BYTES (held equal by a test)",
+          "promises": "an adapter never sends a line the node would refuse for its length",
+          "not": "that the node accepts the line's content",
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-ANSWER-BYTES",
+          "unit": "bytes",
+          "scope": "one acknowledgement an adapter reads, newline included",
+          "source": "compile-time constant: room for an echoed invalid field and the diagnostic prefix of a final ERR",
+          "promises": "a longer answer is not read whole and does not settle the signal",
+          "not": "a bound on the time the answer takes",
+          "refs": [
+            "ADR-0013"
+          ]
+        }
+      ]
+    }
+  ]
+}
