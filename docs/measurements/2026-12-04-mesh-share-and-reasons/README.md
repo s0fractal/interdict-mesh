@@ -87,8 +87,10 @@ digest differ.
 
 **Under churn against a full table (r8, open).** B retracted its newest claim and signalled a
 new one, about 36 a second, while A's table was full. A's mismatches rose about one per
-digest through the hold, and B sent 25 whole tables. No broadcast was dropped in the hold, and
-no snapshot adopted anything at A (A's log has no "adopted" line). Each one made A refuse
+digest through the hold, and B sent 25 whole tables. A dropped no broadcast in the hold, but
+B dropped 12 970, and that was the cause (a correction of the same day, found in
+[the next measurement](../2026-12-04-resend-behind-live/README.md)). No snapshot adopted
+anything at A (A's log has no "adopted" line). Each one made A refuse
 B's refused claims again: 1 355 404 refusals in all.
 
 A diagnostic build logged A's view on each mismatch and B's digest size on each digest
@@ -102,7 +104,8 @@ A snapshot adds what it carries and applies its retractions. It does not take aw
 it does not carry, so a stale refused id stays. A model in `block_table`'s tests (run once, not
 kept on this branch) did not reproduce the excess: 100 000 own and 200 000 peer claims, so A's table full at 262 144, and 20
 rounds of "B retracts its newest, A adopts the new one". The table's rules match. The stale ids
-come from how the messages reach it, and where is not found yet.
+come from how the messages reach it, and where is not found yet. (Found the same day: B's
+retractions dropped behind its own snapshots; see the next measurement.)
 
 The 30-minute r5 mixes the drops with this. Its urgent broadcasts were dropped through the whole
 churn, as on 2026-11-07 (98 006 to 125 349 there). Each drop leaves a view that differs until a

@@ -15,6 +15,7 @@
 //!   retried, and only applied entries are counted.
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use ipnet::IpNet;
@@ -707,6 +708,21 @@ pub struct BlockTable<B = KernelBlocklist> {
     /// Nodes whose claims may count here (the pinned peers). `None` until configured: no
     /// restriction (tests). A peer removed from the peers file loses its claims' effect.
     pinned: Option<HashSet<u64>>,
+    /// Publications of this node's own claims and retractions in flight: begun under the table
+    /// lock by the change they carry, ended once their frames are queued (or the publication is
+    /// cancelled). A digest is not queued while one is (review of #99, F1).
+    in_flight: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// One publication of this node's own claims or retractions in flight, from the change under
+/// the table lock until its frames are queued; dropping it ends it ([`BlockTable::begin_publication`]).
+#[must_use = "the publication ends when this is dropped"]
+pub struct Publication(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for Publication {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::Release);
+    }
 }
 
 /// This table's clock (ADR-0017): monotonic, anchored to the wall clock at its first use. A
@@ -788,7 +804,25 @@ impl<B: Blocklist> BlockTable<B> {
             default_mode: SourceMode::Drop,
             entry_modes: HashMap::new(),
             lease_ends: HashMap::new(),
+            in_flight: Arc::default(),
         }
+    }
+
+    /// Marks a publication of this node's own claims or retractions as in flight; take it under
+    /// the table lock with the change it carries and keep it until its frames are queued. A
+    /// producer releases the table before it waits for the registry (SHUTDOWN-S2), so without
+    /// the mark a tick could hash the change and queue the digest first, and a lossless peer
+    /// would read a digest naming a claim it has not yet been sent (review of #99, F1).
+    pub fn begin_publication(&self) -> Publication {
+        self.in_flight
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        Publication(self.in_flight.clone())
+    }
+
+    /// Whether a publication of this node's own claims or retractions is in flight. Its frames
+    /// were queued before it ended, so a digest queued after this answers false follows them.
+    pub fn publication_in_flight(&self) -> bool {
+        self.in_flight.load(std::sync::atomic::Ordering::Acquire) != 0
     }
 
     /// Sets the nodes whose claims may count here (R26-01: an unknown or revoked origin's
@@ -2677,8 +2711,9 @@ impl<B: Blocklist> BlockTable<B> {
         digest_from(self.digest_ids_of(issuer, now_ms))
     }
 
-    /// The ids `digest_of` hashes, unsorted: the part that needs the table (RC-2). The tick and
-    /// a peer's digest take these under the lock and leave sorting and hashing to [`digest_from`].
+    /// The ids `digest_of` hashes, unsorted: the part that needs the table (RC-2). A peer's
+    /// digest takes these under the lock and leaves sorting and hashing to [`digest_from`]; the
+    /// peer's messages are applied in order, so nothing it sent changes the view meanwhile.
     ///
     /// A peer's claims this node refused for want of room count too, while that peer still has
     /// no room here: the view is of what the peer said, not of what this node could keep, so a
@@ -2707,22 +2742,26 @@ impl<B: Blocklist> BlockTable<B> {
         held.chain(refused).collect()
     }
 
-    /// Digest of this node's own shared claims. Not `cfg(test)`: pinned witnesses reach it, and
-    /// a test item they reach is part of their pins.
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "the tick takes digest_ids and hashes off the lock"
-        )
-    )]
+    /// Digest of this node's own shared claims, as [`digest_from`] hashes them, over borrowed
+    /// ids: the tick takes it under the table lock (RC-2 finding 4, 2026-12-04). A digest
+    /// names the claims as of its place among this node's live claims and retractions; hashed
+    /// after the lock, claims changed meanwhile were sent before it, the peer's view differed
+    /// from it, and the peer asked for a whole table (r12 to r15 of the measurement
+    /// 2026-12-04-resend-behind-live). Own claims are never refused here, so these are the ids
+    /// [`Self::digest_ids_of`] takes for this node. Not `cfg(test)`: pinned witnesses reach it.
     pub fn digest(&self, now_ms: u64) -> String {
-        digest_from(self.digest_ids(now_ms))
-    }
-
-    /// The ids of this node's own shared claims, unsorted ([`digest_from`] hashes them).
-    pub fn digest_ids(&self, now_ms: u64) -> Vec<ClaimId> {
-        self.digest_ids_of(self.node_id, now_ms)
+        let mut ids: Vec<&ClaimId> = self
+            .claims
+            .iter()
+            .filter(|(id, h)| h.claim.issuer == self.node_id && self.shared(id, h, now_ms))
+            .map(|(id, _)| id)
+            .collect();
+        ids.sort_unstable();
+        let mut hasher = blake3::Hasher::new();
+        for id in ids {
+            hasher.update(id.as_bytes());
+        }
+        hasher.finalize().to_hex().to_string()
     }
 
     /// Whether the durable part changed since the last [`Self::take_persisted`].

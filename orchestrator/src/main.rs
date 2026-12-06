@@ -1212,19 +1212,48 @@ async fn enforce_block_local<B: block_table::Blocklist>(
             Enforcement::Pending
         }
     });
+    // In flight from here until it is queued: no digest goes ahead of it (review of #99, F1).
+    let publication =
+        ((added.new || was_observing) && shares_own).then(|| table.begin_publication());
     drop(table);
     // Mutation and audit submission share one poll. Shutdown may cancel publication or
     // the reply afterwards; a missing ACK is not evidence that the decision was refused.
-    if (added.new || was_observing) && shares_own {
+    if let Some(publication) = publication {
         let broadcast_cmd = MeshCommand::Claim { claim: added.claim };
         let _ = registry
             .broadcast(&broadcast_cmd, node_id, node_crypto)
             .await;
+        drop(publication);
     }
     if outcome == Enforcement::Enforced {
         push_telemetry(&enforced_telemetry(node_id, &shown, reason)).await;
     }
     outcome
+}
+
+/// Queues this node's digest (ADR-3) in the urgent queue, hashed and queued under the table lock
+/// (RC-2 finding 4, ADR-0013 amendment 2026-12-04). Not while a publication of its own claims or
+/// retractions is in flight: that change is in the hash but not yet queued, and a peer reading
+/// the digest first would ask for a whole table (review of #99, F1). Returns whether it was
+/// queued; the tick tries again at its next turn.
+pub(crate) async fn queue_own_digest<B: block_table::Blocklist>(
+    blocks: &SharedBlockTable<B>,
+    registry: &PeerRegistry,
+    node_id: u64,
+    crypto: &NodeCrypto,
+) -> bool {
+    let table = blocks.lock().await;
+    if table.publication_in_flight() {
+        return false;
+    }
+    let digest = table.digest(block_table::local_ms());
+    let cmd = MeshCommand::Digest {
+        issuer: node_id,
+        digest,
+    };
+    let _ = registry.broadcast(&cmd, node_id, crypto).await;
+    drop(table);
+    true
 }
 
 /// The startup warning naming pinned peers the peers file binds to no address (ADR-0027).
@@ -2413,21 +2442,17 @@ async fn main() -> Result<(), anyhow::Error> {
                 // expiry; while the writer has not taken the last handoff this skips (RC-2).
                 let _ = submit_state(&state_store, &blocks).await;
 
-                // ADR-3 anti-entropy: a peer whose digest differs answers with its state.
-                // The ids are taken under the lock; sorting, hashing and sending run off the
-                // tick (RC-2: at every bound they are 0.1 s of a 0.13 s digest).
-                if last_digest.elapsed() >= mesh_sync::DIGEST_INTERVAL {
+                // ADR-3 anti-entropy: a peer whose digest differs answers with its state. The
+                // digest is hashed and queued under the table lock, in the urgent queue with
+                // this node's live claims (RC-2 finding 4, ADR-0013 amendment 2026-12-04): a
+                // claim changed before it was queued reached the peer first, and the peer's
+                // view differed from it (docs/measurements/2026-12-04-resend-behind-live, r14
+                // queued after the lock, r15 under it). The registry lock comes after the table
+                // lock here as in a reload (CONTROL-R1), and `broadcast` never waits for a queue.
+                if last_digest.elapsed() >= mesh_sync::DIGEST_INTERVAL
+                    && queue_own_digest(&blocks, &registry_tick, node_id_tick, &crypto_tick).await
+                {
                     last_digest = std::time::Instant::now();
-                    let ids = blocks
-                        .lock()
-                        .await
-                        .digest_ids(block_table::local_ms());
-                    let (registry, crypto) = (registry_tick.clone(), crypto_tick.clone());
-                    tokio::spawn(async move {
-                        let digest = block_table::digest_from(ids);
-                        let cmd = MeshCommand::Digest { issuer: node_id_tick, digest };
-                        let _ = registry.broadcast(&cmd, node_id_tick, &crypto).await;
-                    });
                 }
 
                 // ADR-0022 (opt-in): the durable head as a statement for an external stamp.
@@ -4129,6 +4154,106 @@ mod tests {
             1,
             "a snapshot to a peer that is not connected was counted"
         );
+    }
+
+    /// Review of #99 (F1): a digest hashes this node's own claims, so a peer must read it after
+    /// every own claim it names. Here the decision has changed the table and waits for the
+    /// registry (its actual write lock held) when a tick comes; once the lock is free the tick
+    /// may take the registry first. A lossless peer that reads the queue in order must hold what
+    /// the digest names, or it asks for a whole table it does not need.
+    #[tokio::test]
+    async fn rc2_a_digest_never_overtakes_an_own_claim_in_flight() {
+        let path = temp_log("digest-claim-in-flight");
+        let db = Arc::new(SentinelDb::init(&path, None).unwrap());
+        let ttl = TtlPolicy {
+            base: Duration::from_secs(60),
+            max: Duration::from_secs(600),
+        };
+        let blocks = Arc::new(tokio::sync::Mutex::new(BlockTable::with_lists(
+            AcceptLists,
+            ttl,
+            1,
+        )));
+        let registry = PeerRegistry::new(TrustStore::default());
+        let crypto = Arc::new(NodeCrypto::generate());
+        let policy = PolicyHandle::new(BlockPolicy::builtin());
+        let (urgent, mut rx) = tokio::sync::mpsc::channel(8);
+        let (bulk, _bulk_rx) = tokio::sync::mpsc::channel(8);
+        registry
+            .add_peer(
+                "127.0.0.1:9".parse().unwrap(),
+                p2p::PeerLink {
+                    urgent,
+                    bulk,
+                    features: Arc::from(vec![]),
+                },
+                2,
+                1,
+            )
+            .await;
+        let peers = registry.peers_for_test();
+        let guard = peers.write().await;
+        let target = parse_target("198.51.100.78").unwrap();
+        // The pinned futures borrow the table and the log; they end with this block.
+        let queued = {
+            let decision = enforce_block_local(
+                target,
+                "digest order",
+                &blocks,
+                &db,
+                &registry,
+                1,
+                &crypto,
+                &policy,
+                Detection::default(),
+            );
+            tokio::pin!(decision);
+            assert!(futures_util::poll!(&mut decision).is_pending());
+            let tick = queue_own_digest(&blocks, &registry, 1, &crypto);
+            tokio::pin!(tick);
+            let early = futures_util::poll!(&mut tick);
+            drop(guard);
+            let (queued, _) = tokio::join!(
+                biased;
+                async {
+                    match early {
+                        std::task::Poll::Ready(queued) => queued,
+                        std::task::Poll::Pending => (&mut tick).await,
+                    }
+                },
+                decision
+            );
+            queued
+        };
+        if !queued {
+            assert!(
+                queue_own_digest(&blocks, &registry, 1, &crypto).await,
+                "no digest once nothing was in flight"
+            );
+        }
+        let mut peer = BlockTable::with_lists(AcceptLists, ttl, 2);
+        let (mut claims, mut digests, mut mismatches) = (0, 0, 0);
+        while let Ok(envelope) = rx.try_recv() {
+            match serde_json::from_slice(&envelope.payload).unwrap() {
+                p2p::NetworkMessage::Command(MeshCommand::Claim { claim }) => {
+                    peer.adopt(claim, true, block_table::local_ms());
+                    claims += 1;
+                }
+                p2p::NetworkMessage::Command(MeshCommand::Digest { issuer, digest }) => {
+                    mismatches +=
+                        usize::from(peer.digest_of(issuer, block_table::local_ms()) != digest);
+                    digests += 1;
+                }
+                other => panic!("unexpected queued message {:?}", other),
+            }
+        }
+        assert_eq!((claims, digests), (1, 1));
+        assert_eq!(
+            mismatches, 0,
+            "a digest reached the peer before an own claim it names"
+        );
+        drop(db);
+        std::fs::remove_dir_all(std::path::Path::new(&path).parent().unwrap()).unwrap();
     }
 }
 

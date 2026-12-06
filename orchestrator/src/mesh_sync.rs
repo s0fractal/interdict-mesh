@@ -202,14 +202,22 @@ impl Cooldown {
 impl MeshCommand {
     /// The node a command claims to come from, if it names one; the transport requires it to be
     /// the authenticated sender.
-    /// Block decisions (and what repairs them) go before reports: when a peer's queue is full,
-    /// telemetry, digests and alerts are dropped first (ADR-0013).
+    /// Block decisions, their digests and requests for repair go before reports: when a peer's
+    /// queue is full, telemetry and alerts are dropped first (ADR-0013, amendment 2026-12-04).
+    /// - A digest names the sender's claims as of its place among its live claims and
+    ///   retractions, so it travels with them: in another queue a claim sent after it could
+    ///   reach the peer first, and the peer's view would differ from it.
+    /// - A whole-table resend (BlockSync) waits behind them in the background queue. At the
+    ///   bounds it is tens of MiB, paced over seconds; in the urgent queue it made every live
+    ///   claim and retraction sent meanwhile be dropped. Its sender waits for room (`send_to`),
+    ///   so it is delayed, never dropped, and claims and retraction records do not depend on
+    ///   the order they arrive in.
     pub fn urgent(&self) -> bool {
         matches!(
             self,
             MeshCommand::Claim { .. }
                 | MeshCommand::Retract { .. }
-                | MeshCommand::BlockSync { .. }
+                | MeshCommand::Digest { .. }
                 | MeshCommand::SyncRequest { .. }
         )
     }
