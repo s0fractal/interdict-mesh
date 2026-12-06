@@ -261,6 +261,36 @@
         "after": "        context: start,\n"
       },
       "assertion": "assertion failed: end <= p.context"
+    },
+    {
+      "id": "load-recovery",
+      "file": "common/src/load.rs",
+      "harness": "load::proofs::observer_recovers_to_calm_without_restart",
+      "replace": {
+        "before": "            if self.calm_streak >= self.config.recover_streak {",
+        "after": "            if self.calm_streak > self.config.recover_streak {"
+      },
+      "assertion": "assertion failed: obs.regime() == LoadRegime::Calm"
+    },
+    {
+      "id": "load-bounds",
+      "file": "common/src/load.rs",
+      "harness": "load::proofs::proposed_telemetry_interval_stays_within_bounds",
+      "replace": {
+        "before": "        LoadRegime::Overloaded => current_ms\n            .saturating_add(bounds.max_step_ms)\n            .min(bounds.max_interval_ms),",
+        "after": "        LoadRegime::Overloaded => current_ms.saturating_add(bounds.max_step_ms),"
+      },
+      "assertion": "assertion failed: next >= bounds.min_interval_ms && next <= bounds.max_interval_ms"
+    },
+    {
+      "id": "load-stop-conditions",
+      "file": "common/src/load.rs",
+      "harness": "load::proofs::shadow_candidate_violating_any_stop_condition_is_never_accepted",
+      "replace": {
+        "before": "    if candidate.peak_rss_kb > policy.max_rss_kb {",
+        "after": "    if false {"
+      },
+      "assertion": "assertion failed: verdict != ShadowProposalVerdict::ShadowHoldBetter || safe"
     }
   ]
 }

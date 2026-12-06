@@ -577,6 +577,7 @@ pub mod audit_record;
 pub mod canonical;
 pub mod civil;
 pub mod lease;
+pub mod load;
 pub mod replay;
 pub mod shadow;
 pub mod storm;

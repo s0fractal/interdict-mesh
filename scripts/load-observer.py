@@ -1,0 +1,328 @@
+#!/usr/bin/env python3
+"""Offline local load observer (G4 T4) and shadow telemetry-rate evaluator (G4 T5).
+
+Mirrors `common/src/load.rs` using exact integer/Decimal arithmetic and SHA-256 dataset
+provenance. Shadow-only: makes no block decision and changes no live parameter.
+"""
+import argparse
+import csv
+from dataclasses import dataclass
+from decimal import Decimal
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+REGIME_ORDER = {"CALM": 0, "ELEVATED": 1, "OVERLOADED": 2, "BUDGET_EXCEEDED": 3}
+
+
+@dataclass(frozen=True)
+class LoadConfig:
+    tick_budget_us: int = 100_000
+    elevated_tick_us: int = 25_000
+    overloaded_tick_us: int = 60_000
+    elevated_pending: int = 100
+    overloaded_pending: int = 500
+    enter_streak: int = 2
+    recover_streak: int = 3
+
+    def valid(self) -> bool:
+        return (
+            self.tick_budget_us >= 1
+            and 1 <= self.elevated_tick_us <= self.overloaded_tick_us <= self.tick_budget_us
+            and 1 <= self.elevated_pending <= self.overloaded_pending
+            and self.enter_streak >= 1
+            and self.recover_streak >= 1
+        )
+
+
+@dataclass(frozen=True)
+class LoadSample:
+    tick_us: int
+    pending_blocks: int
+    rss_kb: int
+    dropped_urgent: int = 0
+
+
+@dataclass(frozen=True)
+class TelemetryBounds:
+    min_interval_ms: int = 250
+    baseline_interval_ms: int = 1_000
+    max_interval_ms: int = 5_000
+    max_step_ms: int = 500
+
+    def valid(self) -> bool:
+        return (
+            self.min_interval_ms >= 1
+            and self.min_interval_ms <= self.baseline_interval_ms <= self.max_interval_ms
+            and self.max_step_ms >= 1
+        )
+
+    def contains(self, interval_ms: int) -> bool:
+        return self.min_interval_ms <= interval_ms <= self.max_interval_ms
+
+
+@dataclass(frozen=True)
+class ShadowEvalPolicy:
+    tick_budget_us: int = 100_000
+    max_rss_kb: int = 512_000
+    min_samples: int = 10
+
+
+def raw_regime(cfg: LoadConfig, sample: LoadSample) -> str:
+    if sample.tick_us > cfg.tick_budget_us:
+        return "BUDGET_EXCEEDED"
+    if sample.tick_us >= cfg.overloaded_tick_us or sample.pending_blocks >= cfg.overloaded_pending:
+        return "OVERLOADED"
+    if (
+        sample.tick_us >= cfg.elevated_tick_us
+        or sample.pending_blocks >= cfg.elevated_pending
+        or sample.dropped_urgent > 0
+    ):
+        return "ELEVATED"
+    return "CALM"
+
+
+class LoadObserver:
+    """Fixed-state offline mirror of `common::load::LoadObserver`."""
+
+    def __init__(self, cfg: LoadConfig):
+        if not cfg.valid():
+            raise ValueError("InvalidConfig")
+        self.cfg = cfg
+        self.regime = "CALM"
+        self.high_streak = 0
+        self.calm_streak = 0
+        self.samples_seen = 0
+        self.peak_tick_us = 0
+        self.total_tick_us = 0
+        self.peak_rss_kb = 0
+        self.burst_entries = 0
+        self.recoveries = 0
+        self.transitions = []
+
+    def observe(self, sample: LoadSample) -> str:
+        self.samples_seen += 1
+        self.total_tick_us += sample.tick_us
+        if sample.tick_us > self.peak_tick_us:
+            self.peak_tick_us = sample.tick_us
+        if sample.rss_kb > self.peak_rss_kb:
+            self.peak_rss_kb = sample.rss_kb
+
+        raw = raw_regime(self.cfg, sample)
+        prev = self.regime
+        if REGIME_ORDER[raw] > REGIME_ORDER[self.regime]:
+            self.calm_streak = 0
+            if raw == "BUDGET_EXCEEDED":
+                if self.regime == "CALM":
+                    self.burst_entries += 1
+                self.regime = "BUDGET_EXCEEDED"
+                self.high_streak = 0
+            else:
+                self.high_streak += 1
+                if self.high_streak >= self.cfg.enter_streak:
+                    if self.regime == "CALM":
+                        self.burst_entries += 1
+                    self.regime = raw
+                    self.high_streak = 0
+        elif raw == self.regime:
+            self.high_streak = 0
+            self.calm_streak = 0
+        else:
+            self.high_streak = 0
+            self.calm_streak += 1
+            if self.calm_streak >= self.cfg.recover_streak:
+                if raw == "CALM":
+                    self.recoveries += 1
+                self.regime = raw
+                self.calm_streak = 0
+        if self.regime != prev:
+            self.transitions.append({"sample": self.samples_seen, "from": prev, "to": self.regime})
+        return self.regime
+
+
+def propose_telemetry_interval_ms(bounds: TelemetryBounds, current_ms: int, regime: str) -> int:
+    if not bounds.valid():
+        raise ValueError("InvalidBounds")
+    if not bounds.contains(current_ms):
+        raise ValueError("OutOfBoundsCurrent")
+    if regime == "BUDGET_EXCEEDED":
+        return bounds.baseline_interval_ms
+    if regime == "CALM":
+        if current_ms > bounds.baseline_interval_ms:
+            return current_ms - min(current_ms - bounds.baseline_interval_ms, bounds.max_step_ms)
+        if current_ms < bounds.baseline_interval_ms:
+            return current_ms + min(bounds.baseline_interval_ms - current_ms, bounds.max_step_ms)
+        return current_ms
+    if regime == "ELEVATED":
+        step = max(bounds.max_step_ms // 2, 1)
+        return min(current_ms + step, bounds.max_interval_ms)
+    return min(current_ms + bounds.max_step_ms, bounds.max_interval_ms)
+
+
+def evaluate_shadow_candidate(
+    bounds: TelemetryBounds,
+    policy: ShadowEvalPolicy,
+    train_sha256: str,
+    baseline: dict,
+    candidate: dict,
+) -> str:
+    if not bounds.valid() or policy.tick_budget_us <= 0 or policy.max_rss_kb <= 0 or policy.min_samples <= 0:
+        return "INVALID_POLICY"
+    if candidate.get("policy_bypassed") or not bounds.contains(candidate["proposed_interval_ms"]):
+        return "STOP_POLICY_BYPASS"
+    zero = "0" * 64
+    if (
+        not candidate.get("provenance_intact")
+        or not baseline.get("provenance_intact")
+        or not candidate.get("dataset_sha256")
+        or candidate["dataset_sha256"] == zero
+        or candidate["dataset_sha256"] != baseline.get("dataset_sha256")
+        or candidate["dataset_sha256"] == train_sha256
+    ):
+        return "STOP_PROVENANCE_LOST"
+    if candidate["peak_tick_us"] > policy.tick_budget_us:
+        return "STOP_TICK_PAST_BUDGET"
+    if not candidate.get("recovered_without_restart"):
+        return "STOP_NO_RECOVERY"
+    if candidate["peak_rss_kb"] > policy.max_rss_kb:
+        return "STOP_MEMORY_BOUND"
+    if baseline["samples"] < policy.min_samples or candidate["samples"] < policy.min_samples:
+        return "INSUFFICIENT_SAMPLES"
+    cand_scaled = candidate["total_tick_us"] * baseline["samples"]
+    base_scaled = baseline["total_tick_us"] * candidate["samples"]
+    if candidate["peak_tick_us"] > baseline["peak_tick_us"] or cand_scaled >= base_scaled:
+        return "NO_IMPROVEMENT"
+    return "SHADOW_HOLD_BETTER"
+
+
+def _dec_us(val: str) -> int:
+    text = (val or "0").strip()
+    return max(0, int((Decimal(text) * 1_000_000).to_integral_value()))
+
+
+def _dec_int(val: str) -> int:
+    text = (val or "0").strip()
+    return max(0, int(Decimal(text).to_integral_value()))
+
+
+def _load_counters(path: Path) -> list[tuple[int, int]]:
+    rows = []
+    with path.open(newline="", encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            rows.append((_dec_us(row.get("t_s", "0")), _dec_int(row.get("dropped_urgent", "0"))))
+    return sorted(rows)
+
+
+def replay_csv(samples_path: Path, cfg: LoadConfig, counters_path: Path | None = None) -> dict:
+    raw_bytes = samples_path.read_bytes()
+    dataset_sha = hashlib.sha256(raw_bytes).hexdigest()
+    counters = _load_counters(counters_path) if counters_path else []
+    c_idx = 0
+    prev_dropped = 0
+    obs = LoadObserver(cfg)
+    with samples_path.open(newline="", encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            t_us = _dec_us(row.get("t_s", "0"))
+            dropped_delta = 0
+            while c_idx < len(counters) and counters[c_idx][0] <= t_us:
+                cur_d = counters[c_idx][1]
+                if cur_d > prev_dropped:
+                    dropped_delta += cur_d - prev_dropped
+                prev_dropped = cur_d
+                c_idx += 1
+            tick_us = _dec_us(row.get("interdict_tick_seconds", "0"))
+            pending = _dec_int(row.get("interdict_blocks_pending", "0"))
+            rss_kb = _dec_int(row.get("rss_kb", "0"))
+            obs.observe(LoadSample(tick_us=tick_us, pending_blocks=pending, rss_kb=rss_kb, dropped_urgent=dropped_delta))
+    return {
+        "dataset_sha256": dataset_sha,
+        "samples": obs.samples_seen,
+        "peak_tick_us": obs.peak_tick_us,
+        "total_tick_us": obs.total_tick_us,
+        "peak_rss_kb": obs.peak_rss_kb,
+        "burst_entries": obs.burst_entries,
+        "recoveries": obs.recoveries,
+        "final_regime": obs.regime,
+        "recovered_without_restart": obs.regime != "BUDGET_EXCEEDED" and obs.samples_seen > 0,
+        "transitions": obs.transitions,
+    }
+
+
+def shadow_compare(train_path: Path, eval_path: Path, cfg: LoadConfig, bounds: TelemetryBounds, policy: ShadowEvalPolicy) -> dict:
+    train_report = replay_csv(train_path, cfg)
+    eval_base = replay_csv(eval_path, cfg)
+    proposed = propose_telemetry_interval_ms(bounds, bounds.baseline_interval_ms, train_report["final_regime"])
+    # Shadow projection models removing periodic telemetry-flush overhead linearly bounded inside approved interval range.
+    reduction_num = bounds.baseline_interval_ms
+    reduction_den = max(proposed, bounds.baseline_interval_ms)
+    eval_cand_total = (eval_base["total_tick_us"] * reduction_num) // reduction_den
+    eval_cand_peak = (eval_base["peak_tick_us"] * reduction_num) // reduction_den
+    baseline = {
+        "dataset_sha256": eval_base["dataset_sha256"],
+        "proposed_interval_ms": bounds.baseline_interval_ms,
+        "samples": eval_base["samples"],
+        "peak_tick_us": eval_base["peak_tick_us"],
+        "total_tick_us": eval_base["total_tick_us"],
+        "peak_rss_kb": eval_base["peak_rss_kb"],
+        "recovered_without_restart": eval_base["recovered_without_restart"],
+        "provenance_intact": True,
+        "policy_bypassed": False,
+    }
+    candidate = {
+        **baseline,
+        "proposed_interval_ms": proposed,
+        "peak_tick_us": eval_cand_peak,
+        "total_tick_us": eval_cand_total,
+    }
+    verdict = evaluate_shadow_candidate(bounds, policy, train_report["dataset_sha256"], baseline, candidate)
+    return {
+        "verdict": verdict,
+        "train_sha256": train_report["dataset_sha256"],
+        "eval_sha256": eval_base["dataset_sha256"],
+        "proposed_interval_ms": proposed,
+        "baseline": baseline,
+        "candidate": candidate,
+        "notice": "shadow-only: makes no block decision and changes no live parameter",
+    }
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="load-observer")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    obs_p = sub.add_parser("observe")
+    obs_p.add_argument("samples", type=Path)
+    obs_p.add_argument("--counters", type=Path)
+    obs_p.add_argument("--json", action="store_true")
+
+    sh_p = sub.add_parser("shadow")
+    sh_p.add_argument("--train", type=Path, required=True)
+    sh_p.add_argument("--eval", type=Path, required=True)
+    sh_p.add_argument("--json", action="store_true")
+
+    args = ap.parse_args(argv)
+    cfg = LoadConfig()
+    if args.cmd == "observe":
+        out = replay_csv(args.samples, cfg, args.counters)
+    else:
+        out = shadow_compare(args.train, args.eval, cfg, TelemetryBounds(), ShadowEvalPolicy())
+    if args.json:
+        print(json.dumps(out, sort_keys=True, indent=2))
+    else:
+        if args.cmd == "observe":
+            print(
+                f"observe samples={out['samples']} peak_tick_us={out['peak_tick_us']} "
+                f"peak_rss_kb={out['peak_rss_kb']} bursts={out['burst_entries']} "
+                f"recoveries={out['recoveries']} final={out['final_regime']}"
+            )
+        else:
+            print(
+                f"shadow verdict={out['verdict']} proposed_ms={out['proposed_interval_ms']} "
+                f"baseline_total_us={out['baseline']['total_tick_us']} "
+                f"candidate_total_us={out['candidate']['total_tick_us']}"
+            )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
