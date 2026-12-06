@@ -215,6 +215,7 @@ python3 scripts/test_contract_store.py
 python3 scripts/test_shadow_bridge.py
 python3 scripts/test_mode_compiler.py
 python3 scripts/test_source_challenge.py
+python3 scripts/test_load_observer.py
 python3 scripts/test_gate_provenance.py
 python3 scripts/test_trust_root.py
 python3 scripts/test_sokol_dev.py

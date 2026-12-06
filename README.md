@@ -164,3 +164,5 @@ XDP program (`ebpf/`) and the shared types (`common/`) under GPL-2.0-or-later, w
 requires. Other terms (e.g. for a closed product)
 are available from the copyright holders. Details: [COPYRIGHT.md](COPYRIGHT.md);
 contributions: [CLA.md](CLA.md).
+
+[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/s0fractal/interdict-mesh)
