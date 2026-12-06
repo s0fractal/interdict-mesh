@@ -366,7 +366,11 @@ pub fn evaluate_shadow_candidate(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{
+        evaluate_shadow_candidate, propose_telemetry_interval_ms, raw_regime, LoadConfig,
+        LoadObserver, LoadRegime, LoadSample, ObserveError, ProposalError, RunSummary,
+        ShadowEvalPolicy, ShadowProposalVerdict, TelemetryBounds,
+    };
 
     const CFG: LoadConfig = LoadConfig {
         tick_budget_us: 100_000,
@@ -1063,7 +1067,11 @@ mod tests {
 
 #[cfg(kani)]
 mod proofs {
-    use super::*;
+    use super::{
+        evaluate_shadow_candidate, propose_telemetry_interval_ms, valid_bounds, LoadConfig,
+        LoadObserver, LoadRegime, LoadSample, RunSummary, ShadowEvalPolicy, ShadowProposalVerdict,
+        TelemetryBounds,
+    };
 
     /// After an arbitrary burst, `recover_streak` consecutive calm samples settle `LoadObserver`
     /// back to `LoadRegime::Calm` without restarting or resetting the observer.

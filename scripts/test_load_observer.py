@@ -103,6 +103,15 @@ class LoadObserverTest(unittest.TestCase):
             self.assertEqual(rep["samples"], 2)
             self.assertEqual(rep["final_regime"], "CALM")
 
+        # Traversal outside allowed root must be rejected cleanly.
+        with self.assertRaises(ValueError):
+            MOD.replay_csv(ROOT / "../nonexistent-outside-root.csv", MOD.LoadConfig(), allowed_roots=(ROOT,))
+        with tempfile.TemporaryDirectory() as td:
+            outside = Path(td) / "outside.csv"
+            outside.write_text("t_s,rss_kb,interdict_tick_seconds,interdict_blocks_pending\n0.0,10000,0.001,0\n")
+            with self.assertRaises(ValueError):
+                MOD.replay_csv(outside, MOD.LoadConfig(), allowed_roots=(ROOT,))
+
 
 if __name__ == "__main__":
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(LoadObserverTest)

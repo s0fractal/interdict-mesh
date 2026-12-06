@@ -12,7 +12,9 @@ import hashlib
 import json
 from pathlib import Path
 import sys
+import tempfile
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
 REGIME_ORDER = {"CALM": 0, "ELEVATED": 1, "OVERLOADED": 2, "BUDGET_EXCEEDED": 3}
 
 
@@ -101,41 +103,45 @@ class LoadObserver:
         self.recoveries = 0
         self.transitions = []
 
+    def _escalate(self, raw: str) -> None:
+        self.calm_streak = 0
+        if raw == "BUDGET_EXCEEDED":
+            if self.regime == "CALM":
+                self.burst_entries += 1
+            self.regime = "BUDGET_EXCEEDED"
+            self.high_streak = 0
+            return
+        self.high_streak += 1
+        if self.high_streak >= self.cfg.enter_streak:
+            if self.regime == "CALM":
+                self.burst_entries += 1
+            self.regime = raw
+            self.high_streak = 0
+
+    def _recover(self, raw: str) -> None:
+        self.high_streak = 0
+        self.calm_streak += 1
+        if self.calm_streak >= self.cfg.recover_streak:
+            if raw == "CALM":
+                self.recoveries += 1
+            self.regime = raw
+            self.calm_streak = 0
+
     def observe(self, sample: LoadSample) -> str:
         self.samples_seen += 1
         self.total_tick_us += sample.tick_us
-        if sample.tick_us > self.peak_tick_us:
-            self.peak_tick_us = sample.tick_us
-        if sample.rss_kb > self.peak_rss_kb:
-            self.peak_rss_kb = sample.rss_kb
+        self.peak_tick_us = max(self.peak_tick_us, sample.tick_us)
+        self.peak_rss_kb = max(self.peak_rss_kb, sample.rss_kb)
 
         raw = raw_regime(self.cfg, sample)
         prev = self.regime
         if REGIME_ORDER[raw] > REGIME_ORDER[self.regime]:
-            self.calm_streak = 0
-            if raw == "BUDGET_EXCEEDED":
-                if self.regime == "CALM":
-                    self.burst_entries += 1
-                self.regime = "BUDGET_EXCEEDED"
-                self.high_streak = 0
-            else:
-                self.high_streak += 1
-                if self.high_streak >= self.cfg.enter_streak:
-                    if self.regime == "CALM":
-                        self.burst_entries += 1
-                    self.regime = raw
-                    self.high_streak = 0
+            self._escalate(raw)
         elif raw == self.regime:
             self.high_streak = 0
             self.calm_streak = 0
         else:
-            self.high_streak = 0
-            self.calm_streak += 1
-            if self.calm_streak >= self.cfg.recover_streak:
-                if raw == "CALM":
-                    self.recoveries += 1
-                self.regime = raw
-                self.calm_streak = 0
+            self._recover(raw)
         if self.regime != prev:
             self.transitions.append({"sample": self.samples_seen, "from": prev, "to": self.regime})
         return self.regime
@@ -206,22 +212,41 @@ def _dec_int(val: str) -> int:
     return max(0, int(Decimal(text).to_integral_value()))
 
 
-def _load_counters(path: Path) -> list[tuple[int, int]]:
+def _resolve_safe_path(raw: Path, allowed_roots: tuple[Path, ...] | None = None) -> Path:
+    roots = tuple(r.resolve() for r in (allowed_roots or (REPO_ROOT, Path(tempfile.gettempdir()))))
+    candidate = raw if raw.is_absolute() else (REPO_ROOT / raw)
+    resolved = candidate.resolve()
+    if not any(resolved.is_relative_to(root) for root in roots):
+        raise ValueError(f"Path outside allowed roots: {resolved}")
+    resolved = resolved.resolve(strict=True)
+    if not resolved.is_file():
+        raise ValueError(f"Expected regular file: {resolved}")
+    return resolved
+
+
+def _load_counters(path: Path, allowed_roots: tuple[Path, ...] | None = None) -> list[tuple[int, int]]:
+    safe_path = _resolve_safe_path(path, allowed_roots)
     rows = []
-    with path.open(newline="", encoding="utf-8") as f:
+    with safe_path.open(newline="", encoding="utf-8") as f:
         for row in csv.DictReader(f):
             rows.append((_dec_us(row.get("t_s", "0")), _dec_int(row.get("dropped_urgent", "0"))))
     return sorted(rows)
 
 
-def replay_csv(samples_path: Path, cfg: LoadConfig, counters_path: Path | None = None) -> dict:
-    raw_bytes = samples_path.read_bytes()
+def replay_csv(
+    samples_path: Path,
+    cfg: LoadConfig,
+    counters_path: Path | None = None,
+    allowed_roots: tuple[Path, ...] | None = None,
+) -> dict:
+    safe_samples = _resolve_safe_path(samples_path, allowed_roots)
+    raw_bytes = safe_samples.read_bytes()
     dataset_sha = hashlib.sha256(raw_bytes).hexdigest()
-    counters = _load_counters(counters_path) if counters_path else []
+    counters = _load_counters(counters_path, allowed_roots) if counters_path else []
     c_idx = 0
     prev_dropped = 0
     obs = LoadObserver(cfg)
-    with samples_path.open(newline="", encoding="utf-8") as f:
+    with safe_samples.open(newline="", encoding="utf-8") as f:
         for row in csv.DictReader(f):
             t_us = _dec_us(row.get("t_s", "0"))
             dropped_delta = 0
@@ -303,9 +328,13 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     cfg = LoadConfig()
     if args.cmd == "observe":
-        out = replay_csv(args.samples, cfg, args.counters)
+        samples = _resolve_safe_path(args.samples, (REPO_ROOT,))
+        counters = _resolve_safe_path(args.counters, (REPO_ROOT,)) if args.counters else None
+        out = replay_csv(samples, cfg, counters, allowed_roots=(REPO_ROOT,))
     else:
-        out = shadow_compare(args.train, args.eval, cfg, TelemetryBounds(), ShadowEvalPolicy())
+        train = _resolve_safe_path(args.train, (REPO_ROOT,))
+        eval_p = _resolve_safe_path(args.eval, (REPO_ROOT,))
+        out = shadow_compare(train, eval_p, cfg, TelemetryBounds(), ShadowEvalPolicy())
     if args.json:
         print(json.dumps(out, sort_keys=True, indent=2))
     else:

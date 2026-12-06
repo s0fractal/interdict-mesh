@@ -15,8 +15,8 @@
    - Гістерезис: підйом до `Elevated`/`Overloaded` потребує `enter_streak` послідовних високих семплів (імунітет до одиничних викидів), перевищення `tick_budget_us` фіксується негайно (`BudgetExceeded`), а відновлення до `Calm` відбувається за `recover_streak` спокійних семплів без перезапуску спостерігача.
    - Спостерігач **не ухвалює рішень про блокування** і не змінює жодного активного ліміту.
 2. **Тіньові пропозиції інтервалу телеметрії та п'ять умов зупинки (`T5`):**
-   - `propose_telemetry_interval_ms` пропонує новий інтервал суворо в межах затвердженого `TelemetryBounds` (`[min_interval_ms, max_interval_ms]`) обмеженим кроком `max_step_ms`, з миттєвим відкатом до `baseline_interval_ms` при `BudgetExceeded`.
-   - `evaluate_shadow_candidate` порівнює кандидата з бейзлайном у точній арифметиці `u128` (без `f64`) і відмовляє за кожною з п'яти умов зупинки з `G4`:
+   - `load::propose_telemetry_interval_ms` пропонує новий інтервал суворо в межах затвердженого `TelemetryBounds` (`[min_interval_ms, max_interval_ms]`) обмеженим кроком `max_step_ms`, з миттєвим відкатом до `baseline_interval_ms` при `BudgetExceeded`.
+   - `load::evaluate_shadow_candidate` порівнює кандидата з бейзлайном у точній арифметиці `u128` (без `f64`) і відмовляє за кожною з п'яти умов зупинки з `G4`:
      1. обхід політики або вихід за межі (`StopPolicyBypass`);
      2. втрата провінансу, нульовий хеш, невідповідність eval-датасету чи витік `eval == train` (`StopProvenanceLost`);
      3. піковий тік понад бюджет (`StopTickPastBudget`);
