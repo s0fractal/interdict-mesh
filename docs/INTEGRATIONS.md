@@ -318,6 +318,9 @@ A detector with its own decision lifecycle can also send (ADR-0019):
 
   Events without an id, such as `DROP_IMMEDIATE` or the trap, cannot be taken back.
   `interdict_detector_retractions_total{result}` counts the answers.
+  A peer's retractions keep their records only below `MAX_PEER_RETRACTIONS` (ADR-0025, amendment
+  2026-12-07), so this node's own retractions always have `OWN_RESERVE` records of room;
+  `interdict_mesh_retractions_unrecorded_total{effect}` counts a peer's retractions past it.
 
 ## Local control socket and protected addresses
 

@@ -116,3 +116,32 @@ file 891 → 740 KB.
 assertion before the change. `a_peer_claim_its_issuer_took_back_gets_no_second_lease_after_a_restart`
 (LEASE-C1) failed on its assertion against the first form. `a_plain_lift_needs_no_free_claim_slot` (NODE-R2) now asserts the
 slot the lifted claim frees.
+
+## Amendment 2026-12-07: retraction records keep this node's reserve
+
+**Found:** the two-node run of 2026-12-07 (`docs/measurements/2026-12-07-records-at-their-bounds`).
+Both nodes churned; each keeps a record for its own retractions and for its peer's, in one map of
+`MAX_KNOWN_CLAIMS`. The map filled at 663 s and from then on every retraction of a node's own claim
+was refused (`OK refused retraction state capacity`: 169 213 at A, 216 615 at B), so its false
+positives kept blocking until they ended. Claims had this node's reserve (`OWN_RESERVE`, above);
+retraction records had none, and a peer can fill them with ids it never sent. With the map full,
+`retract` also skipped a peer's retraction of a claim held here, which then stayed enforced until
+its end.
+
+**Decision:**
+- A peer's retraction records stop at `MAX_PEER_RETRACTIONS` (`MAX_KNOWN_CLAIMS - OWN_RESERVE`,
+  NC-PEER-RETRACTIONS). The last `OWN_RESERVE` records are this node's own retractions, admitted as
+  before by `retract_detection`.
+- A peer's retraction past that bound still lifts a claim held here, without a record: kept, it
+  would block what its issuer took back. A later copy of it is answered as after `FORGET_GRACE`
+  (its lease record, ADR-0003, still caps it). A peer's retraction of an id not held here is not
+  remembered.
+- `interdict_mesh_retractions_unrecorded_total{effect="lifted"|"dropped"}` counts both.
+
+Rejected: evicting the record that is forgotten first to make room, as lease records do. At the
+bound under churn it scans 262 144 records for every retraction, a few hundred times a second.
+
+**Checked by:** `a_peers_retractions_leave_room_for_this_nodes_own` and
+`a_peers_retraction_of_a_held_claim_lifts_it_with_the_records_full`; each failed on its assertion
+before the change. `retraction_admission_reserves_every_needed_record` failed against a first
+form that held this node's own retractions to the peers' bound.
