@@ -440,7 +440,7 @@ fn render_at(s: &Snapshot, now: Instant) -> String {
         &mut out,
         "interdict_mesh_retractions_unrecorded_total",
         "counter",
-        "A peer's retractions with no room for their record (MAX_PEER_RETRACTIONS): lifted (a claim held here, lifted without one), dropped (an unseen id, not remembered).",
+        "A peer's retractions with no room for their record (MAX_PEER_RETRACTIONS): lifted (a claim held here, lifted without one), dropped (an id not held here: never seen, refused for room, or a repeat of one already lifted; not remembered).",
     );
     for (label, n) in crate::block_table::PEER_RETRACTION_OVERFLOW
         .iter()

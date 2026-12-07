@@ -427,7 +427,8 @@ pub const MAX_REFUSED_CLAIMS: usize = MAX_KNOWN_CLAIMS - OWN_RESERVE;
 pub const MAX_PEER_RETRACTIONS: usize = MAX_KNOWN_CLAIMS - OWN_RESERVE;
 
 /// What became of a peer's retraction with no room for its record (`peer_retraction_overflow`):
-/// `lifted`, a claim held here lifted without a record; `dropped`, an unseen id not remembered.
+/// `lifted`, a claim held here lifted without a record; `dropped`, an id not held here (never
+/// seen, refused for room, or a repeat of one already lifted), not remembered.
 pub const PEER_RETRACTION_OVERFLOW: [&str; 2] = ["lifted", "dropped"];
 
 /// The digest of claim ids: BLAKE3 over the ids in ascending order, concatenated. Ids are
@@ -677,7 +678,7 @@ pub struct BlockTable<B = KernelBlocklist> {
     support_reasons: usize,
     retraction_counts: [u64; RETRACTION_RESULTS.len()],
     /// A peer's retractions that found no room for their record (`MAX_PEER_RETRACTIONS`), in
-    /// `PEER_RETRACTION_OVERFLOW` order: a held claim lifted without one, an unseen id dropped.
+    /// `PEER_RETRACTION_OVERFLOW` order: a held claim lifted without one, an id not held dropped.
     peer_retraction_overflow: [u64; PEER_RETRACTION_OVERFLOW.len()],
     dirty: bool,
     /// `--source-modes-file` and `--source-mode`'s list, for `RELOAD_SOURCE_MODES` (ADR-0037).
@@ -2331,7 +2332,7 @@ impl<B: Blocklist> BlockTable<B> {
             if !self.retractions.contains_key(id) && self.retractions.len() >= room {
                 // No room for a peer's record. A claim held here is still lifted (kept, it would
                 // block until its end what its issuer took back); with no record, a later copy
-                // is answered as after FORGET_GRACE. An unseen id is not remembered.
+                // is answered as after FORGET_GRACE. An id not held here is not remembered.
                 if own {
                     continue;
                 }
