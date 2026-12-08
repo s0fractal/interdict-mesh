@@ -159,6 +159,11 @@ lease record at A for up to 1 500 s, so about 200 a second would pass 262 144 re
   with one sample at 0.811 s and one at 0.352 s. A's longest in r1 (0.667 s at 1 518 s) came the
   same way, when the first claims of the hold ended together. It goes to the RC-2 campaign
   (`48d8c59b9677`) as a lead: many claims ending at once in a full table, not the lease records.
+  The table's own share of that tick was timed in a unit test (build `4c62ade73457` with a test
+  kept out of the tree, a fake kernel list of 65 536): with 196 608 peer claims known, a tick
+  that ends the 65 536 enforced ones took 0.20 s against 2.5 ms for a tick that ends none, spread
+  over hashing with no single hot spot (`perf`). The rest of the 0.811 s (kernel list updates,
+  events, state) was not split here.
 
 So the lease bound in a running node is still not measured. A workload that reaches it needs B's
 claims to stay enforced at A and to turn over, for example B's retractions reaching A, rather
