@@ -108,14 +108,42 @@ count rose again (A 127 521 at 1 140 s, 142 738 at the end).
   One run; B's tick was not sampled per second, so when it crossed is not known. It goes to the
   RC-2 campaign (`48d8c59b9677`).
 
-## 4. Not covered
+## 4. Lease records at their bound: the cost of making room (2026-12-08)
+
+Neither run took the lease records to their bound (A's most was 254 160 of 262 144, in r1), so
+what a node pays there was read from the code and timed in a unit test instead. At
+`MAX_KNOWN_CLAIMS` records, `record_lease` (`orchestrator/src/block_table.rs`) made room for each
+new peer claim by a pass over every record, to find the one of a claim no longer held whose
+horizon comes first, and forgot that one record. The next new claim paid the same pass.
+
+Timed on the reference VM (release build, `record_lease` on a table whose 262 144 records are
+all of claims no longer held; a test kept out of the tree):
+
+| | per new record | 200 new records | 10 000 new records |
+|---|---|---|---|
+| one record found per pass (before) | 1.2 ms | 240 ms | about 12 s (estimated from 1.2 ms each) |
+| `LEASE_ROOM_BATCH` = 1 024 found per pass (after) | 3.2 µs (amortised) | 4.6 ms | 32 ms |
+
+At r9's rate (about 200 new claims a second from a peer) the old pass took a fifth of every
+second of the tick once the records were full, and a peer's burst of new claims (a snapshot
+resent after a reconnect, say) stalled the tick for seconds. A pass now finds the 1 024 records
+of claims no longer held whose horizons come first (`NC-LEASE-ROOM-BATCH`), and the next 1 024 new
+records forget them one at a time in that order, so the record forgotten is the same as before.
+A claim let go meanwhile with a horizon before theirs empties the list, and the next new record
+starts a new pass.
+
+This does not explain B's tick of 0.948 s in r2: B held 24 963 lease records at the end, far from
+the bound.
+
+## 5. Not covered
 
 - One run each. The onset at 663 s at both nodes, and the explicit refusal reason, leave little doubt
   about the cause; the rates are one run's.
 - In r1 no counter named a peer retraction dropped at the bound; r2 counts them.
 - No gauge shows own and peer records apart while the node runs: the reserve is read from the
   end state and the refusals' timing, not sampled.
-- Lease records at their bound: 254 160 of 262 144 at the end.
+- Lease records at their bound in a running node: 254 160 of 262 144 at the end; §4 times the
+  cost at the bound in a unit test, not in a running node.
 - Three or more nodes.
 
 ## Files

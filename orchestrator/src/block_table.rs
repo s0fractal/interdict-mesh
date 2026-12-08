@@ -339,6 +339,19 @@ fn lease_kept(expires: Option<u64>, now_ms: u64) -> bool {
     common::lease::kept(expires, now_ms, ms(FORGET_GRACE))
 }
 
+/// Where a lease record's horizon lies, for choosing which to forget at the bound: its claim's
+/// end, or never.
+fn horizon(expires: Option<u64>) -> u64 {
+    expires.unwrap_or(u64::MAX)
+}
+
+/// Lease records found in one pass when a new one meets MAX_KNOWN_CLAIMS: those of claims no
+/// longer held whose horizons come first, forgotten one per new record in horizon order before
+/// the next pass. A pass reads every record, about a millisecond at the bound; one pass per new
+/// record made every new peer claim pay it, so 200 new claims a second took a fifth of the tick
+/// and a peer's burst of new claims stalled it for seconds (2026-12-08).
+pub const LEASE_ROOM_BATCH: usize = 1024;
+
 /// Distinct nodes remembered per retracted id (the issuer plus a few others).
 const MAX_RETRACTORS: usize = 4;
 
@@ -705,6 +718,12 @@ pub struct BlockTable<B = KernelBlocklist> {
     /// FORGET_GRACE past the claim's own end (`lease_kept`). At most MAX_KNOWN_CLAIMS
     /// (`record_lease` says what happens at the bound).
     lease_ends: HashMap<ClaimId, (u64, Option<u64>)>,
+    /// The lease records the last pass at the bound found to forget next (horizon, id; latest
+    /// first, so the next is last), and the latest horizon among them when found. A claim that
+    /// leaves `claims` with an earlier horizon empties it (`forget_held`), so the record forgotten
+    /// is always the one of a claim no longer held whose horizon comes first.
+    lease_room: Vec<(u64, ClaimId)>,
+    lease_room_latest: u64,
     /// Wall clock minus this table's clock (ADR-0017); converts signed and persisted times.
     wall_offset_ms: i64,
     /// Whether this node's own claims go to the mesh (snapshots, digests). Off in observe mode
@@ -818,6 +837,8 @@ impl<B: Blocklist> BlockTable<B> {
             default_mode: SourceMode::Drop,
             entry_modes: HashMap::new(),
             lease_ends: HashMap::new(),
+            lease_room: Vec::new(),
+            lease_room_latest: 0,
             in_flight: Arc::default(),
         }
     }
@@ -1581,7 +1602,8 @@ impl<B: Blocklist> BlockTable<B> {
     /// first is forgotten early to make room (a held claim's lease is always recorded). That one
     /// claim, resent after a wall-clock step back, may then get a new lease, as after
     /// FORGET_GRACE. There is always such a record: the claim being recorded is the only held
-    /// claim without one, and at most MAX_KNOWN_CLAIMS claims are held.
+    /// claim without one, and at most MAX_KNOWN_CLAIMS claims are held. Finding it reads every
+    /// record once per LEASE_ROOM_BATCH new records (`next_lease_to_forget`), not once for each.
     fn record_lease(&mut self, id: &ClaimId, cap: u64, expires: Option<u64>) {
         match self.lease_ends.get_mut(id) {
             Some((end, _)) => {
@@ -1593,14 +1615,7 @@ impl<B: Blocklist> BlockTable<B> {
             }
             None => {
                 if self.lease_ends.len() >= MAX_KNOWN_CLAIMS {
-                    let claims = &self.claims;
-                    let first = self
-                        .lease_ends
-                        .iter()
-                        .filter(|(other, _)| !claims.contains_key(*other))
-                        .min_by_key(|(_, (_, expires))| expires.unwrap_or(u64::MAX))
-                        .map(|(other, _)| other.clone());
-                    match first {
+                    match self.next_lease_to_forget() {
                         Some(other) => {
                             self.lease_ends.remove(&other);
                         }
@@ -1611,6 +1626,42 @@ impl<B: Blocklist> BlockTable<B> {
                 self.dirty = true;
             }
         }
+    }
+
+    /// The lease record to forget at the bound: the one of a claim no longer held whose horizon
+    /// comes first. It is taken from the last pass's candidates while they hold (still recorded,
+    /// still not held: a claim that left `claims` with an earlier horizon emptied them); once
+    /// they run out, a pass over every record finds the next LEASE_ROOM_BATCH.
+    fn next_lease_to_forget(&mut self) -> Option<ClaimId> {
+        while let Some((at, id)) = self.lease_room.pop() {
+            let recorded = self
+                .lease_ends
+                .get(&id)
+                .map(|(_, expires)| horizon(*expires));
+            if recorded == Some(at) && !self.claims.contains_key(&id) {
+                return Some(id);
+            }
+        }
+        let claims = &self.claims;
+        let mut free: Vec<(u64, &ClaimId)> = self
+            .lease_ends
+            .iter()
+            .filter(|(other, _)| !claims.contains_key(*other))
+            .map(|(other, (_, expires))| (horizon(*expires), other))
+            .collect();
+        if free.get(LEASE_ROOM_BATCH).is_some() {
+            free.select_nth_unstable(LEASE_ROOM_BATCH);
+            free.truncate(LEASE_ROOM_BATCH);
+        }
+        free.sort_unstable_by(|a, b| b.cmp(a));
+        let (next, rest) = free.split_last()?;
+        self.lease_room_latest = rest.first().unwrap_or(next).0;
+        let next = next.1.clone();
+        self.lease_room = rest
+            .iter()
+            .map(|(at, other)| (*at, (*other).clone()))
+            .collect();
+        Some(next)
     }
 
     fn insert_held(&mut self, id: ClaimId, held: Held) {
@@ -1629,6 +1680,11 @@ impl<B: Blocklist> BlockTable<B> {
     /// and its issuer's count, ADR-0025).
     fn forget_held(&mut self, id: &ClaimId) -> Option<Held> {
         let h = self.claims.remove(id)?;
+        if let Some((_, expires)) = self.lease_ends.get(id) {
+            if horizon(*expires) < self.lease_room_latest {
+                self.lease_room.clear();
+            }
+        }
         self.forget_known(h.claim.issuer);
         if let Some(set) = self.by_target.get_mut(&h.net) {
             set.remove(id);
@@ -2994,6 +3050,7 @@ impl<B: Blocklist> BlockTable<B> {
                 }
             }
         }
+        self.lease_room.clear();
         for (id, end, expires) in state.peer_ends {
             let (end, expires) = (
                 restored_end(self, end),
@@ -6128,6 +6185,96 @@ mod tests {
         assert!(t.lease_ends.contains_key(&held.id()) && t.lease_ends.contains_key(&next.id()));
         assert!(!t.lease_ends.contains_key("ended-0"));
         assert!(t.lease_ends.contains_key("ended-1"));
+    }
+
+    /// At the bound, the records forgotten for new ones go in horizon order, and the pass that
+    /// finds them reads every record once per LEASE_ROOM_BATCH new records, not once for each
+    /// (2026-12-08: a pass per record cost about a millisecond each at the bound).
+    #[test]
+    fn lease_records_at_the_bound_are_found_a_batch_per_pass_and_forgotten_in_order() {
+        let mut t = table(1, 64);
+        let end = T0 + 3600 * S;
+        for i in 0..MAX_KNOWN_CLAIMS as u64 {
+            t.lease_ends
+                .insert(format!("ended-{i}"), (T0, Some(end + S + i)));
+        }
+        // The new records' horizons come after every ended one's.
+        let far = Some(end + 2 * MAX_KNOWN_CLAIMS as u64 * S);
+        for n in 0..LEASE_ROOM_BATCH {
+            t.record_lease(&format!("new-{n}"), end, far);
+            assert_eq!(t.lease_ends.len(), MAX_KNOWN_CLAIMS);
+            assert_eq!(
+                t.lease_room.len(),
+                LEASE_ROOM_BATCH - 1 - n,
+                "one pass per batch"
+            );
+            assert!(!t.lease_ends.contains_key(&format!("ended-{n}")));
+            assert!(t.lease_ends.contains_key(&format!("ended-{}", n + 1)));
+        }
+        t.record_lease(&"new-next".to_string(), end, far);
+        assert_eq!(t.lease_room.len(), LEASE_ROOM_BATCH - 1, "the next pass");
+        assert!(!t
+            .lease_ends
+            .contains_key(&format!("ended-{LEASE_ROOM_BATCH}")));
+        assert!(t
+            .lease_ends
+            .contains_key(&format!("ended-{}", LEASE_ROOM_BATCH + 1)));
+        assert!(t.lease_ends.contains_key("new-0") && t.lease_ends.contains_key("new-next"));
+    }
+
+    /// A claim no longer held whose horizon comes before the last pass's candidates is the next
+    /// forgotten, not a candidate; a candidate held again is passed over (its lease stays
+    /// recorded).
+    #[test]
+    fn the_lease_record_forgotten_at_the_bound_is_always_the_first_not_held() {
+        let mut t = table(1, 64);
+        let end = T0 + 3600 * S;
+        let mut early = peer_claim(2, "203.0.113.131", T0);
+        early.expires_ms = Some(end + 2 * S);
+        let mut again = peer_claim(2, "203.0.113.132", T0);
+        again.expires_ms = Some(end + 3 * S);
+        assert_eq!(t.adopt(early.clone(), true, T0), Adoption::Enforced);
+        assert_eq!(t.adopt(again.clone(), true, T0), Adoption::Enforced);
+        // "again" is let go before the pass, so it is a candidate; "early" is held through it.
+        assert!(t.forget_held(&again.id()).is_some());
+        t.lease_ends
+            .insert("ended-0".to_string(), (T0, Some(end + S)));
+        for i in 1..MAX_KNOWN_CLAIMS as u64 - 2 {
+            t.lease_ends
+                .insert(format!("ended-{i}"), (T0, Some(end + 10 * S + i)));
+        }
+        let far = Some(end + 2 * MAX_KNOWN_CLAIMS as u64 * S);
+        t.record_lease(&"new-0".to_string(), end, far);
+        assert!(!t.lease_ends.contains_key("ended-0"));
+        assert_eq!(
+            t.lease_room.last().map(|(_, id)| id.clone()),
+            Some(again.id())
+        );
+        // Held again (its target is still blocked here, so it is held, not enforced anew):
+        // passed over, its record kept.
+        assert!(matches!(
+            t.adopt(again.clone(), true, T0 + S),
+            Adoption::Held(_) | Adoption::Enforced
+        ));
+        assert!(t.claims.contains_key(&again.id()));
+        t.record_lease(&"new-1".to_string(), end, far);
+        assert!(
+            t.lease_ends.contains_key(&again.id()),
+            "held again, passed over"
+        );
+        assert!(!t.lease_ends.contains_key("ended-1"));
+        assert!(t.lease_ends.contains_key("ended-2"));
+        // Let go with a horizon before the candidates': forgotten next.
+        assert!(t.forget_held(&early.id()).is_some());
+        t.record_lease(&"new-2".to_string(), end, far);
+        assert!(
+            !t.lease_ends.contains_key(&early.id()),
+            "the first not held"
+        );
+        assert!(t.lease_ends.contains_key("ended-2"));
+        t.record_lease(&"new-3".to_string(), end, far);
+        assert!(!t.lease_ends.contains_key("ended-2"));
+        assert!(t.lease_ends.contains_key("ended-3"));
     }
 
     fn peer_claim(issuer: u64, target: &str, issued: u64) -> Claim {
