@@ -135,7 +135,36 @@ starts a new pass.
 This does not explain B's tick of 0.948 s in r2: B held 24 963 lease records at the end, far from
 the bound.
 
-## 5. Not covered
+## 5. A run meant to reach the lease bound, which did not (r3, build `4c62ade73457`)
+
+With the fix of section 4, the same runner held for 1 800 s with only B churning
+(`CHURN_AT=20000 ... 1800 16 none retract`). The plan was that each of B's new claims leaves a
+lease record at A for up to 1 500 s, so about 200 a second would pass 262 144 records near
+1 300 s. They did not: A ended with 7 362 lease records.
+
+- **A's table filled with B's claims instead.** A held 257 873 claims at the end. Of B's claims
+  it enforced 12 213, held 42 252 and refused 382 618 (`interdict_mesh_claims_total`). A lease
+  record is kept only for an enforced claim, and B's share at A stayed full of claims B had
+  already taken back.
+- **A recorded few of B's retractions.** A's records for a peer's retractions reached their
+  bound (`MAX_PEER_RETRACTIONS`). Past it, 6 326 of B's retractions lifted a claim held at A
+  without a record, and 278 393 named ids A did not hold
+  (`interdict_mesh_retractions_unrecorded_total`). A's own driver was refused 2 988 323 times
+  for want of room.
+- **B's own retraction records filled again.** B refused 72 332 of its own retractions
+  (`retraction state capacity`), the residual named in section 3.
+- **A's tick reached 0.811 s at 978 s, with no lease bound near.** A's table was full
+  (65 536 blocks active and 196 608 pending) when about 41 600 claims ended together (pending
+  fell to 155 000 between 901 s and 971 s); through 971 to 985 s the tick stayed near 0.15 s,
+  with one sample at 0.811 s and one at 0.352 s. A's longest in r1 (0.667 s at 1 518 s) came the
+  same way, when the first claims of the hold ended together. It goes to the RC-2 campaign
+  (`48d8c59b9677`) as a lead: many claims ending at once in a full table, not the lease records.
+
+So the lease bound in a running node is still not measured. A workload that reaches it needs B's
+claims to stay enforced at A and to turn over, for example B's retractions reaching A, rather
+than more of B's claims.
+
+## 6. Not covered
 
 - One run each. The onset at 663 s at both nodes, and the explicit refusal reason, leave little doubt
   about the cause; the rates are one run's.
@@ -148,7 +177,8 @@ the bound.
 
 ## Files
 
-- `rN/version.txt`, `rN/state-files.txt`, `rN/counters.csv` (r1 before the fix, r2 after).
+- `rN/version.txt`, `rN/state-files.txt`, `rN/counters.csv` (r1 before the fix, r2 after, r3
+  section 5).
 - `rN/{a,b}/final-metrics.txt`, `rN/{a,b}/state-summary.json`, `rN/{a,b}/driven/`,
   `rN/a/sampled/samples.csv`.
 
