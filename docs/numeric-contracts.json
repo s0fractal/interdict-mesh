@@ -392,6 +392,20 @@
           ]
         },
         {
+          "id": "NC-PEER-RETRACTIONS",
+          "unit": "records",
+          "scope": "retraction records a peer's retractions may fill",
+          "source": "derived: NC-KNOWN-CLAIMS - NC-OWN-RESERVE",
+          "promises": "the last NC-OWN-RESERVE retraction records are this node's own, so a peer cannot take away its room to take back its own claims; a peer's retraction past it still lifts a claim held here, without a record",
+          "not": "that this node's own retractions never fill their room under its own churn, or that a claim lifted without a record is answered when a copy arrives again before its end (its lease record still caps it)",
+          "refs": [
+            "ADR-0025",
+            "ADR-0019",
+            "a_peers_retractions_leave_room_for_this_nodes_own",
+            "a_peers_retraction_of_a_held_claim_lifts_it_with_the_records_full"
+          ]
+        },
+        {
           "id": "NC-STRIKE-TARGETS",
           "unit": "targets",
           "scope": "targets whose strikes (TTL escalation) are remembered at once",

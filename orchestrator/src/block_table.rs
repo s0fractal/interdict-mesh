@@ -421,6 +421,16 @@ pub const PEER_MAX_KNOWN_DEFAULT: usize = common::BLOCKLIST_CAPACITY as usize;
 /// `SYNC_COOLDOWN`, as before the memory existed.
 pub const MAX_REFUSED_CLAIMS: usize = MAX_KNOWN_CLAIMS - OWN_RESERVE;
 
+/// Retraction records a peer's retractions may fill (ADR-0025's reserve, for retractions): the
+/// last `OWN_RESERVE` records are this node's own, so a peer that retracts fast, or retracts ids
+/// it never sent, cannot take away this node's room to take back its own false positives.
+pub const MAX_PEER_RETRACTIONS: usize = MAX_KNOWN_CLAIMS - OWN_RESERVE;
+
+/// What became of a peer's retraction with no room for its record (`peer_retraction_overflow`):
+/// `lifted`, a claim held here lifted without a record; `dropped`, an id not held here (never
+/// seen, refused for room, or a repeat of one already lifted), not remembered.
+pub const PEER_RETRACTION_OVERFLOW: [&str; 2] = ["lifted", "dropped"];
+
 /// The digest of claim ids: BLAKE3 over the ids in ascending order, concatenated. Ids are
 /// distinct map keys, so an unstable sort gives the one order; hashing the concatenation in one
 /// call is the same as one update per id.
@@ -667,6 +677,9 @@ pub struct BlockTable<B = KernelBlocklist> {
     /// Reasons in `support`, all targets together (at most MAX_SUPPORT_REASONS).
     support_reasons: usize,
     retraction_counts: [u64; RETRACTION_RESULTS.len()],
+    /// A peer's retractions that found no room for their record (`MAX_PEER_RETRACTIONS`), in
+    /// `PEER_RETRACTION_OVERFLOW` order: a held claim lifted without one, an id not held dropped.
+    peer_retraction_overflow: [u64; PEER_RETRACTION_OVERFLOW.len()],
     dirty: bool,
     /// `--source-modes-file` and `--source-mode`'s list, for `RELOAD_SOURCE_MODES` (ADR-0037).
     modes_config: Option<crate::source_modes::Config>,
@@ -786,6 +799,7 @@ impl<B: Blocklist> BlockTable<B> {
             support: HashMap::new(),
             support_reasons: 0,
             retraction_counts: [0; RETRACTION_RESULTS.len()],
+            peer_retraction_overflow: [0; PEER_RETRACTION_OVERFLOW.len()],
             dirty: false,
             modes_config: None,
             restore_dropped: Dropped::default(),
@@ -2000,6 +2014,11 @@ impl<B: Blocklist> BlockTable<B> {
     }
 
     /// Retractions handled, by result ([`RETRACTION_RESULTS`] order).
+    /// A peer's retractions past `MAX_PEER_RETRACTIONS`, in `PEER_RETRACTION_OVERFLOW` order.
+    pub fn peer_retraction_overflow(&self) -> [u64; PEER_RETRACTION_OVERFLOW.len()] {
+        self.peer_retraction_overflow
+    }
+
     pub fn detector_retractions(&self) -> [u64; RETRACTION_RESULTS.len()] {
         self.retraction_counts
     }
@@ -2302,12 +2321,32 @@ impl<B: Blocklist> BlockTable<B> {
             };
             // R26-03: a new record takes the claim's end (or a bounded wait for an unseen claim);
             // "forever" only where the claim itself never expires. Merging keeps the later end.
-            let full = self.retractions_full();
+            // A peer's records stop at MAX_PEER_RETRACTIONS: the rest is this node's own room
+            // (its own retractions come here too, admitted beforehand by `retract_detection`).
+            let own = issuer == self.node_id;
+            let room = if own {
+                MAX_KNOWN_CLAIMS
+            } else {
+                MAX_PEER_RETRACTIONS
+            };
+            if !self.retractions.contains_key(id) && self.retractions.len() >= room {
+                // No room for a peer's record. A claim held here is still lifted (kept, it would
+                // block until its end what its issuer took back); with no record, a later copy
+                // is answered as after FORGET_GRACE. An id not held here is not remembered.
+                if own {
+                    continue;
+                }
+                if self.claims.contains_key(id) {
+                    self.peer_retraction_overflow[0] += 1;
+                    self.release_slot(id);
+                    self.forget_held(id);
+                } else {
+                    self.peer_retraction_overflow[1] += 1;
+                }
+                continue;
+            }
             match self.retractions.entry(id.clone()) {
                 std::collections::hash_map::Entry::Vacant(v) => {
-                    if full {
-                        continue;
-                    }
                     v.insert(Retraction {
                         operator: false,
                         by_nodes: vec![issuer],
@@ -3338,6 +3377,51 @@ mod tests {
                 },
             );
         }
+    }
+
+    /// A peer's retractions stop at MAX_PEER_RETRACTIONS, so this node's own detector can still
+    /// take back its claims (the run of 2026-12-07: both nodes' churn filled the records and every
+    /// own retraction was refused).
+    #[test]
+    fn a_peers_retractions_leave_room_for_this_nodes_own() {
+        let mut t = table(1, 64);
+        signal(&mut t, "crowdsec", "17", "203.0.113.9", T0, None).unwrap();
+        fill_retraction_memory(&mut t, OWN_RESERVE);
+        assert_eq!(t.retractions.len(), MAX_PEER_RETRACTIONS);
+        t.retract(2, &["never-sent".to_string()], T0 + S);
+        assert_eq!(
+            t.retractions.len(),
+            MAX_PEER_RETRACTIONS,
+            "a peer's record took this node's reserved room"
+        );
+        assert_eq!(t.peer_retraction_overflow(), [0, 1]);
+        assert!(lifted(&t.retract_detection(
+            "crowdsec",
+            "17",
+            ip("203.0.113.9"),
+            T0 + 2 * S
+        )));
+        assert!(!t.is_blocked(ip("203.0.113.9")));
+    }
+
+    /// With no room for its record, a peer's retraction of a claim it holds here still lifts it:
+    /// kept, it would block until its end what its issuer took back. No record answers a later
+    /// copy, as after FORGET_GRACE.
+    #[test]
+    fn a_peers_retraction_of_a_held_claim_lifts_it_with_the_records_full() {
+        let mut t = table(1, 64);
+        let target = ip("203.0.113.126");
+        let c = peer_claim(2, "203.0.113.126", T0);
+        assert_eq!(t.adopt(c.clone(), true, T0), Adoption::Enforced);
+        fill_retraction_memory(&mut t, 0);
+        t.retract(2, &[c.id()], T0 + S);
+        assert!(
+            !t.is_blocked(target),
+            "a claim its issuer took back still blocks"
+        );
+        assert!(!t.claims.contains_key(&c.id()));
+        assert_eq!(t.retractions.len(), MAX_KNOWN_CLAIMS);
+        assert_eq!(t.peer_retraction_overflow(), [1, 0]);
     }
 
     #[test]

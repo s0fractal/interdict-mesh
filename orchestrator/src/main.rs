@@ -2516,6 +2516,7 @@ async fn main() -> Result<(), anyhow::Error> {
                     (snapshot.event_ids_remembered, snapshot.event_ids_evicted) =
                         table.event_memory();
                     snapshot.detector_retractions = table.detector_retractions();
+                    snapshot.peer_retraction_overflow = table.peer_retraction_overflow();
                     snapshot.detections = detections::rows();
                     snapshot.peer_claims = detections::peer_rows();
                     (snapshot.strikes_remembered, snapshot.strikes_evicted) =

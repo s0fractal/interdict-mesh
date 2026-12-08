@@ -42,6 +42,9 @@ pub struct Snapshot {
     pub event_ids_evicted: u64,
     /// Detector retractions by result (ADR-0019), in `block_table::RETRACTION_RESULTS` order.
     pub detector_retractions: [u64; crate::block_table::RETRACTION_RESULTS.len()],
+    /// A peer's retractions with no room for their record, in
+    /// `block_table::PEER_RETRACTION_OVERFLOW` order.
+    pub peer_retraction_overflow: [u64; crate::block_table::PEER_RETRACTION_OVERFLOW.len()],
     /// Block decisions by source and result, `other` last (`detections::rows`).
     pub detections: Vec<(String, [u64; crate::detections::RESULTS.len()])>,
     /// Peer claims by issuer and result, `other` last (`detections::peer_rows`).
@@ -430,6 +433,22 @@ fn render_at(s: &Snapshot, now: Instant) -> String {
         let _ = writeln!(
             out,
             "interdict_detector_retractions_total{{result=\"{}\"}} {}",
+            label, n
+        );
+    }
+    family(
+        &mut out,
+        "interdict_mesh_retractions_unrecorded_total",
+        "counter",
+        "A peer's retractions with no room for their record (MAX_PEER_RETRACTIONS): lifted (a claim held here, lifted without one), dropped (an id not held here: never seen, refused for room, or a repeat of one already lifted; not remembered).",
+    );
+    for (label, n) in crate::block_table::PEER_RETRACTION_OVERFLOW
+        .iter()
+        .zip(s.peer_retraction_overflow)
+    {
+        let _ = writeln!(
+            out,
+            "interdict_mesh_retractions_unrecorded_total{{effect=\"{}\"}} {}",
             label, n
         );
     }
