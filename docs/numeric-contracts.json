@@ -406,6 +406,19 @@
           ]
         },
         {
+          "id": "NC-LEASE-ROOM-BATCH",
+          "unit": "records",
+          "scope": "lease records found in one pass when a new one meets NC-KNOWN-CLAIMS",
+          "source": "compile-time constant",
+          "promises": "the pass over every lease record that finds which to forget at the bound runs once per this many new records, not for each, so a peer's burst of new claims at the bound costs the tick about a millisecond per this many claims; the record forgotten for each new one is still the one of a claim no longer held whose horizon comes first",
+          "not": "that the pass itself is shorter, or that it runs that rarely when claims whose horizons come before its candidates keep being let go (each such one starts a new pass)",
+          "refs": [
+            "lease_records_at_the_bound_are_found_a_batch_per_pass_and_forgotten_in_order",
+            "the_lease_record_forgotten_at_the_bound_is_always_the_first_not_held",
+            "lease_records_stay_bounded_by_forgetting_the_first_ended_one"
+          ]
+        },
+        {
           "id": "NC-STRIKE-TARGETS",
           "unit": "targets",
           "scope": "targets whose strikes (TTL escalation) are remembered at once",

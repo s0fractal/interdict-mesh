@@ -147,6 +147,7 @@ fn constants() -> Vec<(&'static str, &'static str, Value)> {
             "NC-PEER-RETRACTIONS",
             crate::block_table::MAX_PEER_RETRACTIONS
         ),
+        nc!("NC-LEASE-ROOM-BATCH", crate::block_table::LEASE_ROOM_BATCH),
         nc!("NC-STRIKE-TARGETS", crate::block_table::MAX_STRIKES),
         nc!("NC-STRIKE-MEMORY", crate::block_table::STRIKE_MEMORY),
         nc!("NC-EVENT-IDS", crate::block_table::MAX_EVENTS),

@@ -129,4 +129,9 @@ exclude_re = [
     # ADR-0035: the trait's default `set_observing` already returns Ok(()) after ignoring its
     # arguments (a list that cannot tell observing entries apart), so this mutant is the body.
     "block_table.rs:\\d+:\\d+: replace Blocklist::set_observing -> Result<\\(\\), MapError> with Ok\\(\\(\\)\\)$",
+    # A claim let go with a lease horizon equal to the latest of the last pass's candidates
+    # comes after none of them, so emptying the candidates then (`<=`) costs only a new pass:
+    # the record forgotten next is the same. The boundary below (`<`) is caught by
+    # the_lease_record_forgotten_at_the_bound_is_always_the_first_not_held.
+    "replace < with <= in BlockTable<B>::forget_held$",
 ]
