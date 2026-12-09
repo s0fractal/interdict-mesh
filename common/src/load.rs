@@ -1336,6 +1336,65 @@ mod tests {
             ShadowProposalVerdict::StopProvenanceLost
         );
     }
+
+    #[test]
+    fn runtime_regime_codes_transitions_rollbacks_and_recovery_boundaries() {
+        assert_eq!(
+            [
+                LoadRegime::Calm.code(),
+                LoadRegime::Elevated.code(),
+                LoadRegime::Overloaded.code(),
+                LoadRegime::BudgetExceeded.code(),
+            ],
+            [0, 1, 2, 3]
+        );
+
+        // Repeated Calm samples keep transitions at 0; zero bursts count as recovered.
+        let mut rt = LoadShadowRuntime::new(CFG, BOUNDS, true).unwrap();
+        for _ in 0..3 {
+            let s = rt.observe_tick(sample(1_000, 0, 10_000, 0));
+            assert_eq!(s.transitions, 0);
+            assert_eq!(s.rollbacks, 0);
+        }
+        assert!(rt.run_summary(EVAL_HASH, true).recovered_without_restart);
+
+        // BudgetExceeded while still at baseline must NOT count as a shadow rollback.
+        let at_base_exceed = rt.observe_tick(sample(150_000, 0, 10_000, 0));
+        assert_eq!(at_base_exceed.regime, LoadRegime::BudgetExceeded);
+        assert_eq!(at_base_exceed.rollbacks, 0);
+        assert_eq!(at_base_exceed.transitions, 1);
+
+        // Recover to Calm, then enter Overloaded to step interval above baseline.
+        for _ in 0..CFG.recover_streak {
+            rt.observe_tick(sample(1_000, 0, 10_000, 0));
+        }
+        rt.observe_tick(sample(70_000, 0, 10_000, 0));
+        let entered = rt.observe_tick(sample(70_000, 0, 10_000, 0));
+        assert_eq!(entered.regime, LoadRegime::Overloaded);
+        assert!(entered.proposed_interval_ms > BOUNDS.baseline_interval_ms);
+        let t_before = entered.transitions;
+
+        // Another Overloaded tick does not increment transitions or trigger rollback while > baseline.
+        let still_high = rt.observe_tick(sample(70_000, 0, 10_000, 0));
+        assert_eq!(still_high.transitions, t_before);
+        assert_eq!(still_high.rollbacks, 0);
+
+        // Active unrecovered in-budget burst reports recovered_without_restart == false and StopNoRecovery.
+        let mut unrecovered = LoadShadowRuntime::new(CFG, BOUNDS, true).unwrap();
+        for _ in 0..CFG.enter_streak {
+            unrecovered.observe_tick(sample(70_000, 0, 10_000, 0));
+        }
+        assert_eq!(unrecovered.snapshot().regime, LoadRegime::Overloaded);
+        assert!(
+            !unrecovered
+                .run_summary(EVAL_HASH, true)
+                .recovered_without_restart
+        );
+        assert_eq!(
+            unrecovered.evaluate_against(EVAL_POLICY, TRAIN_HASH, EVAL_HASH, base_run()),
+            ShadowProposalVerdict::StopNoRecovery
+        );
+    }
 }
 
 #[cfg(kani)]
