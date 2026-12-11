@@ -106,6 +106,7 @@ pub struct Snapshot {
     pub shadow_telemetry_interval_ms: u64,
     pub shadow_load_transitions: u64,
     pub shadow_load_rollbacks: u64,
+    pub shadow_load_peak_rss_kb: u64,
 }
 
 /// Fixed worker inventory: unknown before admission, running after resource acquisition,
@@ -168,10 +169,30 @@ pub fn status_at(s: &Snapshot, now: Instant) -> serde_json::Value {
             "enabled": s.shadow_load_enabled,
             "regime": s.load_regime,
             "proposed_telemetry_interval_ms": s.shadow_telemetry_interval_ms,
+            "peak_rss_kb": s.shadow_load_peak_rss_kb,
         },
         "limits": ["All values belong to the stated snapshot age; stale values are not current facts.",
                    "Counts and worker states do not establish hardware qualification or router enforcement."]
     })
+}
+
+/// This process's resident set in kB (`VmRSS` of `/proc/self/status`), 0 when it cannot be read:
+/// what the load observer's samples carry, so its peak and the T5 memory stop see the live node.
+pub fn resident_kb() -> u64 {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|status| vm_rss_kb(&status))
+        .unwrap_or(0)
+}
+
+fn vm_rss_kb(status: &str) -> Option<u64> {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("VmRSS:"))?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
 }
 
 fn family(out: &mut String, name: &str, kind: &str, help: &str) {
@@ -1005,6 +1026,27 @@ fn render_at(s: &Snapshot, now: Instant) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resident_kb_reads_this_process_and_vm_rss_parses_only_its_own_line() {
+        // A test process holds well over 1 MB resident; 0 or 1 would be a reader that read nothing.
+        assert!(resident_kb() > 1_000);
+        assert_eq!(
+            vm_rss_kb("Name:\torchestrator\nVmHWM:\t  99 kB\nVmRSS:\t   12345 kB\n"),
+            Some(12_345)
+        );
+        assert_eq!(vm_rss_kb("Name:\torchestrator\nVmHWM:\t  99 kB\n"), None);
+        assert_eq!(vm_rss_kb("VmRSS:\t kB\n"), None);
+        assert_eq!(vm_rss_kb("VmRSS:\t -5 kB\n"), None);
+        let snap = Snapshot {
+            shadow_load_peak_rss_kb: 4_321,
+            ..Default::default()
+        };
+        assert_eq!(
+            status_at(&snap, Instant::now())["shadow_load"]["peak_rss_kb"],
+            4_321
+        );
+    }
 
     #[test]
     fn progress_distinguishes_unmeasured_from_zero_and_requires_health() {
