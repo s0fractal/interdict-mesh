@@ -2643,7 +2643,7 @@ async fn main() -> Result<(), anyhow::Error> {
                 let shadow_sample = common::load::LoadSample {
                     tick_us: tick_started.elapsed().as_micros().min(u64::MAX as u128) as u64,
                     pending_blocks: snapshot.blocks_pending as u64,
-                    rss_kb: 0,
+                    rss_kb: metrics::resident_kb(),
                     dropped_urgent: snapshot.mesh_dropped_urgent,
                 };
                 let shadow_state = load_shadow.observe_tick(shadow_sample);
@@ -2652,6 +2652,7 @@ async fn main() -> Result<(), anyhow::Error> {
                 snapshot.shadow_telemetry_interval_ms = shadow_state.proposed_interval_ms;
                 snapshot.shadow_load_transitions = shadow_state.transitions;
                 snapshot.shadow_load_rollbacks = shadow_state.rollbacks;
+                snapshot.shadow_load_peak_rss_kb = shadow_state.peak_rss_kb;
                 snapshot.sampled_at = Some(std::time::Instant::now());
                 *metrics_snapshot.write().unwrap_or_else(|p| p.into_inner()) = snapshot;
 
