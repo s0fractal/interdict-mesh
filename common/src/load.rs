@@ -364,12 +364,203 @@ pub fn evaluate_shadow_candidate(
     ShadowProposalVerdict::ShadowHoldBetter
 }
 
+/// Bounded snapshot returned by [`LoadShadowRuntime::observe_tick`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoadShadowSnapshot {
+    pub enabled: bool,
+    pub regime: LoadRegime,
+    pub proposed_interval_ms: u64,
+    pub samples: u64,
+    pub transitions: u64,
+    pub burst_entries: u64,
+    pub recoveries: u64,
+    pub rollbacks: u64,
+    pub peak_tick_us: u64,
+    pub total_tick_us: u64,
+    pub peak_rss_kb: u64,
+}
+
+impl LoadRegime {
+    /// Numeric gauge encoding: 0 Calm, 1 Elevated, 2 Overloaded, 3 BudgetExceeded.
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::Calm => 0,
+            Self::Elevated => 1,
+            Self::Overloaded => 2,
+            Self::BudgetExceeded => 3,
+        }
+    }
+}
+
+/// Live opt-in runtime wrapping `LoadObserver` (T4) and shadow telemetry proposals (T5).
+///
+/// Holds fixed-size `Copy` state (`O(1)` memory), never blocks or drops traffic, and never
+/// alters active enforcement or live cadence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoadShadowRuntime {
+    observer: LoadObserver,
+    bounds: TelemetryBounds,
+    enabled: bool,
+    proposed_interval_ms: u64,
+    transitions: u64,
+    rollbacks: u64,
+    total_tick_us: u64,
+}
+
+impl LoadShadowRuntime {
+    /// Conservative per-tick budget defaults matching the 5 s baseline telemetry cadence.
+    pub const fn default_config() -> LoadConfig {
+        LoadConfig {
+            tick_budget_us: 100_000,
+            elevated_tick_us: 25_000,
+            overloaded_tick_us: 60_000,
+            elevated_pending: 64,
+            overloaded_pending: 512,
+            enter_streak: 3,
+            recover_streak: 5,
+        }
+    }
+
+    /// Approved shadow telemetry-interval bounds in milliseconds (1 s .. 30 s, baseline 5 s).
+    pub const fn default_bounds() -> TelemetryBounds {
+        TelemetryBounds {
+            min_interval_ms: 1_000,
+            baseline_interval_ms: 5_000,
+            max_interval_ms: 30_000,
+            max_step_ms: 5_000,
+        }
+    }
+
+    /// Panic-free constructor using the validated default config and telemetry bounds.
+    pub const fn default_with_enabled(enabled: bool) -> Self {
+        let config = Self::default_config();
+        let bounds = Self::default_bounds();
+        Self {
+            observer: LoadObserver {
+                config,
+                regime: LoadRegime::Calm,
+                high_streak: 0,
+                calm_streak: 0,
+                samples_seen: 0,
+                peak_tick_us: 0,
+                peak_rss_kb: 0,
+                burst_entries: 0,
+                recoveries: 0,
+            },
+            bounds,
+            enabled,
+            proposed_interval_ms: bounds.baseline_interval_ms,
+            transitions: 0,
+            rollbacks: 0,
+            total_tick_us: 0,
+        }
+    }
+
+    /// Construct a validated runtime, refusing invalid thresholds or bounds.
+    pub const fn new(
+        config: LoadConfig,
+        bounds: TelemetryBounds,
+        enabled: bool,
+    ) -> Result<Self, ObserveError> {
+        if !valid_config(config) || !valid_bounds(bounds) {
+            return Err(ObserveError::InvalidConfig);
+        }
+        let observer = match LoadObserver::new(config) {
+            Ok(obs) => obs,
+            Err(e) => return Err(e),
+        };
+        Ok(Self {
+            observer,
+            bounds,
+            enabled,
+            proposed_interval_ms: bounds.baseline_interval_ms,
+            transitions: 0,
+            rollbacks: 0,
+            total_tick_us: 0,
+        })
+    }
+
+    /// Observe one completed tick and update shadow proposal state without altering live policy.
+    pub fn observe_tick(&mut self, sample: LoadSample) -> LoadShadowSnapshot {
+        let prev_regime = self.observer.regime();
+        let next_regime = self.observer.observe(sample);
+        self.total_tick_us = self.total_tick_us.saturating_add(sample.tick_us);
+        if next_regime != prev_regime {
+            self.transitions = self.transitions.saturating_add(1);
+        }
+        if self.enabled {
+            let prev_interval = self.proposed_interval_ms;
+            if let Ok(next_interval) =
+                propose_telemetry_interval_ms(self.bounds, prev_interval, next_regime)
+            {
+                if next_regime == LoadRegime::BudgetExceeded
+                    && prev_interval != self.bounds.baseline_interval_ms
+                {
+                    self.rollbacks = self.rollbacks.saturating_add(1);
+                }
+                self.proposed_interval_ms = next_interval;
+            }
+        }
+        self.snapshot()
+    }
+
+    /// Build a T5 provenance-tagged [`RunSummary`] from the observations accumulated so far.
+    pub const fn run_summary(&self, dataset_hash: [u8; 32], provenance_intact: bool) -> RunSummary {
+        RunSummary {
+            dataset_hash,
+            proposed_interval_ms: self.proposed_interval_ms,
+            samples: self.observer.samples_seen(),
+            peak_tick_us: self.observer.peak_tick_us(),
+            total_tick_us: self.total_tick_us,
+            peak_rss_kb: self.observer.peak_rss_kb(),
+            recovered_without_restart: matches!(self.observer.regime(), LoadRegime::Calm)
+                || self.observer.burst_entries() == 0,
+            provenance_intact,
+            policy_bypassed: false,
+        }
+    }
+
+    /// Compare this runtime's accumulated shadow summary against a baseline on `eval_dataset_hash`.
+    pub fn evaluate_against(
+        &self,
+        policy: ShadowEvalPolicy,
+        train_dataset_hash: [u8; 32],
+        eval_dataset_hash: [u8; 32],
+        baseline: RunSummary,
+    ) -> ShadowProposalVerdict {
+        evaluate_shadow_candidate(
+            self.bounds,
+            policy,
+            train_dataset_hash,
+            baseline,
+            self.run_summary(eval_dataset_hash, true),
+        )
+    }
+
+    /// Current fixed-size observation snapshot.
+    pub const fn snapshot(&self) -> LoadShadowSnapshot {
+        LoadShadowSnapshot {
+            enabled: self.enabled,
+            regime: self.observer.regime(),
+            proposed_interval_ms: self.proposed_interval_ms,
+            samples: self.observer.samples_seen(),
+            transitions: self.transitions,
+            burst_entries: self.observer.burst_entries(),
+            recoveries: self.observer.recoveries(),
+            rollbacks: self.rollbacks,
+            peak_tick_us: self.observer.peak_tick_us(),
+            total_tick_us: self.total_tick_us,
+            peak_rss_kb: self.observer.peak_rss_kb(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         evaluate_shadow_candidate, propose_telemetry_interval_ms, raw_regime, LoadConfig,
-        LoadObserver, LoadRegime, LoadSample, ObserveError, ProposalError, RunSummary,
-        ShadowEvalPolicy, ShadowProposalVerdict, TelemetryBounds,
+        LoadObserver, LoadRegime, LoadSample, LoadShadowRuntime, ObserveError, ProposalError,
+        RunSummary, ShadowEvalPolicy, ShadowProposalVerdict, TelemetryBounds,
     };
 
     const CFG: LoadConfig = LoadConfig {
@@ -1061,6 +1252,147 @@ mod tests {
                 }
             ),
             ShadowProposalVerdict::NoImprovement
+        );
+    }
+
+    #[test]
+    fn runtime_disabled_observes_without_proposing_deviation() {
+        let mut rt = LoadShadowRuntime::new(CFG, BOUNDS, false).unwrap();
+        for _ in 0..4 {
+            let snap = rt.observe_tick(sample(70_000, 100, 40_000, 0));
+            assert!(!snap.enabled);
+            assert_eq!(snap.proposed_interval_ms, BOUNDS.baseline_interval_ms);
+        }
+        let snap = rt.snapshot();
+        assert_eq!(snap.regime, LoadRegime::Overloaded);
+        assert_eq!(snap.burst_entries, 1);
+        assert_eq!(snap.rollbacks, 0);
+    }
+
+    #[test]
+    fn runtime_burst_recovery_and_budget_rollback() {
+        let mut rt = LoadShadowRuntime::new(CFG, BOUNDS, true).unwrap();
+        // Enter Overloaded over 2 ticks -> proposed interval steps up above baseline
+        rt.observe_tick(sample(70_000, 0, 10_000, 0));
+        let high = rt.observe_tick(sample(70_000, 0, 10_000, 0));
+        assert_eq!(high.regime, LoadRegime::Overloaded);
+        assert!(high.proposed_interval_ms > BOUNDS.baseline_interval_ms);
+        assert_eq!(high.transitions, 1);
+
+        // Over-budget spike triggers immediate rollback to baseline and counts rollback
+        let exceeded = rt.observe_tick(sample(150_000, 0, 10_000, 0));
+        assert_eq!(exceeded.regime, LoadRegime::BudgetExceeded);
+        assert_eq!(exceeded.proposed_interval_ms, BOUNDS.baseline_interval_ms);
+        assert_eq!(exceeded.rollbacks, 1);
+
+        // Sustained calm samples recover back to Calm without restart
+        for _ in 0..CFG.recover_streak {
+            rt.observe_tick(sample(1_000, 0, 10_000, 0));
+        }
+        let calm = rt.snapshot();
+        assert_eq!(calm.regime, LoadRegime::Calm);
+        assert_eq!(calm.recoveries, 1);
+        assert_eq!(calm.proposed_interval_ms, BOUNDS.baseline_interval_ms);
+    }
+
+    #[test]
+    fn runtime_is_fixed_size_across_ten_thousand_ticks_and_evaluates() {
+        assert!(core::mem::size_of::<LoadShadowRuntime>() <= 256);
+        assert_eq!(
+            LoadShadowRuntime::new(
+                LoadConfig {
+                    tick_budget_us: 0,
+                    ..CFG
+                },
+                BOUNDS,
+                true
+            ),
+            Err(ObserveError::InvalidConfig)
+        );
+        let mut rt = LoadShadowRuntime::default_with_enabled(true);
+        for i in 0..10_000u64 {
+            rt.observe_tick(sample(if i < 50 { 30_000 } else { 2_000 }, 0, 80_000, 0));
+        }
+        let snap = rt.snapshot();
+        assert_eq!(snap.samples, 10_000);
+        assert_eq!(snap.regime, LoadRegime::Calm);
+        let baseline = RunSummary {
+            dataset_hash: EVAL_HASH,
+            proposed_interval_ms: 5_000,
+            samples: 10_000,
+            peak_tick_us: 60_000,
+            total_tick_us: 25_000_000,
+            peak_rss_kb: 100_000,
+            recovered_without_restart: true,
+            provenance_intact: true,
+            policy_bypassed: false,
+        };
+        assert_eq!(
+            rt.evaluate_against(EVAL_POLICY, TRAIN_HASH, EVAL_HASH, baseline),
+            ShadowProposalVerdict::ShadowHoldBetter
+        );
+        assert_eq!(
+            rt.evaluate_against(EVAL_POLICY, TRAIN_HASH, TRAIN_HASH, baseline),
+            ShadowProposalVerdict::StopProvenanceLost
+        );
+    }
+
+    #[test]
+    fn runtime_regime_codes_transitions_rollbacks_and_recovery_boundaries() {
+        assert_eq!(
+            [
+                LoadRegime::Calm.code(),
+                LoadRegime::Elevated.code(),
+                LoadRegime::Overloaded.code(),
+                LoadRegime::BudgetExceeded.code(),
+            ],
+            [0, 1, 2, 3]
+        );
+
+        // Repeated Calm samples keep transitions at 0; zero bursts count as recovered.
+        let mut rt = LoadShadowRuntime::new(CFG, BOUNDS, true).unwrap();
+        for _ in 0..3 {
+            let s = rt.observe_tick(sample(1_000, 0, 10_000, 0));
+            assert_eq!(s.transitions, 0);
+            assert_eq!(s.rollbacks, 0);
+        }
+        assert!(rt.run_summary(EVAL_HASH, true).recovered_without_restart);
+
+        // BudgetExceeded while still at baseline must NOT count as a shadow rollback.
+        let at_base_exceed = rt.observe_tick(sample(150_000, 0, 10_000, 0));
+        assert_eq!(at_base_exceed.regime, LoadRegime::BudgetExceeded);
+        assert_eq!(at_base_exceed.rollbacks, 0);
+        assert_eq!(at_base_exceed.transitions, 1);
+
+        // Recover to Calm, then enter Overloaded to step interval above baseline.
+        for _ in 0..CFG.recover_streak {
+            rt.observe_tick(sample(1_000, 0, 10_000, 0));
+        }
+        rt.observe_tick(sample(70_000, 0, 10_000, 0));
+        let entered = rt.observe_tick(sample(70_000, 0, 10_000, 0));
+        assert_eq!(entered.regime, LoadRegime::Overloaded);
+        assert!(entered.proposed_interval_ms > BOUNDS.baseline_interval_ms);
+        let t_before = entered.transitions;
+
+        // Another Overloaded tick does not increment transitions or trigger rollback while > baseline.
+        let still_high = rt.observe_tick(sample(70_000, 0, 10_000, 0));
+        assert_eq!(still_high.transitions, t_before);
+        assert_eq!(still_high.rollbacks, 0);
+
+        // Active unrecovered in-budget burst reports recovered_without_restart == false and StopNoRecovery.
+        let mut unrecovered = LoadShadowRuntime::new(CFG, BOUNDS, true).unwrap();
+        for _ in 0..CFG.enter_streak {
+            unrecovered.observe_tick(sample(70_000, 0, 10_000, 0));
+        }
+        assert_eq!(unrecovered.snapshot().regime, LoadRegime::Overloaded);
+        assert!(
+            !unrecovered
+                .run_summary(EVAL_HASH, true)
+                .recovered_without_restart
+        );
+        assert_eq!(
+            unrecovered.evaluate_against(EVAL_POLICY, TRAIN_HASH, EVAL_HASH, base_run()),
+            ShadowProposalVerdict::StopNoRecovery
         );
     }
 }

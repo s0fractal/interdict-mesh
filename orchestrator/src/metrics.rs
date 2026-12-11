@@ -101,6 +101,11 @@ pub struct Snapshot {
     pub cluster_nodes: usize,
     pub cluster_attacked: usize,
     pub cluster_storm_engaged: bool,
+    pub shadow_load_enabled: bool,
+    pub load_regime: u8,
+    pub shadow_telemetry_interval_ms: u64,
+    pub shadow_load_transitions: u64,
+    pub shadow_load_rollbacks: u64,
 }
 
 /// Fixed worker inventory: unknown before admission, running after resource acquisition,
@@ -159,6 +164,11 @@ pub fn status_at(s: &Snapshot, now: Instant) -> serde_json::Value {
                      "state_healthy": s.state_healthy, "restore_ok": s.state_restore_ok,
                      "protected_refresh_ok": s.protected_refresh_ok},
         "workers": {"mesh_listener": worker(s.mesh_worker), "kernel_events": worker(s.kernel_worker)},
+        "shadow_load": {
+            "enabled": s.shadow_load_enabled,
+            "regime": s.load_regime,
+            "proposed_telemetry_interval_ms": s.shadow_telemetry_interval_ms,
+        },
         "limits": ["All values belong to the stated snapshot age; stale values are not current facts.",
                    "Counts and worker states do not establish hardware qualification or router enforcement."]
     })
@@ -947,6 +957,46 @@ fn render_at(s: &Snapshot, now: Instant) -> String {
         out,
         "interdict_cluster_storm_engaged {}",
         s.cluster_storm_engaged as u8
+    );
+    family(
+        &mut out,
+        "interdict_load_regime",
+        "gauge",
+        "Local load observer regime (ADR-0039): 0 CALM, 1 ELEVATED, 2 OVERLOADED, 3 BUDGET_EXCEEDED.",
+    );
+    let _ = writeln!(out, "interdict_load_regime {}", s.load_regime);
+    family(
+        &mut out,
+        "interdict_shadow_telemetry_interval_ms",
+        "gauge",
+        "Opt-in shadow telemetry interval proposal in milliseconds (G4 T5); live telemetry cadence stays unchanged.",
+    );
+    let _ = writeln!(
+        out,
+        "interdict_shadow_telemetry_interval_ms {}",
+        s.shadow_telemetry_interval_ms
+    );
+    family(
+        &mut out,
+        "interdict_shadow_load_transitions_total",
+        "counter",
+        "Observed transitions between local load regimes.",
+    );
+    let _ = writeln!(
+        out,
+        "interdict_shadow_load_transitions_total {}",
+        s.shadow_load_transitions
+    );
+    family(
+        &mut out,
+        "interdict_shadow_load_rollbacks_total",
+        "counter",
+        "Automatic shadow telemetry interval rollbacks to baseline on tick budget overrun.",
+    );
+    let _ = writeln!(
+        out,
+        "interdict_shadow_load_rollbacks_total {}",
+        s.shadow_load_rollbacks
     );
 
     out

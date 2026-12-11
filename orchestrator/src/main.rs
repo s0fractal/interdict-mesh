@@ -671,6 +671,11 @@ struct Args {
     /// finite and in [0, 1), anything else is refused at startup.
     #[arg(long, default_value = "0.5", value_parser = cluster_state::parse_storm_threshold)]
     storm_threshold: f64,
+
+    /// Opt-in shadow load observer and telemetry-interval proposal tracking (G4 T4/T5, ADR-0039);
+    /// makes no block decision and mutates no live cadence.
+    #[arg(long)]
+    shadow_load_adapt: bool,
 }
 
 /// How often each node reports its load to itself and its mesh peers.
@@ -2295,6 +2300,8 @@ async fn main() -> Result<(), anyhow::Error> {
 
     let mut ticker = tokio::time::interval(Duration::from_secs(1));
     let mut tick_max_secs = 0.0f64;
+    let mut load_shadow =
+        common::load::LoadShadowRuntime::default_with_enabled(args.shadow_load_adapt);
     let mut outcome_stats = metrics::OutcomeStats::default();
     let mut shutdown_rx_loop = shutdown_rx.clone();
     let node_id_hb = args.node_id;
@@ -2633,6 +2640,18 @@ async fn main() -> Result<(), anyhow::Error> {
                 if flowspec_worker.is_some() {
                     flowspec::update_wanted(&flowspec_tx, blocks.lock().await.acting_ips());
                 }
+                let shadow_sample = common::load::LoadSample {
+                    tick_us: tick_started.elapsed().as_micros().min(u64::MAX as u128) as u64,
+                    pending_blocks: snapshot.blocks_pending as u64,
+                    rss_kb: 0,
+                    dropped_urgent: snapshot.mesh_dropped_urgent,
+                };
+                let shadow_state = load_shadow.observe_tick(shadow_sample);
+                snapshot.shadow_load_enabled = shadow_state.enabled;
+                snapshot.load_regime = shadow_state.regime.code();
+                snapshot.shadow_telemetry_interval_ms = shadow_state.proposed_interval_ms;
+                snapshot.shadow_load_transitions = shadow_state.transitions;
+                snapshot.shadow_load_rollbacks = shadow_state.rollbacks;
                 snapshot.sampled_at = Some(std::time::Instant::now());
                 *metrics_snapshot.write().unwrap_or_else(|p| p.into_inner()) = snapshot;
 
