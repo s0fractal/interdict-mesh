@@ -189,6 +189,14 @@ if [[ "$nc_status" != 0 ]]; then
     done <<<"$nc_out"
 fi
 
+if [[ -f scripts/fitness-gate.py ]] && python3 -c 'import warrant' 2>/dev/null; then
+    rd_status=0
+    rd_out=$(python3 scripts/fitness-gate.py role-decay --json 2>&1 >/dev/null) || rd_status=$?
+    if [[ "$rd_status" != 0 ]]; then
+        bad "role-decay evaluator exited $rd_status: ${rd_out}"
+    fi
+fi
+
 total=$((n_tests + n_metrics + n_flags + n_adrs + n_paths))
 [ "$total" -gt 0 ] || { echo "FAIL nothing cited was found: the check has nothing to check"; exit 1; }
 [ $fail = 0 ] && echo "ok   $n_tests tests, $n_metrics metrics, $n_flags flags, $n_adrs ADRs, $n_paths paths cited, all exist"
