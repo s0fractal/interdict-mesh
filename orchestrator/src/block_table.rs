@@ -325,6 +325,10 @@ pub const MAX_OUTCOMES: usize = 4096;
 /// Pending kernel operations retried per tick (a full map must not cost a syscall per entry per s).
 pub const MAX_RETRIES_PER_TICK: usize = 256;
 
+/// Targets whose expired or stale kernel state is settled in one `tick()` (bounded within S7 and
+/// aligned with MAX_OUTCOMES so mass expiry never drops outcomes or stalls a tick).
+pub const MAX_TICK_SETTLES: usize = 4_096;
+
 /// A retraction or lift record is kept this long past the moment its claim can no longer
 /// count, so a clock stepped back by less than this (NTP, a VM resumed) cannot bring a lifted
 /// claim back to life for the length of the step. Twenty times the mesh's clock-skew bound.
@@ -744,6 +748,8 @@ pub struct BlockTable<B = KernelBlocklist> {
     /// lock by the change they carry, ended once their frames are queued (or the publication is
     /// cancelled). A digest is not queued while one is (review of #99, F1).
     in_flight: Arc<std::sync::atomic::AtomicUsize>,
+    /// Bounded FIFO pacer for mass-expiry target settlement within S7 (`NC-TICK-SETTLES`).
+    settle_pacer: common::expiry_pacer::SettlePacer<IpNet>,
 }
 
 /// One publication of this node's own claims or retractions in flight, from the change under
@@ -840,6 +846,7 @@ impl<B: Blocklist> BlockTable<B> {
             lease_room: Vec::new(),
             lease_room_latest: 0,
             in_flight: Arc::default(),
+            settle_pacer: common::expiry_pacer::SettlePacer::new(),
         }
     }
 
@@ -2431,6 +2438,7 @@ impl<B: Blocklist> BlockTable<B> {
         touched.dedup();
         let mut lifted = Vec::new();
         for net in touched {
+            self.settle_pacer.mark_settled(&net);
             let before = self.applied.contains(&net);
             let _ = self.reconcile(net, now_ms);
             if before && !self.applied.contains(&net) {
@@ -2695,7 +2703,9 @@ impl<B: Blocklist> BlockTable<B> {
             }
             self.strike_order.pop_front();
         }
-        let mut lifted = self.settle(touched, now_ms);
+        self.settle_pacer.enqueue_sorted(touched);
+        let batch = self.settle_pacer.drain_budget(MAX_TICK_SETTLES);
+        let mut lifted = self.settle(batch, now_ms);
         // Retries: at most MAX_RETRIES_PER_TICK targets, each once, in queue order.
         let n = self.retry.len().min(MAX_RETRIES_PER_TICK);
         for _ in 0..n {
@@ -2731,6 +2741,12 @@ impl<B: Blocklist> BlockTable<B> {
     /// Targets whose kernel entry does not yet match the claims.
     pub fn pending(&self) -> usize {
         self.pending.len()
+    }
+
+    /// Targets queued by mass expiry waiting to be settled in subsequent ticks.
+    #[cfg(test)]
+    pub fn settle_backlog(&self) -> usize {
+        self.settle_pacer.len()
     }
 
     /// How long the oldest pending map operation has been failing.
@@ -7809,6 +7825,79 @@ mod tests {
         assert!(suspended.is_empty());
         let (unblocked, suspended) = t.recheck_suspending(|net| net != b, T0 + 3 * S);
         assert_eq!((unblocked, suspended), (vec![b], vec![b]));
+    }
+
+    #[test]
+    fn mass_expiry_spreads_kernel_deletes_across_ticks_within_budget() {
+        let mut t = table(1, MAX_TICK_SETTLES * 3);
+        let total = MAX_TICK_SETTLES * 2 + 17;
+        for i in 0..total {
+            let a = (i / 65_536) % 250 + 1;
+            let b = (i / 256) % 256;
+            let c = i % 256;
+            let cidr = format!("10.{a}.{b}.{c}");
+            detect(&mut t, &cidr, T0);
+        }
+        assert_eq!(t.active(), total);
+        assert_eq!(t.settle_backlog(), 0);
+
+        let end = T0 + ms(POLICY.base) + 1;
+        let first = t.tick(end);
+        assert_eq!(first.len(), MAX_TICK_SETTLES);
+        assert_eq!(t.lists.deletes, MAX_TICK_SETTLES);
+        assert_eq!(t.settle_backlog(), total - MAX_TICK_SETTLES);
+        assert_eq!(t.active(), total - MAX_TICK_SETTLES);
+        assert!(
+            t.still_blocks(ip("10.1.32.16"), end),
+            "deferred target stays marked still_blocks until reconciled"
+        );
+
+        let second = t.tick(end + 100);
+        assert_eq!(second.len(), MAX_TICK_SETTLES);
+        assert_eq!(t.lists.deletes, MAX_TICK_SETTLES * 2);
+        assert_eq!(t.settle_backlog(), 17);
+
+        let third = t.tick(end + 200);
+        assert_eq!(third.len(), 17);
+        assert_eq!(t.lists.deletes, total);
+        assert_eq!(t.settle_backlog(), 0);
+        assert_eq!(t.active(), 0);
+    }
+
+    #[test]
+    fn urgent_operator_lift_bypasses_mass_expiry_backlog() {
+        let mut t = table(1, MAX_TICK_SETTLES * 2);
+        let total = MAX_TICK_SETTLES + 5;
+        for i in 0..total {
+            let b = i / 256;
+            let c = i % 256;
+            detect(&mut t, &format!("192.0.{b}.{c}"), T0);
+        }
+        // Keep the last expired target (`192.0.16.4`, deferred into backlog) enforced by an
+        // operator claim as well, so lift() hits an actively queued backlog target directly.
+        let deferred_and_urgent = ip("192.0.16.4");
+        t.add_local(
+            deferred_and_urgent,
+            ClaimKind::Operator,
+            "urgent-ban",
+            T0 + 1,
+        )
+        .unwrap();
+        let end = T0 + ms(POLICY.base) + 1;
+        let first = t.tick(end);
+        assert_eq!(first.len(), MAX_TICK_SETTLES);
+        assert_eq!(t.settle_backlog(), 5);
+        assert!(t.is_blocked(deferred_and_urgent));
+
+        // Urgent lift reconciles immediately and clears the target from the expiry backlog.
+        let lifted = t.lift(deferred_and_urgent, end + 10).unwrap();
+        assert_eq!(lifted.claims, 1);
+        assert!(!t.is_blocked(deferred_and_urgent));
+        assert_eq!(t.settle_backlog(), 4);
+
+        let second = t.tick(end + 20);
+        assert_eq!(second.len(), 4);
+        assert_eq!(t.settle_backlog(), 0);
     }
 }
 
