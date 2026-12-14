@@ -7825,6 +7825,79 @@ mod tests {
         let (unblocked, suspended) = t.recheck_suspending(|net| net != b, T0 + 3 * S);
         assert_eq!((unblocked, suspended), (vec![b], vec![b]));
     }
+
+    #[test]
+    fn mass_expiry_spreads_kernel_deletes_across_ticks_within_budget() {
+        let mut t = table(1, MAX_TICK_SETTLES * 3);
+        let total = MAX_TICK_SETTLES * 2 + 17;
+        for i in 0..total {
+            let a = (i / 65_536) % 250 + 1;
+            let b = (i / 256) % 256;
+            let c = i % 256;
+            let cidr = format!("10.{a}.{b}.{c}");
+            detect(&mut t, &cidr, T0);
+        }
+        assert_eq!(t.active(), total);
+        assert_eq!(t.settle_backlog(), 0);
+
+        let end = T0 + ms(POLICY.base) + 1;
+        let first = t.tick(end);
+        assert_eq!(first.len(), MAX_TICK_SETTLES);
+        assert_eq!(t.lists.deletes, MAX_TICK_SETTLES);
+        assert_eq!(t.settle_backlog(), total - MAX_TICK_SETTLES);
+        assert_eq!(t.active(), total - MAX_TICK_SETTLES);
+        assert!(
+            t.still_blocks(ip("10.1.32.16"), end),
+            "deferred target stays marked still_blocks until reconciled"
+        );
+
+        let second = t.tick(end + 100);
+        assert_eq!(second.len(), MAX_TICK_SETTLES);
+        assert_eq!(t.lists.deletes, MAX_TICK_SETTLES * 2);
+        assert_eq!(t.settle_backlog(), 17);
+
+        let third = t.tick(end + 200);
+        assert_eq!(third.len(), 17);
+        assert_eq!(t.lists.deletes, total);
+        assert_eq!(t.settle_backlog(), 0);
+        assert_eq!(t.active(), 0);
+    }
+
+    #[test]
+    fn urgent_operator_lift_bypasses_mass_expiry_backlog() {
+        let mut t = table(1, MAX_TICK_SETTLES * 2);
+        let total = MAX_TICK_SETTLES + 5;
+        for i in 0..total {
+            let b = i / 256;
+            let c = i % 256;
+            detect(&mut t, &format!("192.0.{b}.{c}"), T0);
+        }
+        // Keep the last expired target (`192.0.16.4`, deferred into backlog) enforced by an
+        // operator claim as well, so lift() hits an actively queued backlog target directly.
+        let deferred_and_urgent = ip("192.0.16.4");
+        t.add_local(
+            deferred_and_urgent,
+            ClaimKind::Operator,
+            "urgent-ban",
+            T0 + 1,
+        )
+        .unwrap();
+        let end = T0 + ms(POLICY.base) + 1;
+        let first = t.tick(end);
+        assert_eq!(first.len(), MAX_TICK_SETTLES);
+        assert_eq!(t.settle_backlog(), 5);
+        assert!(t.is_blocked(deferred_and_urgent));
+
+        // Urgent lift reconciles immediately and clears the target from the expiry backlog.
+        let lifted = t.lift(deferred_and_urgent, end + 10).unwrap();
+        assert_eq!(lifted.claims, 1);
+        assert!(!t.is_blocked(deferred_and_urgent));
+        assert_eq!(t.settle_backlog(), 4);
+
+        let second = t.tick(end + 20);
+        assert_eq!(second.len(), 4);
+        assert_eq!(t.settle_backlog(), 0);
+    }
 }
 
 /// Per-source enforcement (ADR-0035): an observing source's blocks observe in the kernel and act
@@ -8439,78 +8512,5 @@ mod source_mode_tests {
         );
         let ids = t.source_index("ids");
         assert_eq!(t.mode_of(ids), SourceMode::Drop);
-    }
-
-    #[test]
-    fn mass_expiry_spreads_kernel_deletes_across_ticks_within_budget() {
-        let mut t = table(1, MAX_TICK_SETTLES * 3);
-        let total = MAX_TICK_SETTLES * 2 + 17;
-        for i in 0..total {
-            let a = (i / 65_536) % 250 + 1;
-            let b = (i / 256) % 256;
-            let c = i % 256;
-            let cidr = format!("10.{a}.{b}.{c}");
-            detect(&mut t, &cidr, T0);
-        }
-        assert_eq!(t.active(), total);
-        assert_eq!(t.settle_backlog(), 0);
-
-        let end = T0 + ms(POLICY.base) + 1;
-        let first = t.tick(end);
-        assert_eq!(first.len(), MAX_TICK_SETTLES);
-        assert_eq!(t.lists.deletes, MAX_TICK_SETTLES);
-        assert_eq!(t.settle_backlog(), total - MAX_TICK_SETTLES);
-        assert_eq!(t.active(), total - MAX_TICK_SETTLES);
-        assert!(
-            t.still_blocks(ip("10.1.32.16"), end),
-            "deferred target stays marked still_blocks until reconciled"
-        );
-
-        let second = t.tick(end + 100);
-        assert_eq!(second.len(), MAX_TICK_SETTLES);
-        assert_eq!(t.lists.deletes, MAX_TICK_SETTLES * 2);
-        assert_eq!(t.settle_backlog(), 17);
-
-        let third = t.tick(end + 200);
-        assert_eq!(third.len(), 17);
-        assert_eq!(t.lists.deletes, total);
-        assert_eq!(t.settle_backlog(), 0);
-        assert_eq!(t.active(), 0);
-    }
-
-    #[test]
-    fn urgent_operator_lift_bypasses_mass_expiry_backlog() {
-        let mut t = table(1, MAX_TICK_SETTLES * 2);
-        let total = MAX_TICK_SETTLES + 5;
-        for i in 0..total {
-            let b = i / 256;
-            let c = i % 256;
-            detect(&mut t, &format!("192.0.{b}.{c}"), T0);
-        }
-        // Keep the last expired target (`192.0.16.4`, deferred into backlog) enforced by an
-        // operator claim as well, so lift() hits an actively queued backlog target directly.
-        let deferred_and_urgent = ip("192.0.16.4");
-        t.add_local(
-            deferred_and_urgent,
-            ClaimKind::Operator,
-            "urgent-ban",
-            T0 + 1,
-        )
-        .unwrap();
-        let end = T0 + ms(POLICY.base) + 1;
-        let first = t.tick(end);
-        assert_eq!(first.len(), MAX_TICK_SETTLES);
-        assert_eq!(t.settle_backlog(), 5);
-        assert!(t.is_blocked(deferred_and_urgent));
-
-        // Urgent lift reconciles immediately and clears the target from the expiry backlog.
-        let lifted = t.lift(deferred_and_urgent, end + 10).unwrap();
-        assert_eq!(lifted.claims, 1);
-        assert!(!t.is_blocked(deferred_and_urgent));
-        assert_eq!(t.settle_backlog(), 4);
-
-        let second = t.tick(end + 20);
-        assert_eq!(second.len(), 4);
-        assert_eq!(t.settle_backlog(), 0);
     }
 }
