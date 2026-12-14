@@ -1,0 +1,720 @@
+{
+  "format": "interdict.numeric-contract-exemptions@1",
+  "about": "Explicitly exempted non-test scalar numeric and Duration constants in common/src and orchestrator/src not contracted in docs/numeric-contracts.json (obligation 7a1a6196). Enforced together with nc! by scripts/check-numeric-contracts.py.",
+  "exemptions": [
+    {
+      "path": "common/src/audit_log.rs",
+      "const": "CHAIN_LEN",
+      "category": "protocol-format",
+      "reason": "BLAKE3 audit hash chain digest width (32 bytes)"
+    },
+    {
+      "path": "common/src/audit_log.rs",
+      "const": "HEADER_LEN",
+      "category": "protocol-format",
+      "reason": "Fixed binary audit record frame header width (magic + len + seq + ts)"
+    },
+    {
+      "path": "common/src/audit_log.rs",
+      "const": "LOCK_SETTLE",
+      "category": "internal-heuristic",
+      "reason": "File lock retry sleep before next NonBlocking try_lock poll"
+    },
+    {
+      "path": "common/src/audit_log.rs",
+      "const": "SEGMENT_HEADER_LEN",
+      "category": "protocol-format",
+      "reason": "Fixed audit segment header width (magic + seq + prev-chain digest)"
+    },
+    {
+      "path": "common/src/canonical.rs",
+      "const": "MAX_KEYS",
+      "category": "protocol-format",
+      "reason": "Fixed canonical JSON key limit per schema helper"
+    },
+    {
+      "path": "common/src/civil.rs",
+      "const": "DAY_MS",
+      "category": "time-unit",
+      "reason": "SI milliseconds per 24-hour UTC day"
+    },
+    {
+      "path": "common/src/lib.rs",
+      "const": "ACK",
+      "category": "bit-layout",
+      "reason": "TCP ACK header flag bitmask"
+    },
+    {
+      "path": "common/src/lib.rs",
+      "const": "ADMIN_SSH_PORT",
+      "category": "protocol-format",
+      "reason": "Default trap admin SSH destination port selector"
+    },
+    {
+      "path": "common/src/lib.rs",
+      "const": "BLOCK_HIT_SLOTS",
+      "category": "bit-layout",
+      "reason": "Per-CPU eBPF block-hit counters array size derived from BLOCKLIST_CAPACITY"
+    },
+    {
+      "path": "common/src/lib.rs",
+      "const": "DROP_EVENT_SIZE",
+      "category": "bit-layout",
+      "reason": "C ABI struct byte size verified by compile-time layout assertion"
+    },
+    {
+      "path": "common/src/lib.rs",
+      "const": "DROP_IPV4_FRAGMENTS",
+      "category": "bit-layout",
+      "reason": "eBPF XDP config bitflag enabling IPv4 fragment drops"
+    },
+    {
+      "path": "common/src/lib.rs",
+      "const": "DROP_REASON_SLOTS",
+      "category": "bit-layout",
+      "reason": "Per-CPU drop reason counter array slot count in eBPF ABI"
+    },
+    {
+      "path": "common/src/lib.rs",
+      "const": "ENTRY_SLOT_MASK",
+      "category": "bit-layout",
+      "reason": "Bitmask extracting slot index from eBPF value word"
+    },
+    {
+      "path": "common/src/lib.rs",
+      "const": "EVENT_RECORD_BYTES",
+      "category": "bit-layout",
+      "reason": "8-byte aligned ringbuf record size derived from DROP_EVENT_SIZE"
+    },
+    {
+      "path": "common/src/lib.rs",
+      "const": "FAST_PATH_HIT",
+      "category": "bit-layout",
+      "reason": "XDP drop reason discriminator code"
+    },
+    {
+      "path": "common/src/lib.rs",
+      "const": "FIN",
+      "category": "bit-layout",
+      "reason": "TCP FIN header flag bitmask"
+    },
+    {
+      "path": "common/src/lib.rs",
+      "const": "FRAGMENT_BLOCKED",
+      "category": "bit-layout",
+      "reason": "XDP drop reason discriminator code"
+    },
+    {
+      "path": "common/src/lib.rs",
+      "const": "HASH_SIZE",
+      "category": "protocol-format",
+      "reason": "SHA-256 / BLAKE3 digest size (32 bytes)"
+    },
+    {
+      "path": "common/src/lib.rs",
+      "const": "INVALID_TCP_FLAGS",
+      "category": "bit-layout",
+      "reason": "XDP drop reason discriminator code"
+    },
+    {
+      "path": "common/src/lib.rs",
+      "const": "MALFORMED_HEADER",
+      "category": "bit-layout",
+      "reason": "XDP drop reason discriminator code"
+    },
+    {
+      "path": "common/src/lib.rs",
+      "const": "MANUAL_BLOCK",
+      "category": "bit-layout",
+      "reason": "XDP drop reason discriminator code"
+    },
+    {
+      "path": "common/src/lib.rs",
+      "const": "MAX_PAYLOAD",
+      "category": "bit-layout",
+      "reason": "Fixed packet payload capture slice length in XDP DropEvent ABI"
+    },
+    {
+      "path": "common/src/lib.rs",
+      "const": "OBSERVE_ENTRY",
+      "category": "bit-layout",
+      "reason": "High-bit marker separating observe entries from enforced slots"
+    },
+    {
+      "path": "common/src/lib.rs",
+      "const": "OBSERVE_ONLY",
+      "category": "bit-layout",
+      "reason": "eBPF XDP global observe-only mode config bitflag"
+    },
+    {
+      "path": "common/src/lib.rs",
+      "const": "PACKET_STATS_SIZE",
+      "category": "bit-layout",
+      "reason": "C ABI struct byte size verified by compile-time layout assertion"
+    },
+    {
+      "path": "common/src/lib.rs",
+      "const": "PSH",
+      "category": "bit-layout",
+      "reason": "TCP PSH header flag bitmask"
+    },
+    {
+      "path": "common/src/lib.rs",
+      "const": "RST",
+      "category": "bit-layout",
+      "reason": "TCP RST header flag bitmask"
+    },
+    {
+      "path": "common/src/lib.rs",
+      "const": "SLOW_PATH_LPM_HIT",
+      "category": "bit-layout",
+      "reason": "XDP drop reason discriminator code"
+    },
+    {
+      "path": "common/src/lib.rs",
+      "const": "SOCK_REDIRECTED",
+      "category": "bit-layout",
+      "reason": "XDP pass/redirect reason discriminator code"
+    },
+    {
+      "path": "common/src/lib.rs",
+      "const": "STATIC_BLOCK",
+      "category": "bit-layout",
+      "reason": "XDP drop reason discriminator code"
+    },
+    {
+      "path": "common/src/lib.rs",
+      "const": "STRICT_PARSE",
+      "category": "bit-layout",
+      "reason": "eBPF XDP config bitflag enabling strict L3/L4 parsing"
+    },
+    {
+      "path": "common/src/lib.rs",
+      "const": "STRICT_PARSE_FAILED",
+      "category": "bit-layout",
+      "reason": "XDP drop reason discriminator code"
+    },
+    {
+      "path": "common/src/lib.rs",
+      "const": "SYN",
+      "category": "bit-layout",
+      "reason": "TCP SYN header flag bitmask"
+    },
+    {
+      "path": "common/src/lib.rs",
+      "const": "TRAP_INTERCEPTED",
+      "category": "bit-layout",
+      "reason": "XDP trap-intercept reason discriminator code"
+    },
+    {
+      "path": "common/src/lib.rs",
+      "const": "URG",
+      "category": "bit-layout",
+      "reason": "TCP URG header flag bitmask"
+    },
+    {
+      "path": "common/src/lib.rs",
+      "const": "VFR_ANOMALY",
+      "category": "bit-layout",
+      "reason": "XDP drop reason discriminator code"
+    },
+    {
+      "path": "common/src/storm.rs",
+      "const": "STORM_FLAGS",
+      "category": "bit-layout",
+      "reason": "Static XDP config bitmask preset for storm defense"
+    },
+    {
+      "path": "common/src/wire.rs",
+      "const": "HEADER_LEN",
+      "category": "protocol-format",
+      "reason": "Fixed P2P wire envelope header byte length"
+    },
+    {
+      "path": "common/src/wire.rs",
+      "const": "VERSION_MAX",
+      "category": "protocol-format",
+      "reason": "Maximum supported P2P wire protocol version"
+    },
+    {
+      "path": "common/src/wire.rs",
+      "const": "VERSION_MIN",
+      "category": "protocol-format",
+      "reason": "Minimum supported P2P wire protocol version"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-crowdsec.rs",
+      "const": "OUTBOX_CAP",
+      "category": "adapter-local",
+      "reason": "Bounded retry outbox queue capacity inside CrowdSec adapter"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-ctl.rs",
+      "const": "BANS_REFRESH",
+      "category": "cli-display",
+      "reason": "CTL live bans view refresh interval"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-ctl.rs",
+      "const": "BANS_STALE_AFTER",
+      "category": "cli-display",
+      "reason": "CTL live bans display staleness indicator threshold"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-ctl.rs",
+      "const": "CONTROL_ERROR_CHARS",
+      "category": "cli-display",
+      "reason": "CTL terminal error message truncation width"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-ctl.rs",
+      "const": "CONTROL_REPLY_BYTES",
+      "category": "cli-display",
+      "reason": "CTL client socket read cap for control query responses"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-ctl.rs",
+      "const": "CONTROL_TIMEOUT",
+      "category": "cli-display",
+      "reason": "CTL client socket request timeout"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-ctl.rs",
+      "const": "MAX_LISTED_BANS",
+      "category": "cli-display",
+      "reason": "Maximum rows displayed per CTL list-bans query"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-ctl.rs",
+      "const": "NODE_FORGET_AFTER",
+      "category": "cli-display",
+      "reason": "CTL UI prune threshold for vanished nodes in watch view"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-ctl.rs",
+      "const": "NODE_STALE_AFTER",
+      "category": "cli-display",
+      "reason": "CTL UI staleness badge threshold for quiet nodes"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-ctl.rs",
+      "const": "TELEMETRY_IDLE",
+      "category": "cli-display",
+      "reason": "CTL telemetry listener idle client timeout"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-ctl.rs",
+      "const": "TELEMETRY_MAX_CONNS",
+      "category": "cli-display",
+      "reason": "CTL telemetry listener concurrent client cap"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-ctl.rs",
+      "const": "TELEMETRY_MAX_LINE",
+      "category": "cli-display",
+      "reason": "CTL telemetry JSON line read cap"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-fastnetmon-notify.rs",
+      "const": "DELIVERY_BUDGET",
+      "category": "adapter-local",
+      "reason": "FastNetMon notification IPC send+ack total deadline"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-fastnetmon-notify.rs",
+      "const": "EXIT_NOT_ACTED_ON",
+      "category": "exit-code",
+      "reason": "CLI exit status when daemon rejects notification"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-fastnetmon-notify.rs",
+      "const": "EXIT_NOT_DELIVERED",
+      "category": "exit-code",
+      "reason": "CLI exit status when IPC delivery fails"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-fastnetmon-notify.rs",
+      "const": "RETRY_POLL",
+      "category": "adapter-local",
+      "reason": "Poll sleep between transient IPC reconnect attempts"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-suricata.rs",
+      "const": "COOLDOWN_CAP",
+      "category": "adapter-local",
+      "reason": "Suricata adapter per-target alert deduplication map cap"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-suricata.rs",
+      "const": "MAX_EVE_LINE_BYTES",
+      "category": "adapter-local",
+      "reason": "Suricata EVE JSON line read cap"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-suricata.rs",
+      "const": "MAX_POLL_BYTES",
+      "category": "adapter-local",
+      "reason": "Maximum EVE file bytes drained per poll iteration"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-suricata.rs",
+      "const": "MAX_POLL_LINES",
+      "category": "adapter-local",
+      "reason": "Maximum EVE lines drained per poll iteration"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-suricata.rs",
+      "const": "OUTBOX_CAP",
+      "category": "adapter-local",
+      "reason": "Bounded IPC outbox capacity in Suricata adapter"
+    },
+    {
+      "path": "orchestrator/src/bin/monitor.rs",
+      "const": "CORRECTION_HORIZON_MS",
+      "category": "adapter-local",
+      "reason": "Monitor regret lookahead window after source block emission"
+    },
+    {
+      "path": "orchestrator/src/bin/monitor.rs",
+      "const": "FLUSH_WINDOW_MS",
+      "category": "adapter-local",
+      "reason": "Monitor false-positive burst coalescing window"
+    },
+    {
+      "path": "orchestrator/src/bin/monitor.rs",
+      "const": "MAX_ENDS",
+      "category": "adapter-local",
+      "reason": "Bounded tail window of recent ended-claim timestamps in monitor"
+    },
+    {
+      "path": "orchestrator/src/bin/monitor.rs",
+      "const": "MAX_FLUSHES",
+      "category": "adapter-local",
+      "reason": "Bounded ring of recent flush events tracked by monitor"
+    },
+    {
+      "path": "orchestrator/src/bin/monitor.rs",
+      "const": "RELAPSE_MS",
+      "category": "adapter-local",
+      "reason": "Monitor relapse classification horizon for re-blocked prefixes"
+    },
+    {
+      "path": "orchestrator/src/bin/trident_trap.rs",
+      "const": "MAX_CONCURRENT_CONNECTIONS",
+      "category": "adapter-local",
+      "reason": "Trident TCP trap simultaneous connection cap"
+    },
+    {
+      "path": "orchestrator/src/bin/trident_trap.rs",
+      "const": "MAX_SESSION",
+      "category": "adapter-local",
+      "reason": "Trident TCP trap maximum lifetime per decoy session"
+    },
+    {
+      "path": "orchestrator/src/bin/trident_trap.rs",
+      "const": "OUTBOX_CAP",
+      "category": "adapter-local",
+      "reason": "Trident trap adapter bounded IPC outbox capacity"
+    },
+    {
+      "path": "orchestrator/src/bin/trident_trap.rs",
+      "const": "SUBMIT_QUEUE",
+      "category": "adapter-local",
+      "reason": "Trident trap internal detection submission channel cap"
+    },
+    {
+      "path": "orchestrator/src/block_table.rs",
+      "const": "DEFAULT_SOURCE",
+      "category": "bit-layout",
+      "reason": "Numeric fallback source id for unclassified detections"
+    },
+    {
+      "path": "orchestrator/src/block_table.rs",
+      "const": "MAX_OUTCOMES",
+      "category": "internal-heuristic",
+      "reason": "Bounded recent admission outcomes ring stored for diagnostics"
+    },
+    {
+      "path": "orchestrator/src/block_table.rs",
+      "const": "MAX_RETRACTORS",
+      "category": "internal-heuristic",
+      "reason": "Bounded per-claim set of retracting node keys"
+    },
+    {
+      "path": "orchestrator/src/block_table.rs",
+      "const": "MAX_SOURCE_NAMES",
+      "category": "protocol-format",
+      "reason": "Maximum source name registrations mapped into fixed u8 source ids"
+    },
+    {
+      "path": "orchestrator/src/block_table.rs",
+      "const": "STATE_SCHEMA",
+      "category": "protocol-format",
+      "reason": "On-disk block_table state snapshot schema version"
+    },
+    {
+      "path": "orchestrator/src/block_table.rs",
+      "const": "WATERMARK",
+      "category": "internal-heuristic",
+      "reason": "80% occupancy alert threshold Ratio before full capacity"
+    },
+    {
+      "path": "orchestrator/src/defense.rs",
+      "const": "STORM_FLAGS",
+      "category": "bit-layout",
+      "reason": "Re-export of common::storm::STORM_FLAGS preset"
+    },
+    {
+      "path": "orchestrator/src/delivery.rs",
+      "const": "ANSWER_READ_SLICE",
+      "category": "adapter-local",
+      "reason": "Non-blocking IPC read poll interval while awaiting answer line"
+    },
+    {
+      "path": "orchestrator/src/delivery.rs",
+      "const": "ANSWER_TIMEOUT",
+      "category": "adapter-local",
+      "reason": "Deadline waiting for daemon answer line after signal write"
+    },
+    {
+      "path": "orchestrator/src/delivery.rs",
+      "const": "BACKOFF_MAX",
+      "category": "adapter-local",
+      "reason": "Maximum exponential backoff between IPC dial retries"
+    },
+    {
+      "path": "orchestrator/src/delivery.rs",
+      "const": "BACKOFF_MIN",
+      "category": "adapter-local",
+      "reason": "Initial backoff between IPC dial retries"
+    },
+    {
+      "path": "orchestrator/src/flowspec.rs",
+      "const": "CLEANUP_PAUSE",
+      "category": "adapter-local",
+      "reason": "Shutdown delay waiting for gobgp rule cleanup process exit"
+    },
+    {
+      "path": "orchestrator/src/flowspec.rs",
+      "const": "DEFAULT_COMMUNITY_ASN",
+      "category": "protocol-format",
+      "reason": "RFC 4360 / internal default AS number for FlowSpec traffic-rate communities"
+    },
+    {
+      "path": "orchestrator/src/flowspec.rs",
+      "const": "MAX_COMMAND_OUTPUT_BYTES",
+      "category": "adapter-local",
+      "reason": "Bounded stdout/stderr read capture per gobgp CLI invocation"
+    },
+    {
+      "path": "orchestrator/src/flowspec.rs",
+      "const": "MAX_DIAGNOSTIC_BYTES",
+      "category": "adapter-local",
+      "reason": "Bounded error diagnostic excerpt from gobgp stderr"
+    },
+    {
+      "path": "orchestrator/src/flowspec.rs",
+      "const": "ROUND_PAUSE",
+      "category": "adapter-local",
+      "reason": "Pacing sleep between batched FlowSpec RIB reconciliation rounds"
+    },
+    {
+      "path": "orchestrator/src/main.rs",
+      "const": "LIST_BANS_MAX",
+      "category": "cli-display",
+      "reason": "Server cap matching NC / CTL list-bans query response size"
+    },
+    {
+      "path": "orchestrator/src/main.rs",
+      "const": "PROTECTED_REFRESH",
+      "category": "internal-heuristic",
+      "reason": "Local interface protected-CIDR reload check cadence"
+    },
+    {
+      "path": "orchestrator/src/main.rs",
+      "const": "QUEUE_CAPACITY",
+      "category": "internal-heuristic",
+      "reason": "Internal runtime command/event MPSC channel size"
+    },
+    {
+      "path": "orchestrator/src/main.rs",
+      "const": "SYNC_BATCH",
+      "category": "internal-heuristic",
+      "reason": "Maximum block-table sync items drained per event-loop iteration"
+    },
+    {
+      "path": "orchestrator/src/main.rs",
+      "const": "SYNC_INTERVAL",
+      "category": "internal-heuristic",
+      "reason": "Periodic block-table lease expiration & sync tick interval"
+    },
+    {
+      "path": "orchestrator/src/main.rs",
+      "const": "TELEMETRY_INTERVAL",
+      "category": "internal-heuristic",
+      "reason": "Periodic telemetry summary broadcast interval"
+    },
+    {
+      "path": "orchestrator/src/mesh_sync.rs",
+      "const": "AUDIT_HEAD_INTERVAL",
+      "category": "internal-heuristic",
+      "reason": "Periodic mesh broadcast cadence for signed audit log heads"
+    },
+    {
+      "path": "orchestrator/src/mesh_sync.rs",
+      "const": "DIGEST_INTERVAL",
+      "category": "internal-heuristic",
+      "reason": "Periodic anti-entropy mesh digest exchange cadence"
+    },
+    {
+      "path": "orchestrator/src/mesh_sync.rs",
+      "const": "WITNESS_MIN_INTERVAL",
+      "category": "internal-heuristic",
+      "reason": "Minimum spacing between outgoing audit witness rebroadcasts"
+    },
+    {
+      "path": "orchestrator/src/p2p.rs",
+      "const": "ENVELOPE_HEADER_LEN",
+      "category": "protocol-format",
+      "reason": "Alias of common::wire::HEADER_LEN for P2P envelope parsing"
+    },
+    {
+      "path": "orchestrator/src/p2p.rs",
+      "const": "LEGACY_KEY_FILE_LEN",
+      "category": "protocol-format",
+      "reason": "Exact byte length of legacy Dilithium3 keypair file rejected on load"
+    },
+    {
+      "path": "orchestrator/src/p2p.rs",
+      "const": "MAX",
+      "category": "internal-heuristic",
+      "reason": "Maximum P2P outbound reconnect backoff inside p2p::next_backoff"
+    },
+    {
+      "path": "orchestrator/src/p2p.rs",
+      "const": "MIN",
+      "category": "internal-heuristic",
+      "reason": "Minimum P2P outbound reconnect backoff inside p2p::next_backoff"
+    },
+    {
+      "path": "orchestrator/src/p2p.rs",
+      "const": "REPLAY_PER_SENDER",
+      "category": "internal-heuristic",
+      "reason": "Per-peer bounded nonce ring capacity computed from frame rate and replay window"
+    },
+    {
+      "path": "orchestrator/src/p2p.rs",
+      "const": "REPLAY_WINDOW_MS",
+      "category": "internal-heuristic",
+      "reason": "Local alias of contracted common::replay::REPLAY_WINDOW_MS (NC-REPLAY-WINDOW)"
+    },
+    {
+      "path": "orchestrator/src/p2p.rs",
+      "const": "VERIFY_SMALL_MICROS",
+      "category": "internal-heuristic",
+      "reason": "Calibration constant estimating small-frame ML-DSA verify CPU cost"
+    },
+    {
+      "path": "orchestrator/src/p2p.rs",
+      "const": "WIRE_VERSION_MAX",
+      "category": "protocol-format",
+      "reason": "Alias of common::wire::VERSION_MAX"
+    },
+    {
+      "path": "orchestrator/src/p2p.rs",
+      "const": "WIRE_VERSION_MIN",
+      "category": "protocol-format",
+      "reason": "Alias of common::wire::VERSION_MIN"
+    },
+    {
+      "path": "orchestrator/src/replay.rs",
+      "const": "MAX_DIAGNOSTIC_BYTES",
+      "category": "internal-heuristic",
+      "reason": "Bounded replay mismatch diagnostic string width"
+    },
+    {
+      "path": "orchestrator/src/replay.rs",
+      "const": "MAX_INSUFFICIENT_REASONS",
+      "category": "internal-heuristic",
+      "reason": "Maximum explanatory reasons collected per non-reproducible challenge"
+    },
+    {
+      "path": "orchestrator/src/replay.rs",
+      "const": "MAX_MISMATCH_EXAMPLES",
+      "category": "internal-heuristic",
+      "reason": "Maximum divergence samples attached to a replay diagnostic"
+    },
+    {
+      "path": "orchestrator/src/source_modes.rs",
+      "const": "MAX_CAUSE_BYTES",
+      "category": "protocol-format",
+      "reason": "Maximum UTF-8 byte length of a source-mode switch cause string"
+    },
+    {
+      "path": "orchestrator/src/source_modes.rs",
+      "const": "MAX_FILE_BYTES",
+      "category": "adapter-local",
+      "reason": "Maximum byte size of signed source-modes table file read at startup/reload"
+    },
+    {
+      "path": "orchestrator/src/source_modes.rs",
+      "const": "MAX_NAME_BYTES",
+      "category": "protocol-format",
+      "reason": "Maximum UTF-8 byte length of a source identifier in source_modes"
+    },
+    {
+      "path": "orchestrator/src/state_input.rs",
+      "const": "MAX_EVENT_BYTES",
+      "category": "protocol-format",
+      "reason": "Maximum UTF-8 byte length of an event id parsed from state JSON"
+    },
+    {
+      "path": "orchestrator/src/state_input.rs",
+      "const": "MAX_ID_BYTES",
+      "category": "protocol-format",
+      "reason": "Maximum UTF-8 byte length of a generic record/node id in state JSON"
+    },
+    {
+      "path": "orchestrator/src/state_input.rs",
+      "const": "MAX_JSON_ATOM_BYTES",
+      "category": "protocol-format",
+      "reason": "Maximum token length for scalar JSON numbers/atoms in streaming reader"
+    },
+    {
+      "path": "orchestrator/src/state_input.rs",
+      "const": "MAX_JSON_STRING_BYTES",
+      "category": "protocol-format",
+      "reason": "JSON string cap derived from contracted MAX_REASON_BYTES"
+    },
+    {
+      "path": "orchestrator/src/state_input.rs",
+      "const": "MAX_SOURCE_BYTES",
+      "category": "protocol-format",
+      "reason": "Maximum UTF-8 byte length of a source label in state JSON"
+    },
+    {
+      "path": "orchestrator/src/state_input.rs",
+      "const": "MAX_TARGET_BYTES",
+      "category": "protocol-format",
+      "reason": "Maximum UTF-8 byte length of a canonical CIDR target in state JSON"
+    },
+    {
+      "path": "orchestrator/src/state_input.rs",
+      "const": "READ_BUFFER_BYTES",
+      "category": "adapter-local",
+      "reason": "Internal 64 KiB BufReader prefetch size independent of admission bounds"
+    },
+    {
+      "path": "orchestrator/src/state_store.rs",
+      "const": "RETRY_AFTER",
+      "category": "internal-heuristic",
+      "reason": "Coalescing delay after a failed atomic state snapshot write"
+    },
+    {
+      "path": "orchestrator/src/state_store.rs",
+      "const": "STATE_WRITE_BUFFER",
+      "category": "internal-heuristic",
+      "reason": "Internal 1 MiB BufWriter chunk size for state snapshot serialization"
+    }
+  ]
+}

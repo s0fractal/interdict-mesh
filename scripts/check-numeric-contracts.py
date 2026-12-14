@@ -1,0 +1,426 @@
+#!/usr/bin/env python3
+"""Check G5 bound-constant coverage across common/src and orchestrator/src (obligation 7a1a6196).
+
+Every non-test scalar numeric or Duration `const` declared under `common/src/` or
+`orchestrator/src/` must either be contracted in `orchestrator/src/numeric_contracts_tests.rs`
+(with a matching entry in `docs/numeric-contracts.json`) or explicitly exempted in
+`docs/numeric-contract-exemptions.json`.
+
+    python3 scripts/check-numeric-contracts.py [--root DIR]
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import re
+import sys
+
+EXEMPTIONS_FORMAT = "interdict.numeric-contract-exemptions@1"
+CONTRACTS_FORMAT = "interdict.numeric-contracts@1"
+SCAN_ROOTS = ("common/src", "orchestrator/src")
+CONTRACTS_TEST_REL = "orchestrator/src/numeric_contracts_tests.rs"
+CONTRACTS_JSON_REL = "docs/numeric-contracts.json"
+EXEMPTIONS_JSON_REL = "docs/numeric-contract-exemptions.json"
+
+SCALAR_TYPES = frozenset({
+    "usize", "u8", "u16", "u32", "u64", "u128",
+    "isize", "i8", "i16", "i32", "i64", "i128",
+    "f32", "f64",
+    "Duration", "std::time::Duration", "core::time::Duration",
+})
+
+VALID_CATEGORIES = frozenset({
+    "protocol-format",
+    "bit-layout",
+    "time-unit",
+    "exit-code",
+    "cli-display",
+    "adapter-local",
+    "internal-heuristic",
+})
+
+_CFG_ATTR_RE = re.compile(r"#\[[ \t]*cfg[ \t]*\(([^)]*)\)[ \t]*\]")
+_CFG_TOKEN_RE = re.compile(r"\b(?:test|kani)\b")
+_CONST_RE = re.compile(r"\bconst[ \t]+([A-Z][A-Z0-9_]*)[ \t]*:[ \t]*([A-Za-z0-9_:]+)[ \t]*=")
+_NC_RE = re.compile(r'nc!\([ \t\r\n]*"([^"]+)"[ \t\r\n]*,([^)]+)\)')
+
+
+def _skip_line_comment(src: str, i: int) -> tuple[int, str]:
+    start = i
+    n = len(src)
+    while i < n and src[i] != "\n":
+        i += 1
+    return i, " " * (i - start)
+
+
+def _skip_block_comment(src: str, i: int) -> tuple[int, list[str]]:
+    depth = 1
+    out = [" ", " "]
+    i += 2
+    n = len(src)
+    while i < n and depth > 0:
+        pair = src[i:i + 2]
+        if pair == "/*":
+            depth += 1
+            out.extend((" ", " "))
+            i += 2
+        elif pair == "*/":
+            depth -= 1
+            out.extend((" ", " "))
+            i += 2
+        else:
+            out.append("\n" if src[i] == "\n" else " ")
+            i += 1
+    return i, out
+
+
+def _skip_raw_string(src: str, i: int) -> tuple[bool, int, str]:
+    n = len(src)
+    c = src[i]
+    if c == "b" and src[i:i + 2] != "br":
+        return False, i, ""
+    if c not in ("r", "b"):
+        return False, i, ""
+    j = i + (2 if c == "b" else 1)
+    hashes = 0
+    while j < n and src[j] == "#":
+        hashes += 1
+        j += 1
+    if j >= n or src[j] != '"':
+        return False, i, ""
+    chunk = ['"']
+    j += 1
+    closing = "#" * hashes
+    while j < n:
+        if src[j] == '"' and src[j + 1:j + 1 + hashes] == closing:
+            j += 1 + hashes
+            break
+        chunk.append("\n" if src[j] == "\n" else " ")
+        j += 1
+    chunk.append('"')
+    return True, j, "".join(chunk)
+
+
+def _skip_quoted_string(src: str, i: int) -> tuple[int, str]:
+    is_byte = src[i] == "b"
+    start = i + (1 if is_byte else 0)
+    pos = start + 1
+    n = len(src)
+    while pos < n:
+        if src[pos] == "\\":
+            pos += 2
+        elif src[pos] == '"':
+            pos += 1
+            break
+        else:
+            pos += 1
+    inner = "".join("\n" if ch == "\n" else " " for ch in src[start + 1:max(start + 1, pos - 1)])
+    prefix = " " if is_byte else ""
+    return pos, f'{prefix}"{inner}"'
+
+
+def _skip_char_literal(src: str, i: int) -> tuple[bool, int, str]:
+    n = len(src)
+    if src[i] != "'" or i + 1 >= n:
+        return False, i, ""
+    if src[i + 1] == "\\":
+        k = i + 2
+        while k < n and src[k] not in ("'", "\n") and k - i < 12:
+            k += 1
+        if k < n and src[k] == "'":
+            return True, k + 1, " " * (k + 1 - i)
+        return False, i, ""
+    if i + 2 < n and src[i + 2] == "'":
+        return True, i + 3, "   "
+    return False, i, ""
+
+
+def _lex_step(src: str, i: int, preserve_strings: bool) -> tuple[int, str]:
+    if src[i:i + 2] == "//":
+        return _skip_line_comment(src, i)
+    if src[i:i + 2] == "/*":
+        pos, chunk = _skip_block_comment(src, i)
+        return pos, "".join(chunk)
+    if not preserve_strings:
+        matched, nxt, raw = _skip_raw_string(src, i)
+        if matched:
+            return nxt, raw
+        if src[i] == '"' or src[i:i + 2] == 'b"':
+            return _skip_quoted_string(src, i)
+        matched_c, nxt_c, char_blank = _skip_char_literal(src, i)
+        if matched_c:
+            return nxt_c, char_blank
+    return i + 1, src[i]
+
+
+def strip_comments_and_strings(src: str, preserve_strings: bool = False) -> str:
+    """Replace Rust comments (and string/char contents unless `preserve_strings`) with whitespace."""
+    out: list[str] = []
+    i = 0
+    n = len(src)
+    while i < n:
+        i, piece = _lex_step(src, i, preserve_strings)
+        out.append(piece)
+    return "".join(out)
+
+
+def _skip_attr_brackets(code: str, j: int) -> int:
+    b = 0
+    n = len(code)
+    while j < n:
+        if code[j] == "[":
+            b += 1
+        elif code[j] == "]":
+            b -= 1
+            if b == 0:
+                return j + 1
+        j += 1
+    return j
+
+
+def _skip_cfg_item(code: str, j: int) -> int:
+    depth = 0
+    in_item = False
+    n = len(code)
+    while j < n:
+        ch = code[j]
+        if not in_item and code[j:j + 2] == "#[":
+            j = _skip_attr_brackets(code, j)
+            continue
+        if ch == "{":
+            depth += 1
+            in_item = True
+        elif ch == "}":
+            depth -= 1
+            if depth == 0 and in_item:
+                return j + 1
+        elif ch == ";" and depth == 0:
+            return j + 1
+        j += 1
+    return j
+
+
+def strip_cfg_test_items(code: str) -> str:
+    """Remove items/modules annotated with `#[cfg(test)]` or `#[cfg(kani)]` via balanced braces."""
+    out: list[str] = []
+    i = 0
+    n = len(code)
+    while i < n:
+        m = _CFG_ATTR_RE.match(code, i)
+        if m and _CFG_TOKEN_RE.search(m.group(1)):
+            j = _skip_cfg_item(code, m.end())
+            out.append("\n" * code[i:j].count("\n"))
+            i = j
+            continue
+        out.append(code[i])
+        i += 1
+    return "".join(out)
+
+
+def _extract_consts(code: str, rel: str, target: set[tuple[str, str]]) -> None:
+    for m in _CONST_RE.finditer(code):
+        name = m.group(1)
+        ty = " ".join(m.group(2).split())
+        if ty in SCALAR_TYPES:
+            target.add((rel, name))
+
+
+def discover_constants(root: pathlib.Path) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
+    """Return `(non_test_consts, all_consts)` as sets of `(rel_path, const_name)`."""
+    non_test: set[tuple[str, str]] = set()
+    all_consts: set[tuple[str, str]] = set()
+    for base in SCAN_ROOTS:
+        base_dir = root / base
+        if not base_dir.is_dir():
+            continue
+        for path in sorted(base_dir.rglob("*.rs")):
+            rel = path.relative_to(root).as_posix()
+            if rel.endswith("_tests.rs"):
+                continue
+            code = strip_comments_and_strings(path.read_text(encoding="utf-8"))
+            _extract_consts(code, rel, all_consts)
+            _extract_consts(strip_cfg_test_items(code), rel, non_test)
+    return non_test, all_consts
+
+
+def _super_parents(root: pathlib.Path) -> list[str]:
+    parents = []
+    for rel in ("orchestrator/src/main.rs", "orchestrator/src/lib.rs"):
+        p = root / rel
+        if p.is_file() and re.search(r"\bmod[ \t]+numeric_contracts_tests[ \t]*;", p.read_text(encoding="utf-8")):
+            parents.append(rel)
+    return parents
+
+
+def _nc_candidate_paths(mod_parts: list[str], super_files: list[str]) -> list[str]:
+    if mod_parts == ["common"]:
+        return ["common/src/lib.rs"]
+    if len(mod_parts) == 2 and mod_parts[0] == "common":
+        return [f"common/src/{mod_parts[1]}.rs", f"common/src/{mod_parts[1]}/mod.rs"]
+    if mod_parts == ["super"]:
+        return super_files
+    if mod_parts[0] in ("crate", "orchestrator"):
+        sub = mod_parts[1:]
+        if not sub:
+            return ["orchestrator/src/main.rs", "orchestrator/src/lib.rs"]
+        joined = "/".join(sub)
+        return [f"orchestrator/src/{joined}.rs", f"orchestrator/src/{joined}/mod.rs"]
+    return []
+
+
+def _resolve_nc_path(rust_path: str, discovered: set[tuple[str, str]],
+                     super_files: list[str]) -> tuple[tuple[str, str] | None, str | None]:
+    parts = [p.strip() for p in " ".join(rust_path.split()).split("::") if p.strip()]
+    if len(parts) < 2:
+        return None, f"malformed path {rust_path!r}"
+    ident = parts[-1]
+    candidates = _nc_candidate_paths(parts[:-1], super_files)
+    hits = [(cand, ident) for cand in candidates if (cand, ident) in discovered]
+    if len(hits) != 1:
+        return None, f"path {rust_path!r} resolved to {len(hits)} discovered constants ({hits})"
+    return hits[0], None
+
+
+def _check_contract_ids(contracts_doc: dict, nc_entries: list[tuple[str, str]],
+                        problems: list[str]) -> None:
+    if contracts_doc.get("format") != CONTRACTS_FORMAT:
+        problems.append(f"{CONTRACTS_JSON_REL}: unexpected format {contracts_doc.get('format')!r}")
+    json_ids = {
+        c.get("id")
+        for g in contracts_doc.get("groups", [])
+        for c in g.get("contracts", [])
+    }
+    rust_ids = {cid for cid, _ in nc_entries}
+    for cid in sorted(rust_ids - json_ids):
+        problems.append(f"contract {cid} in {CONTRACTS_TEST_REL} is missing from {CONTRACTS_JSON_REL}")
+    for cid in sorted(json_ids - rust_ids):
+        problems.append(f"contract {cid} in {CONTRACTS_JSON_REL} is missing from {CONTRACTS_TEST_REL}")
+
+
+def _resolve_contracts(root: pathlib.Path, nc_entries: list[tuple[str, str]],
+                       all_consts: set[tuple[str, str]],
+                       problems: list[str]) -> dict[tuple[str, str], str]:
+    super_files = _super_parents(root)
+    contracted: dict[tuple[str, str], str] = {}
+    for cid, rp in nc_entries:
+        target, err = _resolve_nc_path(rp, all_consts, super_files)
+        if err:
+            problems.append(f"nc! {cid}: {err}")
+        elif target in contracted:
+            problems.append(f"duplicate nc! mapping for {target[0]}:{target[1]} ({contracted[target]} and {cid})")
+        else:
+            contracted[target] = cid
+    return contracted
+
+
+def _validate_exemption_entry(idx: int, entry: object, discovered: set[tuple[str, str]],
+                              contracted: dict[tuple[str, str], str],
+                              exempted: set[tuple[str, str]],
+                              order_keys: list[tuple[str, str]],
+                              problems: list[str]) -> None:
+    if not isinstance(entry, dict):
+        problems.append(f"{EXEMPTIONS_JSON_REL}[{idx}]: entry must be an object")
+        return
+    rel, name = entry.get("path"), entry.get("const")
+    if not isinstance(rel, str) or not isinstance(name, str) or not rel or not name:
+        problems.append(f"{EXEMPTIONS_JSON_REL}[{idx}]: missing `path` or `const`")
+        return
+    key = (rel, name)
+    order_keys.append(key)
+    if key in exempted:
+        problems.append(f"duplicate exemption for {rel}:{name}")
+    exempted.add(key)
+    cat, reason = entry.get("category"), entry.get("reason")
+    if not isinstance(cat, str) or cat not in VALID_CATEGORIES:
+        problems.append(f"exemption {rel}:{name}: invalid category {cat!r}")
+    if not isinstance(reason, str) or not reason.strip():
+        problems.append(f"exemption {rel}:{name}: empty reason")
+    if key in contracted:
+        problems.append(f"constant {rel}:{name} is both contracted ({contracted[key]}) and exempted")
+    if key not in discovered:
+        problems.append(f"stale exemption {rel}:{name}: constant does not exist")
+
+
+def _validate_exemptions(ex_doc: dict, discovered: set[tuple[str, str]],
+                         contracted: dict[tuple[str, str], str],
+                         problems: list[str]) -> set[tuple[str, str]]:
+    if ex_doc.get("format") != EXEMPTIONS_FORMAT:
+        problems.append(f"{EXEMPTIONS_JSON_REL}: format must be {EXEMPTIONS_FORMAT!r}")
+    raw_exemptions = ex_doc.get("exemptions")
+    if not isinstance(raw_exemptions, list):
+        problems.append(f"{EXEMPTIONS_JSON_REL}: `exemptions` must be a list")
+        return set()
+    exempted: set[tuple[str, str]] = set()
+    order_keys: list[tuple[str, str]] = []
+    for idx, entry in enumerate(raw_exemptions):
+        _validate_exemption_entry(idx, entry, discovered, contracted, exempted, order_keys, problems)
+    if order_keys != sorted(order_keys):
+        problems.append(f"{EXEMPTIONS_JSON_REL}: entries must be sorted by (path, const)")
+    return exempted
+
+
+def _load_json(path: pathlib.Path, rel: str, problems: list[str]) -> dict | None:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        problems.append(f"{rel}: invalid JSON: {e}")
+        return None
+
+
+def check_repository(root: pathlib.Path) -> tuple[list[str], str]:
+    """Run all G5 bound-constant checks on `root`; return `(problems, summary_line)`."""
+    problems: list[str] = []
+    discovered, all_consts = discover_constants(root)
+    if not discovered:
+        return [f"no numeric constants discovered under {', '.join(SCAN_ROOTS)}"], ""
+
+    missing = [
+        rel for rel in (CONTRACTS_TEST_REL, CONTRACTS_JSON_REL, EXEMPTIONS_JSON_REL)
+        if not (root / rel).is_file()
+    ]
+    if missing:
+        return [f"missing required file: {rel}" for rel in missing], ""
+
+    nc_text = strip_comments_and_strings((root / CONTRACTS_TEST_REL).read_text(encoding="utf-8"), preserve_strings=True)
+    nc_entries = [(cid, " ".join(rp.split())) for cid, rp in _NC_RE.findall(nc_text)]
+    if not nc_entries:
+        problems.append(f"{CONTRACTS_TEST_REL} declared 0 nc! entries")
+
+    contracts_doc = _load_json(root / CONTRACTS_JSON_REL, CONTRACTS_JSON_REL, problems)
+    ex_doc = _load_json(root / EXEMPTIONS_JSON_REL, EXEMPTIONS_JSON_REL, problems)
+    if contracts_doc is None or ex_doc is None:
+        return problems, ""
+
+    _check_contract_ids(contracts_doc, nc_entries, problems)
+    contracted = _resolve_contracts(root, nc_entries, all_consts, problems)
+    exempted = _validate_exemptions(ex_doc, discovered, contracted, problems)
+
+    for rel, name in sorted(discovered - set(contracted) - exempted):
+        problems.append(
+            f"uncovered bound constant {rel}:{name}: add nc!(..., ...) to {CONTRACTS_TEST_REL} "
+            f"+ {CONTRACTS_JSON_REL}, or record an exemption in {EXEMPTIONS_JSON_REL}"
+        )
+
+    summary = (
+        f"ok   {len(discovered)} numeric constants checked "
+        f"({len(set(contracted) & discovered)} contracted, {len(exempted)} exempted, 0 uncovered)"
+    )
+    return problems, summary
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=pathlib.Path, default=pathlib.Path(__file__).resolve().parents[1])
+    args = parser.parse_args(argv)
+    problems, summary = check_repository(args.root.resolve())
+    if problems:
+        for p in problems:
+            print(f"FAIL {p}", file=sys.stderr)
+        return 1
+    print(summary)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

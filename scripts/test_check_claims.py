@@ -204,5 +204,15 @@ class Attached(unittest.TestCase):
         self.assertIn('advancing_never_wraps', names)
 
 
+class NumericContracts(unittest.TestCase):
+    def test_numeric_contract_coverage_suite(self):
+        nc_spec = importlib.util.spec_from_file_location('test_check_numeric_contracts', HERE / 'test_check_numeric_contracts.py')
+        nc_mod = importlib.util.module_from_spec(nc_spec)
+        nc_spec.loader.exec_module(nc_mod)
+        suite = unittest.defaultTestLoader.loadTestsFromModule(nc_mod)
+        result = unittest.TextTestRunner(verbosity=0, failfast=False).run(suite)
+        self.assertTrue(result.wasSuccessful(), f'{result.failures} {result.errors}')
+
+
 if __name__ == '__main__':
     unittest.main()
