@@ -180,6 +180,15 @@ for p in $(echo "$live_spans" | grep -oxE '(bench|scripts|deploy|demo|docs|commo
     [ $gone = 1 ] || bad "path $p is cited but does not exist"
 done
 
+nc_status=0
+nc_out=$(python3 scripts/check-numeric-contracts.py 2>&1) || nc_status=$?
+if [ "$nc_status" != 0 ]; then
+    [ -n "$nc_out" ] || bad "the numeric contracts checker exited $nc_status without output"
+    while IFS= read -r line; do
+        [ -n "$line" ] && bad "${line#FAIL }"
+    done <<<"$nc_out"
+fi
+
 total=$((n_tests + n_metrics + n_flags + n_adrs + n_paths))
 [ "$total" -gt 0 ] || { echo "FAIL nothing cited was found: the check has nothing to check"; exit 1; }
 [ $fail = 0 ] && echo "ok   $n_tests tests, $n_metrics metrics, $n_flags flags, $n_adrs ADRs, $n_paths paths cited, all exist"
