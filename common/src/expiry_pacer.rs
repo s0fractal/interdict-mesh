@@ -36,9 +36,7 @@ impl<T: Eq + Hash + Clone> SettlePacer<T> {
     pub fn enqueue(&mut self, item: T) -> bool {
         if self.queued.insert(item.clone()) {
             self.queue.push_back(item);
-            if self.queued.len() > self.high_water {
-                self.high_water = self.queued.len();
-            }
+            self.high_water = self.high_water.max(self.queued.len());
             true
         } else {
             false
