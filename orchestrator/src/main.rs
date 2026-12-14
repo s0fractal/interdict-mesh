@@ -2524,6 +2524,10 @@ async fn main() -> Result<(), anyhow::Error> {
                         table.event_memory();
                     snapshot.detector_retractions = table.detector_retractions();
                     snapshot.peer_retraction_overflow = table.peer_retraction_overflow();
+                    (snapshot.retraction_records_own, snapshot.retraction_records_peer) =
+                        table.retraction_records_by_scope();
+                    snapshot.lease_records = table.lease_records();
+                    snapshot.settle_backlog = table.settle_backlog();
                     snapshot.detections = detections::rows();
                     snapshot.peer_claims = detections::peer_rows();
                     (snapshot.strikes_remembered, snapshot.strikes_evicted) =

@@ -320,7 +320,10 @@ A detector with its own decision lifecycle can also send (ADR-0019):
   `interdict_detector_retractions_total{result}` counts the answers.
   A peer's retractions keep their records only below `MAX_PEER_RETRACTIONS` (ADR-0025, amendment
   2026-12-07), so this node's own retractions always have `OWN_RESERVE` records of room;
-  `interdict_mesh_retractions_unrecorded_total{effect}` counts a peer's retractions past it.
+  `interdict_mesh_retractions_unrecorded_total{effect}` counts a peer's retractions past it,
+  `interdict_mesh_retraction_records{scope="own"|"peer"}` reports the live retained retraction
+  records per scope, `interdict_mesh_lease_records` reports retained peer-claim lease bounds,
+  and `interdict_mesh_settle_backlog` reports targets waiting in the bounded settle pacer queue.
 
 ## Local control socket and protected addresses
 
