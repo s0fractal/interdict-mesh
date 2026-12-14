@@ -182,10 +182,10 @@ done
 
 nc_status=0
 nc_out=$(python3 scripts/check-numeric-contracts.py 2>&1) || nc_status=$?
-if [ "$nc_status" != 0 ]; then
-    [ -n "$nc_out" ] || bad "the numeric contracts checker exited $nc_status without output"
+if [[ "$nc_status" != 0 ]]; then
+    [[ -n "$nc_out" ]] || bad "the numeric contracts checker exited $nc_status without output"
     while IFS= read -r line; do
-        [ -n "$line" ] && bad "${line#FAIL }"
+        [[ -n "$line" ]] && bad "${line#FAIL }"
     done <<<"$nc_out"
 fi
 

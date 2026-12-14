@@ -40,19 +40,47 @@ VALID_CATEGORIES = frozenset({
     "internal-heuristic",
 })
 
-_CFG_TEST_RE = re.compile(
-    r"#\[\s*cfg\s*\(\s*(?:test|kani|all\([^)]*\b(?:test|kani)\b[^)]*\))\s*\)\s*\]"
-)
-_CONST_RE = re.compile(r"\bconst\s+([A-Z][A-Z0-9_]*)\s*:\s*([^=;]+?)\s*=")
-_NC_RE = re.compile(r'nc!\(\s*"([^"]+)"\s*,\s*([^)]+)\s*\)')
+_CFG_ATTR_RE = re.compile(r"#\[[ \t]*cfg[ \t]*\(([^)]*)\)[ \t]*\]")
+_CFG_TOKEN_RE = re.compile(r"\b(?:test|kani)\b")
+_CONST_RE = re.compile(r"\bconst[ \t]+([A-Z][A-Z0-9_]*)[ \t]*:[ \t]*([A-Za-z0-9_:]+)[ \t]*=")
+_NC_RE = re.compile(r'nc!\([ \t\r\n]*"([^"]+)"[ \t\r\n]*,[ \t\r\n]*([^)]+?)[ \t\r\n]*\)')
+
+
+def _skip_line_comment(src: str, i: int) -> tuple[int, str]:
+    start = i
+    n = len(src)
+    while i < n and src[i] != "\n":
+        i += 1
+    return i, " " * (i - start)
+
+
+def _skip_block_comment(src: str, i: int) -> tuple[int, list[str]]:
+    depth = 1
+    out = [" ", " "]
+    i += 2
+    n = len(src)
+    while i < n and depth > 0:
+        pair = src[i:i + 2]
+        if pair == "/*":
+            depth += 1
+            out.extend((" ", " "))
+            i += 2
+        elif pair == "*/":
+            depth -= 1
+            out.extend((" ", " "))
+            i += 2
+        else:
+            out.append("\n" if src[i] == "\n" else " ")
+            i += 1
+    return i, out
 
 
 def _skip_raw_string(src: str, i: int) -> tuple[bool, int, str]:
     n = len(src)
     c = src[i]
-    if c not in ("r", "b"):
+    if c == "b" and src[i:i + 2] != "br":
         return False, i, ""
-    if c == "b" and not (i + 1 < n and src[i + 1] == "r"):
+    if c not in ("r", "b"):
         return False, i, ""
     j = i + (2 if c == "b" else 1)
     hashes = 0
@@ -74,17 +102,56 @@ def _skip_raw_string(src: str, i: int) -> tuple[bool, int, str]:
     return True, j, "".join(chunk)
 
 
-def _skip_quoted_string(src: str, i: int) -> int:
+def _skip_quoted_string(src: str, i: int) -> tuple[int, str]:
+    is_byte = src[i] == "b"
+    start = i + (1 if is_byte else 0)
+    pos = start + 1
     n = len(src)
-    i += 1
-    while i < n:
-        if src[i] == "\\":
-            i += 2
-        elif src[i] == '"':
-            return i + 1
+    while pos < n:
+        if src[pos] == "\\":
+            pos += 2
+        elif src[pos] == '"':
+            pos += 1
+            break
         else:
-            i += 1
-    return i
+            pos += 1
+    inner = "".join("\n" if ch == "\n" else " " for ch in src[start + 1:max(start + 1, pos - 1)])
+    prefix = " " if is_byte else ""
+    return pos, f'{prefix}"{inner}"'
+
+
+def _skip_char_literal(src: str, i: int) -> tuple[bool, int, str]:
+    n = len(src)
+    if src[i] != "'" or i + 1 >= n:
+        return False, i, ""
+    if src[i + 1] == "\\":
+        k = i + 2
+        while k < n and src[k] not in ("'", "\n") and k - i < 12:
+            k += 1
+        if k < n and src[k] == "'":
+            return True, k + 1, " " * (k + 1 - i)
+        return False, i, ""
+    if i + 2 < n and src[i + 2] == "'":
+        return True, i + 3, "   "
+    return False, i, ""
+
+
+def _lex_step(src: str, i: int, preserve_strings: bool) -> tuple[int, str]:
+    if src[i:i + 2] == "//":
+        return _skip_line_comment(src, i)
+    if src[i:i + 2] == "/*":
+        pos, chunk = _skip_block_comment(src, i)
+        return pos, "".join(chunk)
+    if not preserve_strings:
+        matched, nxt, raw = _skip_raw_string(src, i)
+        if matched:
+            return nxt, raw
+        if src[i] == '"' or src[i:i + 2] == 'b"':
+            return _skip_quoted_string(src, i)
+        matched_c, nxt_c, char_blank = _skip_char_literal(src, i)
+        if matched_c:
+            return nxt_c, char_blank
+    return i + 1, src[i]
 
 
 def strip_comments_and_strings(src: str, preserve_strings: bool = False) -> str:
@@ -93,59 +160,45 @@ def strip_comments_and_strings(src: str, preserve_strings: bool = False) -> str:
     i = 0
     n = len(src)
     while i < n:
-        c = src[i]
-        if c == "/" and i + 1 < n and src[i + 1] == "/":
-            while i < n and src[i] != "\n":
-                out.append(" ")
-                i += 1
-            continue
-        if c == "/" and i + 1 < n and src[i + 1] == "*":
-            depth = 1
-            out.extend((" ", " "))
-            i += 2
-            while i < n and depth > 0:
-                if src[i] == "/" and i + 1 < n and src[i + 1] == "*":
-                    depth += 1
-                    out.extend((" ", " "))
-                    i += 2
-                elif src[i] == "*" and i + 1 < n and src[i + 1] == "/":
-                    depth -= 1
-                    out.extend((" ", " "))
-                    i += 2
-                else:
-                    out.append("\n" if src[i] == "\n" else " ")
-                    i += 1
-            continue
-        if not preserve_strings:
-            matched, nxt, chunk = _skip_raw_string(src, i)
-            if matched:
-                out.append(chunk)
-                i = nxt
-                continue
-            if c == '"' or (c == "b" and i + 1 < n and src[i + 1] == '"'):
-                start = i + (1 if c == "b" else 0)
-                end = _skip_quoted_string(src, start)
-                if c == "b":
-                    out.append(" ")
-                out.append('"' + "".join("\n" if ch == "\n" else " " for ch in src[start + 1:max(start + 1, end - 1)]) + '"')
-                i = end
-                continue
-            if c == "'" and i + 1 < n:
-                if src[i + 1] == "\\":
-                    k = i + 2
-                    while k < n and src[k] not in ("'", "\n") and k - i < 12:
-                        k += 1
-                    if k < n and src[k] == "'":
-                        out.extend([" "] * (k - i + 1))
-                        i = k + 1
-                        continue
-                elif i + 2 < n and src[i + 2] == "'":
-                    out.extend((" ", " ", " "))
-                    i += 3
-                    continue
-        out.append(c)
-        i += 1
+        i, piece = _lex_step(src, i, preserve_strings)
+        out.append(piece)
     return "".join(out)
+
+
+def _skip_attr_brackets(code: str, j: int) -> int:
+    b = 0
+    n = len(code)
+    while j < n:
+        if code[j] == "[":
+            b += 1
+        elif code[j] == "]":
+            b -= 1
+            if b == 0:
+                return j + 1
+        j += 1
+    return j
+
+
+def _skip_cfg_item(code: str, j: int) -> int:
+    depth = 0
+    in_item = False
+    n = len(code)
+    while j < n:
+        ch = code[j]
+        if not in_item and code[j:j + 2] == "#[":
+            j = _skip_attr_brackets(code, j)
+            continue
+        if ch == "{":
+            depth += 1
+            in_item = True
+        elif ch == "}":
+            depth -= 1
+            if depth == 0 and in_item:
+                return j + 1
+        elif ch == ";" and depth == 0:
+            return j + 1
+        j += 1
+    return j
 
 
 def strip_cfg_test_items(code: str) -> str:
@@ -154,43 +207,23 @@ def strip_cfg_test_items(code: str) -> str:
     i = 0
     n = len(code)
     while i < n:
-        m = _CFG_TEST_RE.match(code, i)
-        if not m:
-            out.append(code[i])
-            i += 1
+        m = _CFG_ATTR_RE.match(code, i)
+        if m and _CFG_TOKEN_RE.search(m.group(1)):
+            j = _skip_cfg_item(code, m.end())
+            out.append("\n" * code[i:j].count("\n"))
+            i = j
             continue
-        j = m.end()
-        depth = 0
-        in_item = False
-        while j < n:
-            ch = code[j]
-            if not in_item and code[j:j + 2] == "#[":
-                b = 0
-                while j < n:
-                    if code[j] == "[":
-                        b += 1
-                    elif code[j] == "]":
-                        b -= 1
-                        if b == 0:
-                            j += 1
-                            break
-                    j += 1
-                continue
-            if ch == "{":
-                depth += 1
-                in_item = True
-            elif ch == "}":
-                depth -= 1
-                if depth == 0 and in_item:
-                    j += 1
-                    break
-            elif ch == ";" and depth == 0:
-                j += 1
-                break
-            j += 1
-        out.append("\n" * code[i:j].count("\n"))
-        i = j
+        out.append(code[i])
+        i += 1
     return "".join(out)
+
+
+def _extract_consts(code: str, rel: str, target: set[tuple[str, str]]) -> None:
+    for m in _CONST_RE.finditer(code):
+        name = m.group(1)
+        ty = " ".join(m.group(2).split())
+        if ty in SCALAR_TYPES:
+            target.add((rel, name))
 
 
 def discover_constants(root: pathlib.Path) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
@@ -206,17 +239,8 @@ def discover_constants(root: pathlib.Path) -> tuple[set[tuple[str, str]], set[tu
             if rel.endswith("_tests.rs"):
                 continue
             code = strip_comments_and_strings(path.read_text(encoding="utf-8"))
-            for m in _CONST_RE.finditer(code):
-                name = m.group(1)
-                ty = " ".join(m.group(2).split())
-                if ty in SCALAR_TYPES:
-                    all_consts.add((rel, name))
-            cleaned = strip_cfg_test_items(code)
-            for m in _CONST_RE.finditer(cleaned):
-                name = m.group(1)
-                ty = " ".join(m.group(2).split())
-                if ty in SCALAR_TYPES:
-                    non_test.add((rel, name))
+            _extract_consts(code, rel, all_consts)
+            _extract_consts(strip_cfg_test_items(code), rel, non_test)
     return non_test, all_consts
 
 
@@ -224,63 +248,42 @@ def _super_parents(root: pathlib.Path) -> list[str]:
     parents = []
     for rel in ("orchestrator/src/main.rs", "orchestrator/src/lib.rs"):
         p = root / rel
-        if p.is_file() and re.search(r"\bmod\s+numeric_contracts_tests\s*;", p.read_text(encoding="utf-8")):
+        if p.is_file() and re.search(r"\bmod[ \t]+numeric_contracts_tests[ \t]*;", p.read_text(encoding="utf-8")):
             parents.append(rel)
     return parents
 
 
-def _resolve_nc_path(root: pathlib.Path, rust_path: str, discovered: set[tuple[str, str]],
+def _nc_candidate_paths(mod_parts: list[str], super_files: list[str]) -> list[str]:
+    if mod_parts == ["common"]:
+        return ["common/src/lib.rs"]
+    if len(mod_parts) == 2 and mod_parts[0] == "common":
+        return [f"common/src/{mod_parts[1]}.rs", f"common/src/{mod_parts[1]}/mod.rs"]
+    if mod_parts == ["super"]:
+        return super_files
+    if mod_parts[0] in ("crate", "orchestrator"):
+        sub = mod_parts[1:]
+        if not sub:
+            return ["orchestrator/src/main.rs", "orchestrator/src/lib.rs"]
+        joined = "/".join(sub)
+        return [f"orchestrator/src/{joined}.rs", f"orchestrator/src/{joined}/mod.rs"]
+    return []
+
+
+def _resolve_nc_path(rust_path: str, discovered: set[tuple[str, str]],
                      super_files: list[str]) -> tuple[tuple[str, str] | None, str | None]:
     parts = [p.strip() for p in " ".join(rust_path.split()).split("::") if p.strip()]
     if len(parts) < 2:
         return None, f"malformed path {rust_path!r}"
     ident = parts[-1]
-    mod_parts = parts[:-1]
-    candidates: list[str] = []
-    if mod_parts == ["common"]:
-        candidates = ["common/src/lib.rs"]
-    elif len(mod_parts) == 2 and mod_parts[0] == "common":
-        candidates = [f"common/src/{mod_parts[1]}.rs", f"common/src/{mod_parts[1]}/mod.rs"]
-    elif mod_parts == ["super"]:
-        candidates = super_files
-    elif mod_parts[0] in ("crate", "orchestrator"):
-        sub = mod_parts[1:]
-        if not sub:
-            candidates = ["orchestrator/src/main.rs", "orchestrator/src/lib.rs"]
-        else:
-            joined = "/".join(sub)
-            candidates = [f"orchestrator/src/{joined}.rs", f"orchestrator/src/{joined}/mod.rs"]
+    candidates = _nc_candidate_paths(parts[:-1], super_files)
     hits = [(cand, ident) for cand in candidates if (cand, ident) in discovered]
     if len(hits) != 1:
         return None, f"path {rust_path!r} resolved to {len(hits)} discovered constants ({hits})"
     return hits[0], None
 
 
-def check_repository(root: pathlib.Path) -> tuple[list[str], str]:
-    """Run all G5 bound-constant checks on `root`; return `(problems, summary_line)`."""
-    problems: list[str] = []
-    discovered, all_consts = discover_constants(root)
-    if not discovered:
-        return [f"no numeric constants discovered under {', '.join(SCAN_ROOTS)}"], ""
-
-    tests_path = root / CONTRACTS_TEST_REL
-    contracts_path = root / CONTRACTS_JSON_REL
-    exemptions_path = root / EXEMPTIONS_JSON_REL
-    for req in (tests_path, contracts_path, exemptions_path):
-        if not req.is_file():
-            problems.append(f"missing required file: {req.relative_to(root).as_posix()}")
-    if problems:
-        return problems, ""
-
-    nc_text = strip_comments_and_strings(tests_path.read_text(encoding="utf-8"), preserve_strings=True)
-    nc_entries = [(cid, " ".join(rp.split())) for cid, rp in _NC_RE.findall(nc_text)]
-    if not nc_entries:
-        problems.append(f"{CONTRACTS_TEST_REL} declared 0 nc! entries")
-
-    try:
-        contracts_doc = json.loads(contracts_path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as e:
-        return [f"{CONTRACTS_JSON_REL}: invalid JSON: {e}"], ""
+def _check_contract_ids(contracts_doc: dict, nc_entries: list[tuple[str, str]],
+                        problems: list[str]) -> None:
     if contracts_doc.get("format") != CONTRACTS_FORMAT:
         problems.append(f"{CONTRACTS_JSON_REL}: unexpected format {contracts_doc.get('format')!r}")
     json_ids = {
@@ -294,60 +297,106 @@ def check_repository(root: pathlib.Path) -> tuple[list[str], str]:
     for cid in sorted(json_ids - rust_ids):
         problems.append(f"contract {cid} in {CONTRACTS_JSON_REL} is missing from {CONTRACTS_TEST_REL}")
 
+
+def _resolve_contracts(root: pathlib.Path, nc_entries: list[tuple[str, str]],
+                       all_consts: set[tuple[str, str]],
+                       problems: list[str]) -> dict[tuple[str, str], str]:
     super_files = _super_parents(root)
     contracted: dict[tuple[str, str], str] = {}
     for cid, rp in nc_entries:
-        target, err = _resolve_nc_path(root, rp, all_consts, super_files)
+        target, err = _resolve_nc_path(rp, all_consts, super_files)
         if err:
             problems.append(f"nc! {cid}: {err}")
-            continue
-        if target in contracted:
+        elif target in contracted:
             problems.append(f"duplicate nc! mapping for {target[0]}:{target[1]} ({contracted[target]} and {cid})")
-            continue
-        contracted[target] = cid
+        else:
+            contracted[target] = cid
+    return contracted
 
-    try:
-        ex_doc = json.loads(exemptions_path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as e:
-        return problems + [f"{EXEMPTIONS_JSON_REL}: invalid JSON: {e}"], ""
+
+def _validate_exemption_entry(idx: int, entry: object, discovered: set[tuple[str, str]],
+                              contracted: dict[tuple[str, str], str],
+                              exempted: set[tuple[str, str]],
+                              order_keys: list[tuple[str, str]],
+                              problems: list[str]) -> None:
+    if not isinstance(entry, dict):
+        problems.append(f"{EXEMPTIONS_JSON_REL}[{idx}]: entry must be an object")
+        return
+    rel, name = entry.get("path"), entry.get("const")
+    if not isinstance(rel, str) or not isinstance(name, str) or not rel or not name:
+        problems.append(f"{EXEMPTIONS_JSON_REL}[{idx}]: missing `path` or `const`")
+        return
+    key = (rel, name)
+    order_keys.append(key)
+    if key in exempted:
+        problems.append(f"duplicate exemption for {rel}:{name}")
+    exempted.add(key)
+    cat, reason = entry.get("category"), entry.get("reason")
+    if not isinstance(cat, str) or cat not in VALID_CATEGORIES:
+        problems.append(f"exemption {rel}:{name}: invalid category {cat!r}")
+    if not isinstance(reason, str) or not reason.strip():
+        problems.append(f"exemption {rel}:{name}: empty reason")
+    if key in contracted:
+        problems.append(f"constant {rel}:{name} is both contracted ({contracted[key]}) and exempted")
+    if key not in discovered:
+        problems.append(f"stale exemption {rel}:{name}: constant does not exist")
+
+
+def _validate_exemptions(ex_doc: dict, discovered: set[tuple[str, str]],
+                         contracted: dict[tuple[str, str], str],
+                         problems: list[str]) -> set[tuple[str, str]]:
     if ex_doc.get("format") != EXEMPTIONS_FORMAT:
         problems.append(f"{EXEMPTIONS_JSON_REL}: format must be {EXEMPTIONS_FORMAT!r}")
     raw_exemptions = ex_doc.get("exemptions")
     if not isinstance(raw_exemptions, list):
-        return problems + [f"{EXEMPTIONS_JSON_REL}: `exemptions` must be a list"], ""
-
+        problems.append(f"{EXEMPTIONS_JSON_REL}: `exemptions` must be a list")
+        return set()
     exempted: set[tuple[str, str]] = set()
     order_keys: list[tuple[str, str]] = []
     for idx, entry in enumerate(raw_exemptions):
-        if not isinstance(entry, dict):
-            problems.append(f"{EXEMPTIONS_JSON_REL}[{idx}]: entry must be an object")
-            continue
-        rel = entry.get("path")
-        name = entry.get("const")
-        cat = entry.get("category")
-        reason = entry.get("reason")
-        if not isinstance(rel, str) or not isinstance(name, str) or not rel or not name:
-            problems.append(f"{EXEMPTIONS_JSON_REL}[{idx}]: missing `path` or `const`")
-            continue
-        key = (rel, name)
-        order_keys.append(key)
-        if key in exempted:
-            problems.append(f"duplicate exemption for {rel}:{name}")
-        exempted.add(key)
-        if not isinstance(cat, str) or cat not in VALID_CATEGORIES:
-            problems.append(f"exemption {rel}:{name}: invalid category {cat!r}")
-        if not isinstance(reason, str) or not reason.strip():
-            problems.append(f"exemption {rel}:{name}: empty reason")
-        if key in contracted:
-            problems.append(f"constant {rel}:{name} is both contracted ({contracted[key]}) and exempted")
-        if key not in discovered:
-            problems.append(f"stale exemption {rel}:{name}: constant does not exist")
-
+        _validate_exemption_entry(idx, entry, discovered, contracted, exempted, order_keys, problems)
     if order_keys != sorted(order_keys):
         problems.append(f"{EXEMPTIONS_JSON_REL}: entries must be sorted by (path, const)")
+    return exempted
 
-    uncovered = sorted(discovered - set(contracted) - exempted)
-    for rel, name in uncovered:
+
+def _load_json(path: pathlib.Path, rel: str, problems: list[str]) -> dict | None:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as e:
+        problems.append(f"{rel}: invalid JSON: {e}")
+        return None
+
+
+def check_repository(root: pathlib.Path) -> tuple[list[str], str]:
+    """Run all G5 bound-constant checks on `root`; return `(problems, summary_line)`."""
+    problems: list[str] = []
+    discovered, all_consts = discover_constants(root)
+    if not discovered:
+        return [f"no numeric constants discovered under {', '.join(SCAN_ROOTS)}"], ""
+
+    missing = [
+        rel for rel in (CONTRACTS_TEST_REL, CONTRACTS_JSON_REL, EXEMPTIONS_JSON_REL)
+        if not (root / rel).is_file()
+    ]
+    if missing:
+        return [f"missing required file: {rel}" for rel in missing], ""
+
+    nc_text = strip_comments_and_strings((root / CONTRACTS_TEST_REL).read_text(encoding="utf-8"), preserve_strings=True)
+    nc_entries = [(cid, " ".join(rp.split())) for cid, rp in _NC_RE.findall(nc_text)]
+    if not nc_entries:
+        problems.append(f"{CONTRACTS_TEST_REL} declared 0 nc! entries")
+
+    contracts_doc = _load_json(root / CONTRACTS_JSON_REL, CONTRACTS_JSON_REL, problems)
+    ex_doc = _load_json(root / EXEMPTIONS_JSON_REL, EXEMPTIONS_JSON_REL, problems)
+    if contracts_doc is None or ex_doc is None:
+        return problems, ""
+
+    _check_contract_ids(contracts_doc, nc_entries, problems)
+    contracted = _resolve_contracts(root, nc_entries, all_consts, problems)
+    exempted = _validate_exemptions(ex_doc, discovered, contracted, problems)
+
+    for rel, name in sorted(discovered - set(contracted) - exempted):
         problems.append(
             f"uncovered bound constant {rel}:{name}: add nc!(..., ...) to {CONTRACTS_TEST_REL} "
             f"+ {CONTRACTS_JSON_REL}, or record an exemption in {EXEMPTIONS_JSON_REL}"
