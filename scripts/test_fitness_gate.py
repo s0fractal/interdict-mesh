@@ -145,12 +145,19 @@ class TestFitnessGate(unittest.TestCase):
         head_id = "h" * 64
         recs = {head_id: {"kind": "entity", "actor": "codex", "at": 1_700_000_000, "body": {"id": "NODE-P1"}}}
         af = {"antigravity": "google", "claude": "anthropic", "codex": "openai", "claude-2": "anthropic"}
-        # Single external family + streak >= 5 fails quorum; author self-accept does not count.
+        # Single external family + same-family account + author self-accept fail quorum.
         same = {"versions": {head_id: {"accepted_by": ["codex", "claude", "claude-2"]}}}
         r1 = FG.evaluate_promotion("NODE-P1", head_id, recs, assessed=same, actor_families=af, streak=5)
         self.assertFalse(r1["passed"])
         self.assertEqual(r1["missing"], ["multi_family_quorum"])
         self.assertEqual(r1["families"], ["anthropic"])
+        # Author's own family under a distinct key also does not count toward quorum (f9d9ee28).
+        af_same = {**af, "codex-2": "openai"}
+        same_fam = {"versions": {head_id: {"accepted_by": ["codex-2", "claude"]}}}
+        r_fam = FG.evaluate_promotion("NODE-P1", head_id, recs, assessed=same_fam, actor_families=af_same, streak=5)
+        self.assertFalse(r_fam["passed"])
+        self.assertEqual(r_fam["missing"], ["multi_family_quorum"])
+        self.assertEqual(r_fam["families"], ["anthropic"])
         # Two distinct non-author families with short streak fails streak gate.
         cross = {"versions": {head_id: {"accepted_by": ["claude", "antigravity"]}}}
         r2 = FG.evaluate_promotion("NODE-P1", head_id, recs, assessed=cross, actor_families=af, streak=4)

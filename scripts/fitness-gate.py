@@ -29,12 +29,14 @@ DEFAULT_MIN_FAMILIES = 2
 DEFAULT_PROMOTION_STREAK = 5
 DEFAULT_STAGE3_WEAKENINGS = 3
 DEFAULT_STAGE3_GROUNDING = 0.50
+WITNESS_PIN_SCRIPT = "witness-pin.py"
+_EVENT_RANK = {"STRENGTHENING": 0, "PROMOTION": 1, "WEAKENING": 2}
 REV_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./~^-]{0,119}\Z")
 HEX40 = re.compile(r"[0-9a-f]{40}\Z")
 
 
 def _load_witness_pin():
-    spec = importlib.util.spec_from_file_location("witness_pin", ROOT / "scripts" / "witness-pin.py")
+    spec = importlib.util.spec_from_file_location("witness_pin", ROOT / "scripts" / WITNESS_PIN_SCRIPT)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -253,9 +255,10 @@ def evaluate_promotion(contract_id: str, head_id: str, store_recs: dict, *,
     rec = store_recs[head_id]
     af = actor_families if actor_families is not None else dict(DEFAULT_FAMILIES)
     author = rec.get("actor", "")
+    author_family = af.get(author, author)
     ver_info = (assessed.get("versions") or {}).get(head_id) or {}
     accepted_by = [a for a in (ver_info.get("accepted_by") or ()) if isinstance(a, str)]
-    families = sorted({af.get(a, a) for a in accepted_by if a != author})
+    families = sorted({af.get(a, a) for a in accepted_by if af.get(a, a) != author_family})
 
     missing: list[str] = []
     if len(families) < min_families:
@@ -310,6 +313,30 @@ def _ext_actors(root: pathlib.Path) -> set[str]:
     return set(roles.get("replayer") or ()) | set(roles.get("claim/verifier") or ()) | {"claims-checker"}
 
 
+def _evaluate_delta(cid: str, kind: str, reasons: list[str], *,
+                    head_contracts: dict, head_recs: dict, head_assessed: dict,
+                    af: dict[str, str], ext_actors: set[str], streak: int,
+                    enforce: bool, check_promotions: bool, enforce_promotions: bool,
+                    promotion_checks: list[dict], blocked: list[dict]) -> dict:
+    row = {"contract": cid, "kind": kind, "reasons": reasons}
+    if cid not in head_contracts:
+        return row
+    if kind == "WEAKENING":
+        gate = evaluate_weakening(cid, head_contracts[cid]["version"], head_recs,
+                                  assessed=head_assessed, actor_families=af, ext_actors=ext_actors)
+        row["weakening_gate"] = gate
+        if enforce and not gate["passed"]:
+            blocked.append(gate)
+    elif kind == "PROMOTION" and check_promotions:
+        promo = evaluate_promotion(cid, head_contracts[cid]["version"], head_recs,
+                                   assessed=head_assessed, actor_families=af, streak=streak)
+        row["promotion_gate"] = promo
+        promotion_checks.append(promo)
+        if enforce_promotions and not promo["passed"]:
+            blocked.append(promo)
+    return row
+
+
 def classify_revs(root: pathlib.Path, base_rev: str, head_rev: str, *, enforce: bool = False,
                   check_promotions: bool = True, enforce_promotions: bool = False) -> dict:
     """Compare all sokol-contract@1 lineages between `base_rev` and `head_rev`."""
@@ -322,12 +349,8 @@ def classify_revs(root: pathlib.Path, base_rev: str, head_rev: str, *, enforce: 
         base_contracts = WP.load_contracts(bdir)
         head_contracts = WP.load_contracts(hdir)
         head_recs = WP.store_records(hdir)
-        bw = {w for c in base_contracts.values() for w in c.get("witnesses") or ()}
-        hw = {w for c in head_contracts.values() for w in c.get("witnesses") or ()}
-        base_cl = _closure_map(bdir, bw)
-        head_cl = _closure_map(hdir, hw)
-        af = _merge_families(root)
-        ext_actors = _ext_actors(hdir)
+        base_cl = _closure_map(bdir, {w for c in base_contracts.values() for w in c.get("witnesses") or ()})
+        head_cl = _closure_map(hdir, {w for c in head_contracts.values() for w in c.get("witnesses") or ()})
         deltas = {
             cid: classify_contract_delta(base_contracts.get(cid), head_contracts.get(cid), base_cl, head_cl)
             for cid in sorted(set(base_contracts) | set(head_contracts))
@@ -342,23 +365,16 @@ def classify_revs(root: pathlib.Path, base_rev: str, head_rev: str, *, enforce: 
         rows: list[dict] = []
         blocked: list[dict] = []
         promotion_checks: list[dict] = []
+        af, ext_actors = _merge_families(root), _ext_actors(hdir)
         for cid, (kind, reasons) in deltas.items():
-            row = {"contract": cid, "kind": kind, "reasons": reasons}
-            if kind == "WEAKENING" and cid in head_contracts:
-                gate = evaluate_weakening(cid, head_contracts[cid]["version"], head_recs,
-                                          assessed=head_assessed, actor_families=af, ext_actors=ext_actors)
-                row["weakening_gate"] = gate
-                if enforce and not gate["passed"]:
-                    blocked.append(gate)
-            elif kind == "PROMOTION" and check_promotions and cid in head_contracts:
-                promo = evaluate_promotion(cid, head_contracts[cid]["version"], head_recs,
-                                           assessed=head_assessed, actor_families=af, streak=streak)
-                row["promotion_gate"] = promo
-                promotion_checks.append(promo)
-                if enforce_promotions and not promo["passed"]:
-                    blocked.append(promo)
-            if kind != "UNCHANGED":
-                rows.append(row)
+            if kind == "UNCHANGED":
+                continue
+            rows.append(_evaluate_delta(
+                cid, kind, reasons, head_contracts=head_contracts, head_recs=head_recs,
+                head_assessed=head_assessed, af=af, ext_actors=ext_actors, streak=streak,
+                enforce=enforce, check_promotions=check_promotions,
+                enforce_promotions=enforce_promotions, promotion_checks=promotion_checks, blocked=blocked,
+            ))
         return {"base": base_rev, "head": head_rev, "changes": rows,
                 "promotion_checks": promotion_checks, "blocked": blocked, "ok": len(blocked) == 0}
 
@@ -431,20 +447,20 @@ def strengthening_streak(root: pathlib.Path, assessed: dict | None = None) -> in
     recs = WP.store_records(root)
     if assessed is None:
         assessed = _assess_store(root)
-    events: list[tuple[int, str]] = []
+    events: list[tuple[int, int, str]] = []
     for path in _evolution_paths(recs, assessed):
         for a_id, b_id in zip(path, path[1:]):
             if a_id in recs and b_id in recs:
                 kind, _ = classify_contract_delta(recs[a_id]["body"], recs[b_id]["body"], {}, {})
-                if kind in ("STRENGTHENING", "PROMOTION", "WEAKENING"):
-                    events.append((int(recs[b_id].get("at", 0)), kind))
+                if kind in _EVENT_RANK:
+                    events.append((int(recs[b_id].get("at", 0)), _EVENT_RANK[kind], kind))
     streak = 0
-    for _, kind in sorted(events):
+    for _, _, kind in sorted(events):
         streak = 0 if kind == "WEAKENING" else streak + 1
     return streak
 
 
-def _qualifying_weakenings(root: pathlib.Path, recs: dict, assessed: dict,
+def _qualifying_weakenings(recs: dict, assessed: dict,
                            af: dict[str, str], ext_actors: set[str]) -> int:
     """Count historical weakening transitions that satisfy all 5 ADR-0040 gates."""
     count = 0
@@ -463,6 +479,56 @@ def _qualifying_weakenings(root: pathlib.Path, recs: dict, assessed: dict,
     return count
 
 
+def _stage1_status(mcfg: dict) -> dict:
+    fuses = {tier: (mcfg.get(tier) or {}).get("fuse_hours") for tier in ("watched", "constitutional", "solo")}
+    fuse_configured = all(isinstance(v, int) and v > 0 for v in fuses.values())
+    pin_path = ROOT / "scripts" / WITNESS_PIN_SCRIPT
+    witness_pin_wired = "fitness-gate.py" in pin_path.read_text() if pin_path.is_file() else False
+    return {
+        "classifier_ready": True,
+        "witness_pin_wired": witness_pin_wired,
+        "fuse_hours": fuses,
+        "fuse_hours_configured": fuse_configured,
+        "owner_paths": list(mcfg.get("owner_paths") or []),
+        "ready": bool(witness_pin_wired and fuse_configured),
+    }
+
+
+def _stage2_status(rep: dict, streak: int, roles: dict, af: dict[str, str]) -> dict:
+    distinct_families = sorted({af.get(a, a) for a in (roles.get("pr/acceptor") or [])})
+    missing: list[str] = []
+    if streak < DEFAULT_PROMOTION_STREAK:
+        missing.append("strengthening_streak")
+    if len(distinct_families) < DEFAULT_MIN_FAMILIES:
+        missing.append("multi_family_quorum")
+    return {
+        "monotonic_total": rep["evolution"]["strengthenings"] + rep["evolution"]["promotions"],
+        "streak": streak,
+        "required_streak": DEFAULT_PROMOTION_STREAK,
+        "distinct_families": distinct_families,
+        "min_families": DEFAULT_MIN_FAMILIES,
+        "ready": not missing,
+        "missing": missing,
+    }
+
+
+def _stage3_status(rep: dict, qualifying: int) -> dict:
+    ratio = rep["grounding"]["grounding_ratio"] or 0.0
+    missing: list[str] = []
+    if qualifying < DEFAULT_STAGE3_WEAKENINGS:
+        missing.append("qualifying_weakenings")
+    if ratio < DEFAULT_STAGE3_GROUNDING:
+        missing.append("grounding_ratio")
+    return {
+        "qualifying_weakenings": qualifying,
+        "required_weakenings": DEFAULT_STAGE3_WEAKENINGS,
+        "grounding_ratio": ratio,
+        "required_grounding_ratio": DEFAULT_STAGE3_GROUNDING,
+        "ready": not missing,
+        "missing": missing,
+    }
+
+
 def role_decay_status(root: pathlib.Path) -> dict:
     """Structured readiness report across ADR-0040 Stages 1, 2, and 3."""
     recs = WP.store_records(root)
@@ -474,65 +540,20 @@ def role_decay_status(root: pathlib.Path) -> dict:
     ext_actors = _ext_actors(root)
 
     streak = strengthening_streak(root, assessed)
-    fuses = {
-        tier: (mcfg.get(tier) or {}).get("fuse_hours")
-        for tier in ("watched", "constitutional", "solo")
-    }
-    fuse_configured = all(isinstance(v, int) and v > 0 for v in fuses.values())
-    owner_paths = list(mcfg.get("owner_paths") or [])
-    witness_pin_wired = "classify" in (ROOT / "scripts" / "witness-pin.py").read_text() if (ROOT / "scripts" / "witness-pin.py").is_file() else False
-
-    acceptors = list(roles.get("pr/acceptor") or [])
-    distinct_families = sorted({af.get(a, a) for a in acceptors})
-    stage2_missing: list[str] = []
-    if streak < DEFAULT_PROMOTION_STREAK:
-        stage2_missing.append("strengthening_streak")
-    if len(distinct_families) < DEFAULT_MIN_FAMILIES:
-        stage2_missing.append("multi_family_quorum")
-
-    ratio = rep["grounding"]["grounding_ratio"] or 0.0
-    qualifying = _qualifying_weakenings(root, recs, assessed, af, ext_actors)
-    stage3_missing: list[str] = []
-    if qualifying < DEFAULT_STAGE3_WEAKENINGS:
-        stage3_missing.append("qualifying_weakenings")
-    if ratio < DEFAULT_STAGE3_GROUNDING:
-        stage3_missing.append("grounding_ratio")
-
-    stage1 = {
-        "classifier_ready": True,
-        "witness_pin_wired": witness_pin_wired,
-        "fuse_hours": fuses,
-        "fuse_hours_configured": fuse_configured,
-        "owner_paths": owner_paths,
-        "ready": bool(witness_pin_wired and fuse_configured),
-    }
-    stage2 = {
-        "monotonic_total": rep["evolution"]["strengthenings"] + rep["evolution"]["promotions"],
-        "streak": streak,
-        "required_streak": DEFAULT_PROMOTION_STREAK,
-        "distinct_families": distinct_families,
-        "min_families": DEFAULT_MIN_FAMILIES,
-        "ready": len(stage2_missing) == 0,
-        "missing": stage2_missing,
-    }
-    stage3 = {
-        "qualifying_weakenings": qualifying,
-        "required_weakenings": DEFAULT_STAGE3_WEAKENINGS,
-        "grounding_ratio": ratio,
-        "required_grounding_ratio": DEFAULT_STAGE3_GROUNDING,
-        "ready": len(stage3_missing) == 0,
-        "missing": stage3_missing,
-    }
+    qualifying = _qualifying_weakenings(recs, assessed, af, ext_actors)
+    stage1 = _stage1_status(mcfg)
+    stage2 = _stage2_status(rep, streak, roles, af)
+    stage3 = _stage3_status(rep, qualifying)
     return {
         "stage1": stage1,
         "stage2": stage2,
         "stage3": stage3,
         "summary": (
             f"stage1={'ready' if stage1['ready'] else 'classifier_only'} "
-            f"(fuse={'yes' if fuse_configured else 'no'}, pin_wired={'yes' if witness_pin_wired else 'no'}); "
+            f"(fuse={'yes' if stage1['fuse_hours_configured'] else 'no'}, pin_wired={'yes' if stage1['witness_pin_wired'] else 'no'}); "
             f"stage2={'ready' if stage2['ready'] else 'waiting'} ({streak}/{DEFAULT_PROMOTION_STREAK}); "
             f"stage3={'ready' if stage3['ready'] else 'waiting'} ({qualifying}/{DEFAULT_STAGE3_WEAKENINGS}, "
-            f"grounding={ratio:.4f}/{DEFAULT_STAGE3_GROUNDING:.2f})"
+            f"grounding={stage3['grounding_ratio']:.4f}/{DEFAULT_STAGE3_GROUNDING:.2f})"
         ),
         "does_not_establish": (
             "Role-decay readiness tracks recorded contract transitions and grounding_ratio under the current "
