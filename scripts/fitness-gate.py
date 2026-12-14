@@ -26,6 +26,9 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 DEFAULT_FAMILIES = {"claude": "anthropic", "codex": "openai", "antigravity": "google"}
 DEFAULT_TIMELOCK_HOURS = 72
 DEFAULT_MIN_FAMILIES = 2
+DEFAULT_PROMOTION_STREAK = 5
+DEFAULT_STAGE3_WEAKENINGS = 3
+DEFAULT_STAGE3_GROUNDING = 0.50
 REV_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./~^-]{0,119}\Z")
 HEX40 = re.compile(r"[0-9a-f]{40}\Z")
 
@@ -240,6 +243,38 @@ def evaluate_weakening(contract_id: str, head_id: str, store_recs: dict, *,
     }
 
 
+def evaluate_promotion(contract_id: str, head_id: str, store_recs: dict, *,
+                       assessed: dict,
+                       actor_families: dict[str, str] | None = None,
+                       min_families: int = DEFAULT_MIN_FAMILIES,
+                       streak: int = 0,
+                       min_streak: int = DEFAULT_PROMOTION_STREAK) -> dict:
+    """Evaluate ADR-0040 Stage 2 promotion eligibility: multi-family quorum plus monotonic streak."""
+    rec = store_recs[head_id]
+    af = actor_families if actor_families is not None else dict(DEFAULT_FAMILIES)
+    author = rec.get("actor", "")
+    ver_info = (assessed.get("versions") or {}).get(head_id) or {}
+    accepted_by = [a for a in (ver_info.get("accepted_by") or ()) if isinstance(a, str)]
+    families = sorted({af.get(a, a) for a in accepted_by if a != author})
+
+    missing: list[str] = []
+    if len(families) < min_families:
+        missing.append("multi_family_quorum")
+    if streak < min_streak:
+        missing.append("strengthening_streak")
+
+    return {
+        "contract": contract_id,
+        "version": head_id,
+        "author": author,
+        "passed": len(missing) == 0,
+        "missing": missing,
+        "families": families,
+        "streak": streak,
+        "min_streak": min_streak,
+    }
+
+
 def _resolve_commit_oid(root: pathlib.Path, rev: str) -> str:
     if not isinstance(rev, str) or not REV_PATTERN.fullmatch(rev) or ".." in rev:
         raise ValueError(f"invalid git revision syntax: {rev!r}")
@@ -275,7 +310,8 @@ def _ext_actors(root: pathlib.Path) -> set[str]:
     return set(roles.get("replayer") or ()) | set(roles.get("claim/verifier") or ()) | {"claims-checker"}
 
 
-def classify_revs(root: pathlib.Path, base_rev: str, head_rev: str, *, enforce: bool = False) -> dict:
+def classify_revs(root: pathlib.Path, base_rev: str, head_rev: str, *, enforce: bool = False,
+                  check_promotions: bool = True, enforce_promotions: bool = False) -> dict:
     """Compare all sokol-contract@1 lineages between `base_rev` and `head_rev`."""
     with tempfile.TemporaryDirectory() as td:
         bdir, hdir = pathlib.Path(td) / "base", pathlib.Path(td) / "head"
@@ -292,16 +328,21 @@ def classify_revs(root: pathlib.Path, base_rev: str, head_rev: str, *, enforce: 
         head_cl = _closure_map(hdir, hw)
         af = _merge_families(root)
         ext_actors = _ext_actors(hdir)
+        deltas = {
+            cid: classify_contract_delta(base_contracts.get(cid), head_contracts.get(cid), base_cl, head_cl)
+            for cid in sorted(set(base_contracts) | set(head_contracts))
+        }
         need_assess = any(
-            cid in head_contracts and classify_contract_delta(base_contracts.get(cid), head_contracts.get(cid), base_cl, head_cl)[0] == "WEAKENING"
-            for cid in (set(base_contracts) | set(head_contracts))
+            cid in head_contracts and (kind == "WEAKENING" or (check_promotions and kind == "PROMOTION"))
+            for cid, (kind, _) in deltas.items()
         )
         head_assessed = _assess_store(hdir) if need_assess else {"versions": {}, "challenges": {}}
+        streak = strengthening_streak(hdir, head_assessed) if need_assess and check_promotions else 0
 
         rows: list[dict] = []
         blocked: list[dict] = []
-        for cid in sorted(set(base_contracts) | set(head_contracts)):
-            kind, reasons = classify_contract_delta(base_contracts.get(cid), head_contracts.get(cid), base_cl, head_cl)
+        promotion_checks: list[dict] = []
+        for cid, (kind, reasons) in deltas.items():
             row = {"contract": cid, "kind": kind, "reasons": reasons}
             if kind == "WEAKENING" and cid in head_contracts:
                 gate = evaluate_weakening(cid, head_contracts[cid]["version"], head_recs,
@@ -309,9 +350,17 @@ def classify_revs(root: pathlib.Path, base_rev: str, head_rev: str, *, enforce: 
                 row["weakening_gate"] = gate
                 if enforce and not gate["passed"]:
                     blocked.append(gate)
+            elif kind == "PROMOTION" and check_promotions and cid in head_contracts:
+                promo = evaluate_promotion(cid, head_contracts[cid]["version"], head_recs,
+                                           assessed=head_assessed, actor_families=af, streak=streak)
+                row["promotion_gate"] = promo
+                promotion_checks.append(promo)
+                if enforce_promotions and not promo["passed"]:
+                    blocked.append(promo)
             if kind != "UNCHANGED":
                 rows.append(row)
-        return {"base": base_rev, "head": head_rev, "changes": rows, "blocked": blocked, "ok": len(blocked) == 0}
+        return {"base": base_rev, "head": head_rev, "changes": rows,
+                "promotion_checks": promotion_checks, "blocked": blocked, "ok": len(blocked) == 0}
 
 
 def _contract_acceptors(assessed: dict) -> dict[str, list[str]]:
@@ -377,6 +426,121 @@ def _classify_contracts(contracts: dict, by_target: dict[str, list[str]],
     return stats
 
 
+def strengthening_streak(root: pathlib.Path, assessed: dict | None = None) -> int:
+    """Count non-weakenings (`STRENGTHENING` + `PROMOTION`) after the last `WEAKENING` in the contract evolution log."""
+    recs = WP.store_records(root)
+    if assessed is None:
+        assessed = _assess_store(root)
+    events: list[tuple[int, str]] = []
+    for path in _evolution_paths(recs, assessed):
+        for a_id, b_id in zip(path, path[1:]):
+            if a_id in recs and b_id in recs:
+                kind, _ = classify_contract_delta(recs[a_id]["body"], recs[b_id]["body"], {}, {})
+                if kind in ("STRENGTHENING", "PROMOTION", "WEAKENING"):
+                    events.append((int(recs[b_id].get("at", 0)), kind))
+    streak = 0
+    for _, kind in sorted(events):
+        streak = 0 if kind == "WEAKENING" else streak + 1
+    return streak
+
+
+def _qualifying_weakenings(root: pathlib.Path, recs: dict, assessed: dict,
+                           af: dict[str, str], ext_actors: set[str]) -> int:
+    """Count historical weakening transitions that satisfy all 5 ADR-0040 gates."""
+    count = 0
+    for path in _evolution_paths(recs, assessed):
+        for a_id, b_id in zip(path, path[1:]):
+            if a_id not in recs or b_id not in recs:
+                continue
+            kind, _ = classify_contract_delta(recs[a_id]["body"], recs[b_id]["body"], {}, {})
+            if kind != "WEAKENING":
+                continue
+            cid = str((recs[b_id].get("body") or {}).get("id") or "?")
+            res = evaluate_weakening(cid, b_id, recs, assessed=assessed,
+                                     actor_families=af, ext_actors=ext_actors)
+            if res["passed"]:
+                count += 1
+    return count
+
+
+def role_decay_status(root: pathlib.Path) -> dict:
+    """Structured readiness report across ADR-0040 Stages 1, 2, and 3."""
+    recs = WP.store_records(root)
+    assessed = _assess_store(root)
+    rep = grounding_report(root)
+    mcfg = _load_json_if(root / ".warrant" / "merge.json")
+    af = _merge_families(root)
+    roles = (_load_json_if(root / ".warrant" / "v3.json").get("profile") or {}).get("roles") or {}
+    ext_actors = _ext_actors(root)
+
+    streak = strengthening_streak(root, assessed)
+    fuses = {
+        tier: (mcfg.get(tier) or {}).get("fuse_hours")
+        for tier in ("watched", "constitutional", "solo")
+    }
+    fuse_configured = all(isinstance(v, int) and v > 0 for v in fuses.values())
+    owner_paths = list(mcfg.get("owner_paths") or [])
+    witness_pin_wired = "classify" in (ROOT / "scripts" / "witness-pin.py").read_text() if (ROOT / "scripts" / "witness-pin.py").is_file() else False
+
+    acceptors = list(roles.get("pr/acceptor") or [])
+    distinct_families = sorted({af.get(a, a) for a in acceptors})
+    stage2_missing: list[str] = []
+    if streak < DEFAULT_PROMOTION_STREAK:
+        stage2_missing.append("strengthening_streak")
+    if len(distinct_families) < DEFAULT_MIN_FAMILIES:
+        stage2_missing.append("multi_family_quorum")
+
+    ratio = rep["grounding"]["grounding_ratio"] or 0.0
+    qualifying = _qualifying_weakenings(root, recs, assessed, af, ext_actors)
+    stage3_missing: list[str] = []
+    if qualifying < DEFAULT_STAGE3_WEAKENINGS:
+        stage3_missing.append("qualifying_weakenings")
+    if ratio < DEFAULT_STAGE3_GROUNDING:
+        stage3_missing.append("grounding_ratio")
+
+    stage1 = {
+        "classifier_ready": True,
+        "witness_pin_wired": witness_pin_wired,
+        "fuse_hours": fuses,
+        "fuse_hours_configured": fuse_configured,
+        "owner_paths": owner_paths,
+        "ready": bool(witness_pin_wired and fuse_configured),
+    }
+    stage2 = {
+        "monotonic_total": rep["evolution"]["strengthenings"] + rep["evolution"]["promotions"],
+        "streak": streak,
+        "required_streak": DEFAULT_PROMOTION_STREAK,
+        "distinct_families": distinct_families,
+        "min_families": DEFAULT_MIN_FAMILIES,
+        "ready": len(stage2_missing) == 0,
+        "missing": stage2_missing,
+    }
+    stage3 = {
+        "qualifying_weakenings": qualifying,
+        "required_weakenings": DEFAULT_STAGE3_WEAKENINGS,
+        "grounding_ratio": ratio,
+        "required_grounding_ratio": DEFAULT_STAGE3_GROUNDING,
+        "ready": len(stage3_missing) == 0,
+        "missing": stage3_missing,
+    }
+    return {
+        "stage1": stage1,
+        "stage2": stage2,
+        "stage3": stage3,
+        "summary": (
+            f"stage1={'ready' if stage1['ready'] else 'classifier_only'} "
+            f"(fuse={'yes' if fuse_configured else 'no'}, pin_wired={'yes' if witness_pin_wired else 'no'}); "
+            f"stage2={'ready' if stage2['ready'] else 'waiting'} ({streak}/{DEFAULT_PROMOTION_STREAK}); "
+            f"stage3={'ready' if stage3['ready'] else 'waiting'} ({qualifying}/{DEFAULT_STAGE3_WEAKENINGS}, "
+            f"grounding={ratio:.4f}/{DEFAULT_STAGE3_GROUNDING:.2f})"
+        ),
+        "does_not_establish": (
+            "Role-decay readiness tracks recorded contract transitions and grounding_ratio under the current "
+            "store; constitutional adoption still requires owner merge-gate activation (ADR-0040)."
+        ),
+    }
+
+
 def grounding_report(root: pathlib.Path) -> dict:
     """Audit standing contracts, external grounding ratio, model-family diversity, and role-decay stages."""
     recs = WP.store_records(root)
@@ -435,11 +599,19 @@ def main(argv: list[str] | None = None) -> int:
     cl.add_argument("--json", action="store_true")
     rp = sub.add_parser("report")
     rp.add_argument("--json", action="store_true")
+    rd = sub.add_parser("role-decay")
+    rd.add_argument("--json", action="store_true")
+    cl.add_argument("--enforce-promotions", action="store_true")
     args = ap.parse_args(argv)
     if args.cmd == "report":
         _print_report(grounding_report(ROOT), args.json)
         return 0
-    res = classify_revs(ROOT, args.base, args.head, enforce=args.enforce)
+    if args.cmd == "role-decay":
+        st = role_decay_status(ROOT)
+        print(json.dumps(st, indent=2, sort_keys=True) if args.json else st["summary"])
+        return 0
+    res = classify_revs(ROOT, args.base, args.head, enforce=args.enforce,
+                        enforce_promotions=args.enforce_promotions)
     print(json.dumps(res, indent=2, sort_keys=True) if args.json else
           "\n".join(f"{r['kind']:14s} {r['contract']} ({','.join(r['reasons'])})" for r in res["changes"]))
     return 0 if res["ok"] else 1
