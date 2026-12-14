@@ -141,6 +141,49 @@ class TestFitnessGate(unittest.TestCase):
         self.assertEqual(rep["role_decay"]["stage1_mechanical_strengthening"]["status"], "classifier_only")
         self.assertFalse(rep["role_decay"]["stage1_mechanical_strengthening"]["wired"])
 
+    def test_evaluate_promotion_requires_multi_family_and_streak(self):
+        head_id = "h" * 64
+        recs = {head_id: {"kind": "entity", "actor": "codex", "at": 1_700_000_000, "body": {"id": "NODE-P1"}}}
+        af = {"antigravity": "google", "claude": "anthropic", "codex": "openai", "claude-2": "anthropic"}
+        # Single external family + same-family account + author self-accept fail quorum.
+        same = {"versions": {head_id: {"accepted_by": ["codex", "claude", "claude-2"]}}}
+        r1 = FG.evaluate_promotion("NODE-P1", head_id, recs, assessed=same, actor_families=af, streak=5)
+        self.assertFalse(r1["passed"])
+        self.assertEqual(r1["missing"], ["multi_family_quorum"])
+        self.assertEqual(r1["families"], ["anthropic"])
+        # Author's own family under a distinct key also does not count toward quorum (f9d9ee28).
+        af_same = {**af, "codex-2": "openai"}
+        same_fam = {"versions": {head_id: {"accepted_by": ["codex-2", "claude"]}}}
+        r_fam = FG.evaluate_promotion("NODE-P1", head_id, recs, assessed=same_fam, actor_families=af_same, streak=5)
+        self.assertFalse(r_fam["passed"])
+        self.assertEqual(r_fam["missing"], ["multi_family_quorum"])
+        self.assertEqual(r_fam["families"], ["anthropic"])
+        # Two distinct non-author families with short streak fails streak gate.
+        cross = {"versions": {head_id: {"accepted_by": ["claude", "antigravity"]}}}
+        r2 = FG.evaluate_promotion("NODE-P1", head_id, recs, assessed=cross, actor_families=af, streak=4)
+        self.assertFalse(r2["passed"])
+        self.assertEqual(r2["missing"], ["strengthening_streak"])
+        # Both quorum + streak pass cleanly.
+        r3 = FG.evaluate_promotion("NODE-P1", head_id, recs, assessed=cross, actor_families=af, streak=5)
+        self.assertTrue(r3["passed"])
+        self.assertEqual(r3["families"], ["anthropic", "google"])
+
+    def test_live_role_decay_status_and_cli(self):
+        import json
+        import subprocess
+        import sys
+        st = FG.role_decay_status(ROOT)
+        self.assertIn("stage1", st)
+        self.assertIn("stage2", st)
+        self.assertIn("stage3", st)
+        self.assertTrue(st["stage1"]["classifier_ready"])
+        self.assertEqual(st["stage2"]["required_streak"], 5)
+        self.assertEqual(st["stage3"]["required_grounding_ratio"], 0.50)
+        proc = subprocess.run([sys.executable, str(ROOT / "scripts" / "fitness-gate.py"), "role-decay", "--json"],
+                              cwd=ROOT, capture_output=True, text=True, check=True)
+        parsed = json.loads(proc.stdout)
+        self.assertEqual(parsed["summary"], st["summary"])
+
     def test_rev_argument_injection_refused(self):
         for bad in ("--output=/tmp/x", "-f", "main..HEAD", "bad rev"):
             with self.assertRaises(ValueError):
