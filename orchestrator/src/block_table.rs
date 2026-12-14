@@ -2086,6 +2086,23 @@ impl<B: Blocklist> BlockTable<B> {
         self.retraction_counts
     }
 
+    /// Retained retraction records partitioned into `(own, peer)`: a record is `own` if this
+    /// node's operator or node id retracted the claim, else `peer`.
+    pub fn retraction_records_by_scope(&self) -> (usize, usize) {
+        self.retractions.values().fold((0, 0), |(own, peer), r| {
+            if r.operator || r.by_nodes.contains(&self.node_id) {
+                (own + 1, peer)
+            } else {
+                (own, peer + 1)
+            }
+        })
+    }
+
+    /// Retained peer-claim lease bound records.
+    pub fn lease_records(&self) -> usize {
+        self.lease_ends.len()
+    }
+
     /// A decision made on this node. The caller has checked the never-block policy.
     ///
     /// Repeats are coalesced (R26-05): a repeat adds a claim only if it would extend this node's
@@ -2744,7 +2761,6 @@ impl<B: Blocklist> BlockTable<B> {
     }
 
     /// Targets queued by mass expiry waiting to be settled in subsequent ticks.
-    #[cfg(test)]
     pub fn settle_backlog(&self) -> usize {
         self.settle_pacer.len()
     }
@@ -7898,6 +7914,34 @@ mod tests {
         let second = t.tick(end + 20);
         assert_eq!(second.len(), 4);
         assert_eq!(t.settle_backlog(), 0);
+    }
+
+    #[test]
+    fn bounds_gauges_partition_retractions_and_count_leases() {
+        let mut t = table(1, 64);
+        assert_eq!(t.retraction_records_by_scope(), (0, 0));
+        assert_eq!(t.lease_records(), 0);
+        // Operator lift of own detector claim counts under "own" and adds no lease record.
+        t.add_local(ip("203.0.113.10"), ClaimKind::Detector, "own", T0)
+            .unwrap();
+        assert!(t.lift(ip("203.0.113.10"), T0 + S).is_ok());
+        assert_eq!(t.retraction_records_by_scope(), (1, 0));
+        assert_eq!(t.lease_records(), 0);
+        // Detector retraction also counts under "own".
+        signal(&mut t, "crowdsec", "18", "203.0.113.11", T0 + S, None).unwrap();
+        assert!(lifted(&t.retract_detection(
+            "crowdsec",
+            "18",
+            ip("203.0.113.11"),
+            T0 + 2 * S,
+        )));
+        assert_eq!(t.retraction_records_by_scope(), (2, 0));
+        // Peer claim records a lease entry; peer retraction counts under "peer".
+        let pc = peer_claim(2, "203.0.113.20", T0);
+        assert_eq!(t.adopt(pc.clone(), true, T0 + 2 * S), Adoption::Enforced);
+        assert_eq!(t.lease_records(), 1);
+        t.retract(2, &[pc.id()], T0 + 3 * S);
+        assert_eq!(t.retraction_records_by_scope(), (2, 1));
     }
 }
 

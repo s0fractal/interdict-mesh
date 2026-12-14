@@ -45,6 +45,13 @@ pub struct Snapshot {
     /// A peer's retractions with no room for their record, in
     /// `block_table::PEER_RETRACTION_OVERFLOW` order.
     pub peer_retraction_overflow: [u64; crate::block_table::PEER_RETRACTION_OVERFLOW.len()],
+    /// Retained retraction records partitioned by whether this node participates (`own` vs `peer`).
+    pub retraction_records_own: usize,
+    pub retraction_records_peer: usize,
+    /// Retained claim lease records (`lease_ends`).
+    pub lease_records: usize,
+    /// Targets queued in the settle pacer waiting to be reconciled across subsequent ticks.
+    pub settle_backlog: usize,
     /// Block decisions by source and result, `other` last (`detections::rows`).
     pub detections: Vec<(String, [u64; crate::detections::RESULTS.len()])>,
     /// Peer claims by issuer and result, `other` last (`detections::peer_rows`).
@@ -483,6 +490,36 @@ fn render_at(s: &Snapshot, now: Instant) -> String {
             label, n
         );
     }
+    family(
+        &mut out,
+        "interdict_mesh_retraction_records",
+        "gauge",
+        "Retained retraction records by scope: own (operator or this node retracted) vs peer (peers only; capped by MAX_PEER_RETRACTIONS).",
+    );
+    let _ = writeln!(
+        out,
+        "interdict_mesh_retraction_records{{scope=\"own\"}} {}",
+        s.retraction_records_own
+    );
+    let _ = writeln!(
+        out,
+        "interdict_mesh_retraction_records{{scope=\"peer\"}} {}",
+        s.retraction_records_peer
+    );
+    family(
+        &mut out,
+        "interdict_mesh_lease_records",
+        "gauge",
+        "Retained claim lease records tracking peer-claim maximum enforcement ends.",
+    );
+    let _ = writeln!(out, "interdict_mesh_lease_records {}", s.lease_records);
+    family(
+        &mut out,
+        "interdict_mesh_settle_backlog",
+        "gauge",
+        "Targets queued by the settle pacer waiting to be reconciled across ticks.",
+    );
+    let _ = writeln!(out, "interdict_mesh_settle_backlog {}", s.settle_backlog);
     family(
         &mut out,
         "interdict_detections_total",
@@ -1152,6 +1189,10 @@ mod tests {
         snap.drops_by_reason[drop_reason::FRAGMENT_BLOCKED as usize] = 1;
         snap.observed_by_reason[drop_reason::SLOW_PATH_LPM_HIT as usize] = 4;
         snap.observe_only = true;
+        snap.retraction_records_own = 7;
+        snap.retraction_records_peer = 11;
+        snap.lease_records = 13;
+        snap.settle_backlog = 17;
         let text = render(&snap);
 
         assert!(text.contains("interdict_xdp_rx_packets_total 10\n"));
@@ -1184,6 +1225,10 @@ mod tests {
         assert!(text.contains("interdict_blocks_active{family=\"ipv4\"} 2\n"));
         assert!(text.contains("interdict_blocks_capacity 65536\n"));
         assert!(text.contains("interdict_p2p_active_peers 1\n"));
+        assert!(text.contains("interdict_mesh_retraction_records{scope=\"own\"} 7\n"));
+        assert!(text.contains("interdict_mesh_retraction_records{scope=\"peer\"} 11\n"));
+        assert!(text.contains("interdict_mesh_lease_records 13\n"));
+        assert!(text.contains("interdict_mesh_settle_backlog 17\n"));
         // Every sample line belongs to a declared family.
         for line in text.lines().filter(|l| !l.starts_with('#')) {
             let name = line.split(['{', ' ']).next().unwrap();
