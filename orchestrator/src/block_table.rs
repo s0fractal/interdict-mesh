@@ -2744,6 +2744,7 @@ impl<B: Blocklist> BlockTable<B> {
     }
 
     /// Targets queued by mass expiry waiting to be settled in subsequent ticks.
+    #[cfg(test)]
     pub fn settle_backlog(&self) -> usize {
         self.settle_pacer.len()
     }
