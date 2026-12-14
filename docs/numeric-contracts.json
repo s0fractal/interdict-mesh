@@ -532,6 +532,18 @@
           ]
         },
         {
+          "id": "NC-TICK-SETTLES",
+          "unit": "targets",
+          "scope": "touched targets settled per tick by the mass-expiry pacer",
+          "source": "compile-time constant",
+          "promises": "tens of thousands of claims expiring together spread kernel map updates across ticks within S7 without dropping outcomes",
+          "not": "that all expired kernel entries are removed in one single tick under mass expiry",
+          "refs": [
+            "mass_expiry_spreads_kernel_deletes_across_ticks_within_budget",
+            "urgent_operator_lift_bypasses_mass_expiry_backlog"
+          ]
+        },
+        {
           "id": "NC-MESH-FLOORS",
           "unit": "floors",
           "scope": "saved mesh replay floors in one state file",

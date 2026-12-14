@@ -170,6 +170,7 @@ fn constants() -> Vec<(&'static str, &'static str, Value)> {
             "NC-RETRIES-PER-TICK",
             crate::block_table::MAX_RETRIES_PER_TICK
         ),
+        nc!("NC-TICK-SETTLES", crate::block_table::MAX_TICK_SETTLES),
         nc!("NC-MESH-FLOORS", crate::block_table::MAX_MESH_FLOORS),
         nc!("NC-STATE-FILE-BYTES", crate::state_input::MAX_STATE_BYTES),
         nc!("NC-DURABLE-WAIT", crate::state_store::DURABLE_WAIT),

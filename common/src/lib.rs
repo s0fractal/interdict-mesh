@@ -586,6 +586,9 @@ pub mod wire;
 #[cfg(feature = "std")]
 pub mod audit_log;
 
+#[cfg(feature = "std")]
+pub mod expiry_pacer;
+
 #[cfg(test)]
 mod resource_tests {
     use super::*;
