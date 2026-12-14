@@ -43,7 +43,7 @@ VALID_CATEGORIES = frozenset({
 _CFG_ATTR_RE = re.compile(r"#\[[ \t]*cfg[ \t]*\(([^)]*)\)[ \t]*\]")
 _CFG_TOKEN_RE = re.compile(r"\b(?:test|kani)\b")
 _CONST_RE = re.compile(r"\bconst[ \t]+([A-Z][A-Z0-9_]*)[ \t]*:[ \t]*([A-Za-z0-9_:]+)[ \t]*=")
-_NC_RE = re.compile(r'nc!\([ \t\r\n]*"([^"]+)"[ \t\r\n]*,[ \t\r\n]*([^)]+?)[ \t\r\n]*\)')
+_NC_RE = re.compile(r'nc!\([ \t\r\n]*"([^"]+)"[ \t\r\n]*,([^)]+)\)')
 
 
 def _skip_line_comment(src: str, i: int) -> tuple[int, str]:
