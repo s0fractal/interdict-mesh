@@ -5,6 +5,7 @@
     "agent"
    ],
    "contract/author": [
+    "antigravity",
     "claude",
     "codex",
     "sokol-core/files"
