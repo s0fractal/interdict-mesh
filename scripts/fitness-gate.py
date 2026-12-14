@@ -313,27 +313,26 @@ def _ext_actors(root: pathlib.Path) -> set[str]:
     return set(roles.get("replayer") or ()) | set(roles.get("claim/verifier") or ()) | {"claims-checker"}
 
 
-def _evaluate_delta(cid: str, kind: str, reasons: list[str], *,
-                    head_contracts: dict, head_recs: dict, head_assessed: dict,
-                    af: dict[str, str], ext_actors: set[str], streak: int,
-                    enforce: bool, check_promotions: bool, enforce_promotions: bool,
-                    promotion_checks: list[dict], blocked: list[dict]) -> dict:
+def _evaluate_delta(cid: str, kind: str, reasons: list[str], ctx: dict) -> dict:
     row = {"contract": cid, "kind": kind, "reasons": reasons}
+    head_contracts = ctx["head_contracts"]
     if cid not in head_contracts:
         return row
     if kind == "WEAKENING":
-        gate = evaluate_weakening(cid, head_contracts[cid]["version"], head_recs,
-                                  assessed=head_assessed, actor_families=af, ext_actors=ext_actors)
+        gate = evaluate_weakening(cid, head_contracts[cid]["version"], ctx["head_recs"],
+                                  assessed=ctx["head_assessed"], actor_families=ctx["af"],
+                                  ext_actors=ctx["ext_actors"])
         row["weakening_gate"] = gate
-        if enforce and not gate["passed"]:
-            blocked.append(gate)
-    elif kind == "PROMOTION" and check_promotions:
-        promo = evaluate_promotion(cid, head_contracts[cid]["version"], head_recs,
-                                   assessed=head_assessed, actor_families=af, streak=streak)
+        if ctx["enforce"] and not gate["passed"]:
+            ctx["blocked"].append(gate)
+    elif kind == "PROMOTION" and ctx["check_promotions"]:
+        promo = evaluate_promotion(cid, head_contracts[cid]["version"], ctx["head_recs"],
+                                   assessed=ctx["head_assessed"], actor_families=ctx["af"],
+                                   streak=ctx["streak"])
         row["promotion_gate"] = promo
-        promotion_checks.append(promo)
-        if enforce_promotions and not promo["passed"]:
-            blocked.append(promo)
+        ctx["promotion_checks"].append(promo)
+        if ctx["enforce_promotions"] and not promo["passed"]:
+            ctx["blocked"].append(promo)
     return row
 
 
@@ -362,21 +361,22 @@ def classify_revs(root: pathlib.Path, base_rev: str, head_rev: str, *, enforce: 
         head_assessed = _assess_store(hdir) if need_assess else {"versions": {}, "challenges": {}}
         streak = strengthening_streak(hdir, head_assessed) if need_assess and check_promotions else 0
 
-        rows: list[dict] = []
-        blocked: list[dict] = []
-        promotion_checks: list[dict] = []
-        af, ext_actors = _merge_families(root), _ext_actors(hdir)
-        for cid, (kind, reasons) in deltas.items():
-            if kind == "UNCHANGED":
-                continue
-            rows.append(_evaluate_delta(
-                cid, kind, reasons, head_contracts=head_contracts, head_recs=head_recs,
-                head_assessed=head_assessed, af=af, ext_actors=ext_actors, streak=streak,
-                enforce=enforce, check_promotions=check_promotions,
-                enforce_promotions=enforce_promotions, promotion_checks=promotion_checks, blocked=blocked,
-            ))
+        ctx = {
+            "head_contracts": head_contracts,
+            "head_recs": head_recs,
+            "head_assessed": head_assessed,
+            "af": _merge_families(root),
+            "ext_actors": _ext_actors(hdir),
+            "streak": streak,
+            "enforce": enforce,
+            "check_promotions": check_promotions,
+            "enforce_promotions": enforce_promotions,
+            "promotion_checks": [],
+            "blocked": [],
+        }
+        rows = [_evaluate_delta(cid, kind, reasons, ctx) for cid, (kind, reasons) in deltas.items() if kind != "UNCHANGED"]
         return {"base": base_rev, "head": head_rev, "changes": rows,
-                "promotion_checks": promotion_checks, "blocked": blocked, "ok": len(blocked) == 0}
+                "promotion_checks": ctx["promotion_checks"], "blocked": ctx["blocked"], "ok": not ctx["blocked"]}
 
 
 def _contract_acceptors(assessed: dict) -> dict[str, list[str]]:
