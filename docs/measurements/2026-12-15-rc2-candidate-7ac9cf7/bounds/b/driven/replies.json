@@ -1,0 +1,8 @@
+{
+ "OK applied": 102063,
+ "OK lifted": 17686,
+ "OK nothing held": 1,
+ "OK pending": 196862,
+ "OK recorded before its signal": 84630,
+ "OK refused too many known claims": 32
+}
