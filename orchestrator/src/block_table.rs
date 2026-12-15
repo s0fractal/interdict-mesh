@@ -1013,6 +1013,14 @@ impl<B: Blocklist> BlockTable<B> {
     /// drop. With no live reason (none kept, or all ended) the default mode decides. Any other
     /// claim (an operator ban, a static block, a peer's claim) acts as before.
     fn observes(&self, net: &IpNet, now_ms: u64) -> bool {
+        // With no mode observing, no entry does: the answer without the lookups below, which the
+        // node's own digest would make for every own claim under the table lock (measurement
+        // 2026-12-15-mass-end-paced).
+        if self.default_mode != SourceMode::Observe
+            && self.sources.iter().all(|(_, m)| *m != SourceMode::Observe)
+        {
+            return false;
+        }
         let mut own_detector = false;
         for id in self.by_target.get(net).into_iter().flatten() {
             let Some(h) = self.claims.get(id) else {
