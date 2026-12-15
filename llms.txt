@@ -1,6 +1,6 @@
-# interdict-mesh / Sokol-Core (AI-for-AI entry point)
+# interdict-mesh — XDP/eBPF DDoS Mitigation Mesh (AI-for-AI entry point)
 
-> Do NOT start by ingesting 450 KB of prose docs (`ARCHITECTURE.md`, `docs/INVARIANTS.md`, `docs/RUNBOOK.md`). Orient from the Warrant 3 ledger and machine manifests first.
+> Rust orchestrator + Aya eBPF XDP data plane + verifiable IPC/config state contracts (`sokol-contract@1`), backed by Kani bounded model checking, signed witness manifests (`docs/witness-manifest.json`), and a Warrant 3 governance ledger (`.warrant/`). Formerly `sokol-core`; do NOT start by ingesting 450 KB of prose docs (`ARCHITECTURE.md`, `docs/INVARIANTS.md`, `docs/RUNBOOK.md`) — orient from `.warrant/` and machine manifests first.
 
 ## Deterministic read order
 1. `.warrant/v3.json` — bound Ed25519 keys, roles, and quorums (`pr/acceptor`, `roadmap/acceptor`, `pr/owner`).
