@@ -1,0 +1,2 @@
+-rw------- 1 root root 83028459 Dec 15 06:31 /home/s0fractal.guest/runs/mass-end/r5/a/state.json
+-rw------- 1 root root 95829007 Dec 15 06:31 /home/s0fractal.guest/runs/mass-end/r5/b/state.json
