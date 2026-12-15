@@ -7,6 +7,8 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::block_table::{PEER_SHARE_FULL, TOO_MANY_CLAIMS};
+
 /// Lets one line through per `every_ms` and counts the ones it held back.
 pub struct LogGate {
     every_ms: u64,
@@ -46,10 +48,10 @@ impl LogGate {
         }
     }
 
-    /// [`Self::pass`] for a refused claim: only a full table repeats without end, so any other
-    /// reason is always written.
+    /// [`Self::pass`] for a claim refused for want of room (the table or the peer's share is
+    /// full), which repeats for as long as there is none; any other reason is always written.
     pub fn pass_refusal(&self, why: &str, now_ms: u64) -> Option<u64> {
-        if why == crate::block_table::TOO_MANY_CLAIMS {
+        if [TOO_MANY_CLAIMS, PEER_SHARE_FULL].contains(&why) {
             self.pass(now_ms)
         } else {
             Some(0)
@@ -59,7 +61,7 @@ impl LogGate {
 
 #[cfg(test)]
 mod tests {
-    use super::LogGate;
+    use super::{LogGate, PEER_SHARE_FULL, TOO_MANY_CLAIMS};
 
     #[test]
     fn one_line_per_interval_and_the_rest_counted() {
@@ -72,16 +74,16 @@ mod tests {
     }
 
     #[test]
-    fn only_a_full_table_is_held_back() {
-        let full = crate::block_table::TOO_MANY_CLAIMS;
+    fn only_refusals_for_want_of_room_are_held_back() {
         let g = LogGate::new(10_000);
-        assert_eq!(g.pass_refusal(full, 1_000), Some(0));
-        assert_eq!(g.pass_refusal(full, 1_001), None);
+        assert_eq!(g.pass_refusal(TOO_MANY_CLAIMS, 1_000), Some(0));
+        assert_eq!(g.pass_refusal(TOO_MANY_CLAIMS, 1_001), None);
+        assert_eq!(g.pass_refusal(PEER_SHARE_FULL, 1_002), None);
+        assert_eq!(g.pass_refusal("expired", 1_003), Some(0), "always written");
         assert_eq!(
-            g.pass_refusal("protected", 1_002),
-            Some(0),
-            "always written"
+            g.pass_refusal(TOO_MANY_CLAIMS, 11_000),
+            Some(2),
+            "not counted"
         );
-        assert_eq!(g.pass_refusal(full, 11_000), Some(1), "and not counted");
     }
 }
