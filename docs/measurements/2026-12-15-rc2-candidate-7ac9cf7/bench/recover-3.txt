@@ -1,0 +1,15 @@
+[2026-12-15T18:25:52Z INFO  orchestrator] interdictd 0.1.0 (build 7ac9cf795b9d)
+[2026-12-15T18:25:52Z INFO  orchestrator::p2p] [P2P] Generated new node identity key at /tmp/tmp.oHcyLT2KjG/n1/node.key
+[2026-12-15T18:25:52Z INFO  orchestrator] interdictd 0.1.0 (build 7ac9cf795b9d)
+[2026-12-15T18:25:52Z INFO  orchestrator::p2p] [P2P] Generated new node identity key at /tmp/tmp.oHcyLT2KjG/n2/node.key
+[2026-12-15T18:25:52Z INFO  orchestrator] interdictd 0.1.0 (build 7ac9cf795b9d)
+[2026-12-15T18:25:52Z INFO  orchestrator::p2p] [P2P] Generated new node identity key at /tmp/tmp.oHcyLT2KjG/n3/node.key
+# nodes=3 netem='none' host=aarch64 cpus=10 kernel=6.8.0-151-generic
+# full mesh after 2s: 3/3 nodes see 2 peers
+# recover: 30000 signals at node 1, its link held to 8mbit
+# flood done in 10 s; node 1 dropped 56493 urgent broadcasts; control answered 21 times, max 1 ms
+PASS L1 control socket answered within 1000 ms during the flood (max 1 ms)
+PASS L3 all 3 nodes hold node 1's blocks (16384, envelope 16384) 11 s after the flood
+PASS L2 no maintenance tick over 500 ms
+PASS L4 no node has blocks waiting for the kernel map
+PASS L5 no node exited

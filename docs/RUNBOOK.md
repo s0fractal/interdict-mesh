@@ -175,8 +175,8 @@ What to plan with:
   change hands nothing over.
 - **Measured in a two-node mesh, plan 2.2 GiB.** Two nodes driven to their known-claim, event-id,
   strike and support bounds, 16 detector connections each retracting and replacing claims, reached
-  1.50 GB (the measured node) and 1.67 GB (its peer) in 30 minutes, flat over the last ten
-  ([measurement](measurements/2026-12-15-rc2-candidate-579a392/README.md)). The plan keeps about
+  1.59 GB (the measured node) and 1.70 GB (its peer) in 30 minutes, with no rise over the last five
+  ([measurement](measurements/2026-12-15-rc2-candidate-7ac9cf7/README.md)). The plan keeps about
   40 % over that. What is over the tables and the copies lies in malloc arenas: glibc gives each
   thread that allocates its own and keeps there what is freed.
 - **Builds before the copy thread (2026-12-15) hold more.** One thread, `interdict-copy`, makes every

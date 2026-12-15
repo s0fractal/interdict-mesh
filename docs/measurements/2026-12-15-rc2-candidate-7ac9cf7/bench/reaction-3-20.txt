@@ -1,0 +1,16 @@
+[2026-12-15T18:12:48Z INFO  orchestrator] interdictd 0.1.0 (build 7ac9cf795b9d)
+[2026-12-15T18:12:48Z INFO  orchestrator::p2p] [P2P] Generated new node identity key at /tmp/tmp.yskspFn6a2/n1/node.key
+[2026-12-15T18:12:48Z INFO  orchestrator] interdictd 0.1.0 (build 7ac9cf795b9d)
+[2026-12-15T18:12:48Z INFO  orchestrator::p2p] [P2P] Generated new node identity key at /tmp/tmp.yskspFn6a2/n2/node.key
+[2026-12-15T18:12:48Z INFO  orchestrator] interdictd 0.1.0 (build 7ac9cf795b9d)
+[2026-12-15T18:12:48Z INFO  orchestrator::p2p] [P2P] Generated new node identity key at /tmp/tmp.yskspFn6a2/n3/node.key
+# nodes=3 netem='none' host=aarch64 cpus=10 kernel=6.8.0-151-generic
+# full mesh after 3s: 3/3 nodes see 2 peers
+signal -> node 1 stops the attacker: n=20 min=10 median=10 p95=11 max=11 (ms)
+signal -> a node stops the attacker: n=60 min=10 median=10 p95=11 max=11 (ms)
+unban  -> a node answers it again:   n=60 min=3 median=9 p95=14 max=16 (ms)
+legitimate pings: 111654 of 111654 answered; round x node without a clean stop or restore: 0
+PASS R1 node 1 stops within 500 ms
+PASS R2 every node stops within 3000 ms
+PASS R3 every node restored within 3000 ms
+PASS R4 legitimate loss <= 0.5 %

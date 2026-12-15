@@ -1,0 +1,3 @@
+Dec 15 17:06:40 lima-sokol-lab systemd[1]: Started sokol-campaign-1797347200466574783.service - /usr/bin/python3 /var/lib/sokol-campaigns/rc2-7ac9cf7/src/scripts/campaign.py --worker --binary /var/lib/sokol-campaigns/rc2-7ac9cf7/pkg/usr/local/bin/interdictd --monitor /var/lib/sokol-campaigns/rc2-7ac9cf7/pkg/usr/local/bin/interdict-mon --output /var/lib/sokol-campaigns/rc2-7ac9cf7/campaign.
+Dec 15 20:11:22 lima-sokol-lab systemd[1]: sokol-campaign-1797347200466574783.service: Deactivated successfully.
+Dec 15 20:11:22 lima-sokol-lab systemd[1]: sokol-campaign-1797347200466574783.service: Consumed 12min 1.113s CPU time.
