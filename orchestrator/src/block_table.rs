@@ -3218,7 +3218,7 @@ impl Watermark {
 }
 
 /// The kernel side of the table: one entry per blocked network.
-pub trait Blocklist {
+pub trait Blocklist: Send + 'static {
     fn add(&mut self, net: IpNet) -> Result<(), MapError>;
     /// Adds the entry for `net`, observing (ADR-0035) or dropping. A list that cannot tell the
     /// two apart adds a dropping entry.

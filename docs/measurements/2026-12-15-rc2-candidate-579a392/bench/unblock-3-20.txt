@@ -1,0 +1,35 @@
+[2026-12-15T11:44:12Z INFO  orchestrator] interdictd 0.1.0 (build 579a392bf000)
+[2026-12-15T11:44:12Z INFO  orchestrator::p2p] [P2P] Generated new node identity key at /tmp/tmp.juALRN2BlX/n1/node.key
+[2026-12-15T11:44:12Z INFO  orchestrator] interdictd 0.1.0 (build 579a392bf000)
+[2026-12-15T11:44:12Z INFO  orchestrator::p2p] [P2P] Generated new node identity key at /tmp/tmp.juALRN2BlX/n2/node.key
+[2026-12-15T11:44:12Z INFO  orchestrator] interdictd 0.1.0 (build 579a392bf000)
+[2026-12-15T11:44:12Z INFO  orchestrator::p2p] [P2P] Generated new node identity key at /tmp/tmp.juALRN2BlX/n3/node.key
+# nodes=3 netem='none' host=aarch64 cpus=10 kernel=6.8.0-151-generic
+# full mesh after 3s: 3/3 nodes see 2 peers
+# unblock: ways 'retract unban flush expire', 20 rounds each, expire ttl 6s, FlowSpec on
+== retract
+   xdp1  node 1 answers again:        n=20 min=0 median=6 p95=11 max=11 (ms)
+   peer  another node answers again:  n=40 min=1 median=6 p95=12 max=16 (ms)
+   rib   rule gone from node gobgpd:  n=20 min=878 median=955 p95=1027 max=1995 (ms)
+   upstr rule gone upstream:          n=20 min=883 median=960 p95=1031 max=2000 (ms)
+   fsrec FLOWSPEC_WITHDRAW record:    n=20 min=855 median=900 p95=991 max=1942 (ms)
+== unban
+   xdp1  node 1 answers again:        n=20 min=0 median=6 p95=10 max=12 (ms)
+   peer  another node answers again:  n=40 min=0 median=6 p95=11 max=18 (ms)
+   rib   rule gone from node gobgpd:  n=20 min=913 median=950 p95=1028 max=1947 (ms)
+   upstr rule gone upstream:          n=20 min=879 median=945 p95=1033 max=1952 (ms)
+   fsrec FLOWSPEC_WITHDRAW record:    n=20 min=873 median=916 p95=966 max=1907 (ms)
+== flush
+   xdp1  node 1 answers again:        n=20 min=0 median=7 p95=10 max=11 (ms)
+   peer  another node answers again:  n=40 min=0 median=7 p95=11 max=12 (ms)
+   rib   rule gone from node gobgpd:  n=20 min=900 median=956 p95=1971 max=1997 (ms)
+   upstr rule gone upstream:          n=20 min=889 median=960 p95=1912 max=2002 (ms)
+   fsrec FLOWSPEC_WITHDRAW record:    n=20 min=884 median=929 p95=1908 max=1948 (ms)
+== expire
+   xdp1  node 1 answers again:        n=20 min=0 median=4 p95=11 max=15 (ms)
+   peer  another node answers again:  n=40 min=11 median=22 p95=28 max=29 (ms)
+   rib   rule gone from node gobgpd:  n=20 min=105 median=327 p95=863 max=985 (ms)
+   upstr rule gone upstream:          n=20 min=88 median=333 p95=868 max=990 (ms)
+   fsrec FLOWSPEC_WITHDRAW record:    n=20 min=7 median=290 p95=824 max=935 (ms)
+   lag   BLOCK_EXPIRED - signed end:  n=20 min=38 median=385 p95=944 max=974 (ms)
+no layer kept blocking 20 s after an end

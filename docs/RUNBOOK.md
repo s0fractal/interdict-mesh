@@ -174,15 +174,19 @@ What to plan with:
   rose to 733 MB). Elsewhere that is about 4.3 times the state file's size. A table that does not
   change hands nothing over.
 - **Measured in a two-node mesh, plan 2.2 GiB.** Two nodes driven to their known-claim, event-id,
-  strike and support bounds (with active IPv4 blocks continuously at 65 426–65 536 across the 600 s
-  `r2` hold, and dipping to 31 248–38 199 after ~10 min of event-id eviction during the 1 733–1 740 s
-  recorded holds of `r1`/`r3`/`r4`), 16 detector connections each retracting and replacing claims,
-  reached 1.69–1.75 GB (the measured node) and 2.01–2.11 GB (its peer)
-  ([measurement](measurements/2026-11-07-tick-at-every-bound/README.md)). That is over the sum
-  above: glibc gives each thread that allocates its own arena and keeps what it frees there. With
-  `MALLOC_ARENA_MAX=2` in the unit's environment the same runs stayed at 0.78–0.82 GB, but the
-  longest tick rose from 0.22 to 0.33 s; the unit leaves the allocator at its default, because
-  the tick's margin to S7 is the RC-2 condition.
+  strike and support bounds, 16 detector connections each retracting and replacing claims, reached
+  1.50 GB (the measured node) and 1.67 GB (its peer) in 30 minutes, flat over the last ten
+  ([measurement](measurements/2026-12-15-rc2-candidate-579a392/README.md)). The plan keeps about
+  40 % over that. What is over the tables and the copies lies in malloc arenas: glibc gives each
+  thread that allocates its own and keeps there what is freed.
+- **Builds before the copy thread (2026-12-15) hold more.** One thread, `interdict-copy`, makes every
+  copy of the state now. Earlier builds copied the state on whichever runtime worker ran the
+  tick or the answer, so each worker's arena grew to a copy: 1.69–2.11 GB on
+  [2026-11-07](measurements/2026-11-07-tick-at-every-bound/README.md), 3.78 GB for build `579a392bf000`
+  (10 vCPU). On such a build `TOKIO_WORKER_THREADS=2` in the unit's environment helps: in runs held for
+  60 s it brought 3.2 GB to 1.3 GB, the longest tick as before. `MALLOC_ARENA_MAX=2` gave 1.1 GB, but a
+  longest tick of 0.46 s against 0.26 s; the unit leaves the allocator at its default, because the tick's margin to
+  S7 is the RC-2 condition.
 - **State file** ≤ **228 MiB** with reasons of plain text (all own claims with 512-byte reasons,
   every record kept), plus 44 B per mesh sender (at most 4 096). A reason the writer must escape
   can make it longer, up to the reader's limit `MAX_STATE_BYTES` (981 MiB).
