@@ -910,7 +910,10 @@ async fn submit_state<B: block_table::Blocklist>(
     // RC-2 (ROADMAP 0a): while the writer has not taken the snapshot handed over, a new copy
     // would only replace it unwritten, and copies are spaced (`COPY_SPACING`). The table stays
     // dirty; the next copy covers it, and health counts its wait meanwhile.
-    if store.handoff_waiting() || !store.copy_due_in(std::time::Instant::now()).is_zero() {
+    if store.handoff_waiting()
+        || store.releasing()
+        || !store.copy_due_in(std::time::Instant::now()).is_zero()
+    {
         store.left_uncopied(now_ms());
         return None;
     }
