@@ -1169,7 +1169,15 @@ async fn enforce_block_local<B: block_table::Blocklist>(
         }
         block_table::Detected::Added(added) => added,
         block_table::Detected::Refused(why) => {
-            log::error!("[Local Security] Not blocking {}: {}", shown, why);
+            static REFUSED: log_gate::LogGate = log_gate::LogGate::new(10_000);
+            if let Some(held) = REFUSED.pass_refusal(why, now) {
+                log::error!(
+                    "[Local Security] Not blocking {}: {} ({} more like it since the last line, each in the event log as BLOCK_REFUSED)",
+                    shown,
+                    why,
+                    held
+                );
+            }
             sntl_db.append(format!(
                 "BLOCK_REFUSED|IP:{}|Why:{}|Reason:{}|{}",
                 shown, why, reason, context

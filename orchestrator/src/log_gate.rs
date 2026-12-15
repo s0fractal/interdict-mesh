@@ -1,8 +1,9 @@
 //! One operator log line per interval for a failure that can repeat per packet or per signal.
 //!
-//! With the kernel map full, every detection logged its own refused insert: 506 MB in 30 minutes
-//! (measurement 2026-12-15-mass-end-paced). Each refusal keeps its own signed event
-//! (`BLOCK_PENDING`); the log says that it happens and how often.
+//! With the tables full, every detection and every peer's claim logged its own refusal: 506 MB in
+//! 30 minutes (measurement 2026-12-15-mass-end-paced). The log says that it happens and how often;
+//! a refused detection keeps its own signed event (`BLOCK_PENDING`, `BLOCK_REFUSED`), and a peer's
+//! refused claim is counted in the metrics.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -44,6 +45,16 @@ impl LogGate {
             None
         }
     }
+
+    /// [`Self::pass`] for a refused claim: only a full table repeats without end, so any other
+    /// reason is always written.
+    pub fn pass_refusal(&self, why: &str, now_ms: u64) -> Option<u64> {
+        if why == crate::block_table::TOO_MANY_CLAIMS {
+            self.pass(now_ms)
+        } else {
+            Some(0)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -58,5 +69,19 @@ mod tests {
         assert_eq!(g.pass(10_999), None);
         assert_eq!(g.pass(11_000), Some(2), "the next names the two held back");
         assert_eq!(g.pass(21_000), Some(0), "counted once");
+    }
+
+    #[test]
+    fn only_a_full_table_is_held_back() {
+        let full = crate::block_table::TOO_MANY_CLAIMS;
+        let g = LogGate::new(10_000);
+        assert_eq!(g.pass_refusal(full, 1_000), Some(0));
+        assert_eq!(g.pass_refusal(full, 1_001), None);
+        assert_eq!(
+            g.pass_refusal("protected", 1_002),
+            Some(0),
+            "always written"
+        );
+        assert_eq!(g.pass_refusal(full, 11_000), Some(1), "and not counted");
     }
 }
