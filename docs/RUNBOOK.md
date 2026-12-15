@@ -201,7 +201,11 @@ What to plan with:
   | 75 % | 0.15 s | 0.25 s | 179 MB | 333 MiB |
   | 100 % | 0.22 s | 0.35 s | 239 MB | 518 MiB |
 
-  At every bound this step holds the tick about 0.2 s of its 0.5 s target (ADR-0031 S7); RC-1
+  Since 2026-12-15 the writer also sorts the claims: at 100 % the lock is held about 0.15 s and the
+  writer runs about 0.59 s ([measurement](measurements/2026-12-15-mass-end-paced/README.md); the
+  table above is of the form before it).
+
+  At every bound this step held the tick about 0.2 s of its 0.5 s target (ADR-0031 S7); RC-1
   held it 0.57 s there. Most of it is the node's own claims and records; the claim bound is
   reached by detectors reporting more new addresses than about 290/s for the first block's TTL
   (`--block-ttl` 900 s), or the IPC's 2 000 lines/s for about 2 min. Watch

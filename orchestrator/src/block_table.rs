@@ -570,9 +570,11 @@ impl Default for Persisted {
 impl Persisted {
     /// Puts the lists a state file keeps in order into that order. Sorting is pure, so the state
     /// writer does it off the table lock (`state_store::writer_loop`); [`BlockTable::take_persisted`]
-    /// returns it already done. The claims are ordered by id when they are taken, since the id is
-    /// not kept with them. Each list's entries are distinct, so this order is the one sort.
+    /// returns it already done. The claims go by id, hashed again here since the id is not kept
+    /// with them: the ids copied along would cost the lock about what the sort did. Each list's
+    /// entries are distinct, so this order is the one sort.
     pub fn sort(&mut self) {
+        self.claims.sort_by_cached_key(Claim::id);
         self.operator_lifts.sort_unstable();
         self.retracted.sort_unstable();
         self.peer_ends.sort_unstable();
@@ -1013,6 +1015,14 @@ impl<B: Blocklist> BlockTable<B> {
     /// drop. With no live reason (none kept, or all ended) the default mode decides. Any other
     /// claim (an operator ban, a static block, a peer's claim) acts as before.
     fn observes(&self, net: &IpNet, now_ms: u64) -> bool {
+        // With no mode observing, no entry does: the answer without the lookups below, which the
+        // node's own digest would make for every own claim under the table lock (measurement
+        // 2026-12-15-mass-end-paced).
+        if self.default_mode != SourceMode::Observe
+            && self.sources.iter().all(|(_, m)| *m != SourceMode::Observe)
+        {
+            return false;
+        }
         let mut own_detector = false;
         for id in self.by_target.get(net).into_iter().flatten() {
             let Some(h) = self.claims.get(id) else {
@@ -2909,22 +2919,20 @@ impl<B: Blocklist> BlockTable<B> {
         state
     }
 
-    /// The durable part as `submit_state` takes it under the table lock: everything but the
-    /// claims is left for the writer to sort ([`Persisted::sort`]), off the lock (ADR-0031, RC-2).
+    /// The durable part as `submit_state` takes it under the table lock, every list left for the
+    /// writer to sort ([`Persisted::sort`]), off the lock (ADR-0031, RC-2).
     pub fn take_persisted_unsorted(&mut self, now_ms: u64) -> Persisted {
         self.dirty = false;
-        let mut own: Vec<(&ClaimId, &Claim)> = self
+        let claims: Vec<Claim> = self
             .claims
-            .iter()
-            .filter(|(_, h)| {
+            .values()
+            .filter(|h| {
                 h.claim.issuer == self.node_id
                     && h.claim.kind != ClaimKind::Static
                     && h.live(now_ms)
             })
-            .map(|(id, h)| (id, &h.claim))
+            .map(|h| h.claim.clone())
             .collect();
-        own.sort_unstable_by(|a, b| a.0.cmp(b.0)); // ids are the map's keys: distinct
-        let claims: Vec<Claim> = own.into_iter().map(|(_, c)| c.clone()).collect();
         let mut operator_lifts = Vec::new();
         let mut retracted = Vec::new();
         for (id, r) in &self.retractions {

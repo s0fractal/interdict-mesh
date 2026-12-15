@@ -1,0 +1,8 @@
+{
+ "OK applied": 202195,
+ "OK lifted": 164504,
+ "OK pending": 97316,
+ "OK recorded before its signal": 19999,
+ "OK refused retraction state capacity": 115008,
+ "OK refused too many known claims": 503194
+}

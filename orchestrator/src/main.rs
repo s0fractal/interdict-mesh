@@ -35,6 +35,7 @@ mod flowspec;
 mod heap_count;
 mod ipc;
 mod kernel_events;
+mod log_gate;
 mod mesh_dispatch;
 mod mesh_sync;
 mod metrics;
@@ -1168,7 +1169,15 @@ async fn enforce_block_local<B: block_table::Blocklist>(
         }
         block_table::Detected::Added(added) => added,
         block_table::Detected::Refused(why) => {
-            log::error!("[Local Security] Not blocking {}: {}", shown, why);
+            static REFUSED: log_gate::LogGate = log_gate::LogGate::new(10_000);
+            if let Some(held) = REFUSED.pass_refusal(why, now) {
+                log::error!(
+                    "[Local Security] Not blocking {}: {} ({} more like it since the last line, each in the event log as BLOCK_REFUSED)",
+                    shown,
+                    why,
+                    held
+                );
+            }
             sntl_db.append(format!(
                 "BLOCK_REFUSED|IP:{}|Why:{}|Reason:{}|{}",
                 shown, why, reason, context
@@ -1202,11 +1211,15 @@ async fn enforce_block_local<B: block_table::Blocklist>(
             Enforcement::Enforced
         }
         Err(e) => {
-            log::error!(
-                "[Local Security] Failed to insert {} into eBPF: {:?}; retried every second",
-                shown,
-                e
-            );
+            static INSERT_FAILED: log_gate::LogGate = log_gate::LogGate::new(10_000);
+            if let Some(held) = INSERT_FAILED.pass(block_table::local_ms()) {
+                log::error!(
+                    "[Local Security] Failed to insert {} into eBPF: {:?}; retried every second ({} more like it since the last line, each in the event log as BLOCK_PENDING)",
+                    shown,
+                    e,
+                    held
+                );
+            }
             sntl_db.append(format!(
                 "BLOCK_PENDING|IP:{}|TTL:{}|Error:{:?}|Reason:{}|Claim:{}|{}",
                 shown,

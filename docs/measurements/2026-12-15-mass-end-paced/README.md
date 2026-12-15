@@ -1,0 +1,93 @@
+# A mass end of claims in a full table, and lease records at their bound (2026-12-15)
+
+Serves G1's obligations `d1ec9f31` (a tick that ends many claims at once in a full table stays within
+S7, 0.5 s) and `d657aaaf744a` (lease records at their bound in a running node).
+
+**In short.**
+- **The pacer of #114 holds the mass end.** About 70 000 targets came due at A in 17 seconds with its
+  table full (65 536 applied, 196 608 pending); 4 096 were settled a tick, the backlog peaked at 20 375
+  and emptied in 18 ticks, about 0.2 s each. The same workload took a tick to 0.811 s before the pacer
+  ([r3 of 2026-12-07](../2026-12-07-records-at-their-bounds/README.md), section 5).
+- **What still crossed S7 was the node's own digest, not the mass end.** Every 16 s the node hashes
+  its own shared claims under the table lock. With 65 536 of them that tick took 0.30 s at A and up to
+  0.50 s at B (r5), and where it met a tick that also copies the state the sum passed S7: 0.555 s at A
+  in r4. `observes` made several map lookups per claim to say "no" where no source observes; it now
+  answers at once. Alone, the digest of 65 536 claims went from 36 ms to 12 ms, with the same value.
+- **With that (r6) every tick of both nodes stayed within S7:** at most 0.440 s at A and 0.218 s at B,
+  against 0.555 s and 0.897 s on the same workload without it (r4).
+- **Most of what was left was the sort of the state copy under the lock.** The writer now sorts the
+  claims. The same workload (r7): at most 0.254 s at A and 0.086 s at B, and a tick of the mass end at A
+  went from 0.19 s to 0.11 s (medians).
+- **Lease records reached their bound in a running node:** A held 262 144 for 669 of r5's samples,
+  one a second, from 1 054 s on. No tick of A there was longer than 0.261 s.
+- **Found on the way: full tables filled the disk.** Every refusal logged its own line, 506 MB of A's
+  node log in r4. A refused kernel insert, a claim refused because
+  the table is full and a peer's claim refused for the same or because its share is full now log one line
+  per 10 s each, with the count held back; a refused detection keeps its signed event (`BLOCK_PENDING`,
+  `BLOCK_REFUSED`). r7 had the first of these only and still wrote 399 MB, mostly claims refused for a full
+  table. With the second and third (r8, four minutes of the same fill, build `fdfed3d471ad`) A logged 14
+  lines for its 268 245 refused detections and 20 MB in all, nearly all of it blocks put in force; the
+  share-full line came after r8 and has only its unit test.
+
+## Method
+
+`run-mesh.sh` of 2026-12-04, two nodes on one host, 1 800 s each, with `gauges.py` beside it
+(both nodes' ticks and bound gauges of #114 and #115, once a second) and `perf record -F 99` on A (r4, r5) or on
+both nodes (r6); r7 ran without `perf`:
+
+```
+sudo env CHURN_AT=20000 docs/measurements/2026-12-04-mesh-share-and-reasons/run-mesh.sh target/release/orchestrator OUT 1800 16 none retract     # r4, r6, r7
+sudo env CHURN_AT=20000 docs/measurements/2026-12-04-mesh-share-and-reasons/run-mesh.sh target/release/orchestrator OUT 1800 16 retract retract  # r5
+```
+
+Builds: r4 and r5 `ed109d8a83f8` (main); r6 `8313ba057d90` (main and the `observes` change); r7
+`f34bf6ab5772` (r6's, the writer's sort and the first log gate). Host: the reference VM `sokol-lab` (Lima vz,
+aarch64, 10 vCPU, 16 GiB), the runs' memory held to 8 GiB (9 GiB in r6).
+
+## Ticks
+
+`interdict_tick_seconds`, one sample a second and node; "longest" is `interdict_tick_seconds_max`.
+
+| | A, r4 | A, r6 | A, r7 | B, r4 | B, r6 | B, r7 | A, r5 | B, r5 |
+|---|---|---|---|---|---|---|---|---|
+| longest | **0.555 s** | 0.440 s | 0.254 s | **0.897 s** | 0.218 s | 0.086 s | 0.278 s | **0.501 s** |
+| samples over 0.25 s | 75 | 15 | 1 | 30 | 0 | 0 | 10 | 35 |
+| p99 of samples | 0.370 s | 0.214 s | 0.159 s | 0.379 s | 0.146 s | 0.067 s | | |
+| largest settle backlog | 19 866 | 20 375 | 21 422 | 12 766 | 15 179 | 22 850 | 19 518 | 22 366 |
+| median tick with a backlog | 0.164 s | 0.194 s | 0.109 s | 0.038 s | 0.038 s | 0.033 s | 0.051 s | 0.030 s |
+
+A's longest tick in r6 (109 s, the table still filling) is again a digest on a tick that copies the state.
+
+## What the tick of a mass end is made of
+
+A's main thread used 3.85 s of CPU in the 18 s of r6's mass end. The named samples are mostly the copy of the
+state taken under the lock (`take_persisted_unsorted`): string comparisons of the sort of own claims (`memcmp`, 18%
+and more), copying and hex. Settling 4 096 targets does not stand out. Such a copy is made on every tick that
+changes the table, so a full table that keeps changing pays it mass end or not.
+
+The sort needs no lock, so the writer does it (`Persisted::sort`). `measure_memory_at_all_bounds`
+(262 144 own claims, 512-byte reasons; three runs each):
+
+| the claims are sorted | copy under the lock | writer |
+|---|---|---|
+| under the lock (before) | 0.204 to 0.207 s | 0.255 to 0.269 s |
+| by the writer, which hashes them again for their ids (kept) | 0.144 to 0.148 s | 0.585 to 0.587 s |
+| by the writer, the ids copied along | 0.152 to 0.181 s, 23 MB more | 0.343 to 0.411 s |
+
+The writer runs off the lock, so the kept form costs CPU, not ticks; its file is the same byte for byte.
+
+## Not covered
+
+- One run of each build. r7 ran without `perf`, r6 with it on both nodes. r4 began while a local model was loaded on the Mac that hosts the VM; r6 did not check for
+  one. The 16 s period and the profile, not the difference of two runs, name the cause.
+- B's 0.897 s in r4 was not profiled. B's slow ticks in r5 come 16 s apart, as A's do, and r6 has none.
+- A node with a source in observe still takes the long path in `observes` for every own claim.
+- A target whose turn has not come stays blocked after its claims end: here up to about five ticks
+  (20 375 of backlog at 4 096 a tick).
+- 23% of the samples in the mass end have no symbol.
+- Three or more nodes; a NIC in native XDP mode.
+
+## Files
+
+`rN-gauges.csv`, and per run what earlier measurements keep (`final-metrics.txt`, `state-summary.json`,
+`driven/`, `sampled/`, `counters.csv`). The profiles, node logs, event logs and state files were not kept.

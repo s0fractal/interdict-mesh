@@ -12,6 +12,7 @@ use tokio::sync::mpsc;
 use crate::block_policy::PolicyHandle;
 use crate::block_table::{self, parse_target, show, Adoption, Blocklist};
 use crate::defense::{self, ConfigMap, Defense};
+use crate::log_gate::LogGate;
 use crate::mesh_sync::{self, LocalCommand, MeshCommand};
 use crate::p2p::{now_ms, NodeCrypto, PeerRegistry};
 use crate::{
@@ -147,12 +148,16 @@ impl<B: Blocklist + Send + 'static, M: ConfigMap + 'static> MeshDispatch<B, M> {
                         ));
                     }
                     (Adoption::Refused(why), _) => {
-                        log::warn!(
-                            "[Mesh] Ignoring claim for {} from node {}: {}",
-                            shown,
-                            issuer,
-                            why
-                        )
+                        static REFUSED: LogGate = LogGate::new(10_000);
+                        if let Some(held) = REFUSED.pass_refusal(why, block_table::local_ms()) {
+                            log::warn!(
+                                "[Mesh] Ignoring claim for {} from node {}: {} ({} more like it since the last line)",
+                                shown,
+                                issuer,
+                                why,
+                                held
+                            );
+                        }
                     }
                     _ => {}
                 }
