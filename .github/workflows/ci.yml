@@ -52,7 +52,7 @@ jobs:
         if: steps.mutation-scope.outputs.result == 'mutate'
         # The same retry as the suite's step: an unowned cargo-clippy on the runner.
         run: |
-          toolchain() { rustup show active-toolchain || rustup toolchain install; }
+          toolchain() { { rustup show active-toolchain || rustup toolchain install; } && rustc --version && cargo --version; }
           toolchain || { rustup toolchain uninstall "$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"; toolchain; }
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         if: steps.mutation-scope.outputs.result == 'mutate'
@@ -180,10 +180,11 @@ jobs:
 
       - name: Install the pinned Rust toolchain (rust-toolchain.toml)
         # An aarch64 runner can hold a cargo-clippy that no rustup component owns, and the install
-        # then fails with "detected conflict: 'bin/cargo-clippy'" (#71, #72, #73): remove the
-        # toolchain and install it once more.
+        # then fails with "detected conflict: 'bin/cargo-clippy'" (#71, #72, #73), or holds half the
+        # toolchain, and the install ends well with no rustc (main after #120): remove the toolchain
+        # and install it once more.
         run: |
-          toolchain() { rustup show active-toolchain || rustup toolchain install; }
+          toolchain() { { rustup show active-toolchain || rustup toolchain install; } && rustc --version && cargo --version; }
           toolchain || { rustup toolchain uninstall "$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"; toolchain; }
           (cd ebpf && (rustup show active-toolchain || rustup toolchain install))
 
