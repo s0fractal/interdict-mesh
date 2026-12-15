@@ -66,6 +66,9 @@ struct Snapshot {
     since_ms: u64,
 }
 
+/// One copy of the state, to be made on the copy thread ([`StateStore::copy_for_writer`]).
+type CopyJob = Box<dyn FnOnce() + Send>;
+
 struct Shared {
     /// Last generation handed to the writer, and the last one on disk.
     submitted: AtomicU64,
@@ -85,12 +88,30 @@ struct Shared {
     handoff_tx: tokio::sync::watch::Sender<()>,
     /// When the last copy for the writer started and how long it took (`copy_due_in`).
     last_copy: Mutex<Option<(std::time::Instant, Duration)>>,
+    /// The thread the last copy was made on.
+    #[cfg(test)]
+    last_copier: Mutex<Option<std::thread::ThreadId>>,
+}
+
+impl Shared {
+    /// Records a copy made for the writer: started at `started`, took `took`.
+    fn copied(&self, started: std::time::Instant, took: Duration) {
+        *self
+            .last_copy
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((started, took));
+        #[cfg(test)]
+        {
+            *self.last_copier.lock().unwrap() = Some(std::thread::current().id());
+        }
+    }
 }
 
 pub struct StateStore {
     path: PathBuf,
     shared: Arc<Shared>,
     tx: mpsc::SyncSender<()>,
+    copier: mpsc::Sender<CopyJob>,
 }
 
 impl StateStore {
@@ -115,6 +136,8 @@ impl StateStore {
             latest: Mutex::new(None),
             handoff_tx,
             last_copy: Mutex::new(None),
+            #[cfg(test)]
+            last_copier: Mutex::new(None),
         });
         let (writer_shared, writer_path) = (shared.clone(), path.clone());
         std::thread::Builder::new()
@@ -122,7 +145,51 @@ impl StateStore {
             .spawn(move || writer_loop(&writer_path, &rx, &writer_shared, &*write))
             .map_err(|e| log::error!("[State] Cannot start the state writer: {}", e))
             .ok();
-        Self { path, shared, tx }
+        let (copier, jobs) = mpsc::channel::<CopyJob>();
+        std::thread::Builder::new()
+            .name("interdict-copy".into())
+            .spawn(move || {
+                for job in jobs {
+                    job();
+                }
+            })
+            .map_err(|e| log::error!("[State] Cannot start the copy thread: {}", e))
+            .ok();
+        Self {
+            path,
+            shared,
+            tx,
+            copier,
+        }
+    }
+
+    /// Makes a copy for the writer on the one thread that makes them all, waits for it as the
+    /// caller would for its own work, and records its start and length ([`Self::copied`]). glibc
+    /// keeps what is freed in the arena of the thread that allocated it, so copies made on
+    /// whichever runtime worker came by left a copy's size in the arena of each (RC-2,
+    /// measurement 2026-12-15: 3.2 GB at the claim bound with ten workers, 1.3 GB with two).
+    /// Where the thread does not run, the copy is made here: memory is the lesser loss.
+    pub fn copy_for_writer<T: Send + 'static>(
+        &self,
+        copy: impl FnOnce() -> T + Send + 'static,
+    ) -> T {
+        let shared = self.shared.clone();
+        let (done, result) = mpsc::sync_channel(1);
+        let job: CopyJob = Box::new(move || {
+            let started = std::time::Instant::now();
+            let made = copy();
+            shared.copied(started, started.elapsed());
+            // The caller waits below, so the receiver is there.
+            let _ = done.send(made);
+        });
+        if let Err(mpsc::SendError(job)) = self.copier.send(job) {
+            job();
+        }
+        #[allow(
+            clippy::expect_used,
+            reason = "the job always sends; only a panic in the copy drops the sender, and the node aborts on one"
+        )]
+        result.recv().expect("the state's copy was made")
     }
 
     /// Hands a snapshot to the writer and returns its generation. Never waits for the disk.
@@ -179,13 +246,16 @@ impl StateStore {
         );
     }
 
-    /// Records a copy taken for the writer: started at `started`, took `took`.
+    /// Records a copy as made, for tests that set its length.
+    #[cfg(test)]
     pub fn copied(&self, started: std::time::Instant, took: Duration) {
-        *self
-            .shared
-            .last_copy
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((started, took));
+        self.shared.copied(started, took);
+    }
+
+    /// The thread the last copy was made on.
+    #[cfg(test)]
+    pub fn last_copier(&self) -> Option<std::thread::ThreadId> {
+        *self.shared.last_copier.lock().unwrap()
     }
 
     /// How long until the next copy may start (`COPY_SPACING`); zero when it may now.

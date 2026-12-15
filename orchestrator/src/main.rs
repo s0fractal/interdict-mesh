@@ -903,7 +903,7 @@ async fn submit_state<B: block_table::Blocklist>(
     store: &StateStore,
     blocks: &SharedBlockTable<B>,
 ) -> Option<u64> {
-    let mut table = blocks.lock().await;
+    let table = blocks.clone().lock_owned().await;
     if !table.dirty() {
         return None;
     }
@@ -914,7 +914,7 @@ async fn submit_state<B: block_table::Blocklist>(
         store.left_uncopied(now_ms());
         return None;
     }
-    let mut state = take_copy(store, &mut table);
+    let (_table, mut state) = take_copy(store, table);
     if let Some(registry) = REPLAY_FLOORS.get() {
         state.mesh_floors = registry.replay_floors();
     }
@@ -925,14 +925,19 @@ async fn submit_state<B: block_table::Blocklist>(
 }
 
 /// The durable part copied under the table lock for the writer, its start and length recorded.
+/// The store's one copy thread makes it ([`StateStore::copy_for_writer`]), so the lock goes there
+/// and comes back still held: what follows the copy is ordered with it as before.
 fn take_copy<B: block_table::Blocklist>(
     store: &StateStore,
-    table: &mut BlockTable<B>,
-) -> block_table::Persisted {
-    let started = std::time::Instant::now();
-    let state = table.take_persisted_unsorted(block_table::local_ms());
-    store.copied(started, started.elapsed());
-    state
+    mut table: tokio::sync::OwnedMutexGuard<BlockTable<B>>,
+) -> (
+    tokio::sync::OwnedMutexGuard<BlockTable<B>>,
+    block_table::Persisted,
+) {
+    store.copy_for_writer(move || {
+        let state = table.take_persisted_unsorted(block_table::local_ms());
+        (table, state)
+    })
 }
 
 /// Waits (at most `wait`) until this caller's change, made before the call, is on disk.
@@ -958,7 +963,7 @@ async fn persist_now<B: block_table::Blocklist>(
             .await;
     }
     let generation = {
-        let mut table = blocks.lock().await;
+        let table = blocks.clone().lock_owned().await;
         let submitted = store.submitted();
         if submitted > seen || !table.dirty() {
             // Covered by a later copy, or by the copy that left the table clean.
@@ -972,7 +977,7 @@ async fn persist_now<B: block_table::Blocklist>(
                 wait.as_millis()
             ));
         } else if !store.handoff_waiting() {
-            let mut state = take_copy(store, &mut table);
+            let (_table, mut state) = take_copy(store, table);
             if let Some(registry) = REPLAY_FLOORS.get() {
                 state.mesh_floors = registry.replay_floors();
             }
@@ -3225,6 +3230,64 @@ mod tests {
         let on_disk = state_store::read_state(&path).unwrap().unwrap();
         assert!(on_disk.claims.iter().any(|c| c.target == "198.51.100.140"));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// RC-2: whichever runtime worker the tick or an answer runs on, one thread makes the state's
+    /// copies. A copy made on the worker itself left its size in that worker's malloc arena, so
+    /// a node at its claim bound held one per worker (3.2 GB; docs/measurements/
+    /// 2026-12-15-rc2-candidate-579a392).
+    #[test]
+    fn one_thread_makes_every_state_copy() {
+        let path = std::path::PathBuf::from(temp_log("one-copier")).with_extension("json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let store = Arc::new(StateStore::new(path.clone()));
+        let blocks = Arc::new(tokio::sync::Mutex::new(BlockTable::with_lists(
+            AcceptLists,
+            TtlPolicy {
+                base: Duration::from_secs(60),
+                max: Duration::from_secs(600),
+            },
+            1,
+        )));
+        let mut callers = Vec::new();
+        let mut copiers = Vec::new();
+        for i in 0..4u8 {
+            let (s, b) = (store.clone(), blocks.clone());
+            let caller = std::thread::spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                rt.block_on(async {
+                    b.lock()
+                        .await
+                        .add_local(
+                            parse_target(&format!("198.51.100.{}", 160 + i)).unwrap(),
+                            block_table::ClaimKind::Operator,
+                            "copied elsewhere",
+                            block_table::local_ms(),
+                        )
+                        .unwrap();
+                    // Both ways to a copy: an answer's and the tick's.
+                    if i % 2 == 0 {
+                        persist_now(&s, &b, Duration::from_secs(5)).await.unwrap();
+                    } else {
+                        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                        while submit_state(&s, &b).await.is_none() {
+                            assert!(std::time::Instant::now() < deadline, "no copy was made");
+                            tokio::time::sleep(Duration::from_millis(1)).await;
+                        }
+                    }
+                });
+                std::thread::current().id()
+            });
+            callers.push(caller.join().unwrap());
+            assert_eq!(store.submitted(), u64::from(i) + 1, "each change is copied");
+            copiers.push(store.last_copier().unwrap());
+        }
+        assert!(copiers.iter().all(|c| *c == copiers[0]), "one copier");
+        assert!(!callers.contains(&copiers[0]), "not a caller's thread");
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     /// RC-2: copies for the writer are spaced by `COPY_SPACING` times the last one's length, so
