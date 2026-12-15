@@ -2572,6 +2572,8 @@ async fn main() -> Result<(), anyhow::Error> {
                 snapshot.audit_healthy = audit.healthy;
                 snapshot.state_healthy = state_store.healthy(now_ms());
                 snapshot.state_pending_secs = state_store.pending_for(now_ms()).as_secs_f64();
+                snapshot.state_copy_secs = state_store.copy_secs();
+                snapshot.state_write_secs = state_store.write_secs();
                 snapshot.state_restore_ok = state_store.restore_status().ok();
                 {
                     use std::sync::atomic::Ordering;

@@ -69,7 +69,32 @@ struct Snapshot {
 /// One copy of the state, to be made on the copy thread ([`StateStore::copy_for_writer`]).
 type CopyJob = Box<dyn FnOnce() + Send>;
 
+/// How long the last piece of work of one kind took, and the longest since start, in microseconds.
+#[derive(Default)]
+struct Took {
+    last_us: AtomicU64,
+    max_us: AtomicU64,
+}
+
+impl Took {
+    fn record(&self, took: Duration) {
+        let us = u64::try_from(took.as_micros()).unwrap_or(u64::MAX);
+        self.last_us.store(us, Ordering::Relaxed);
+        self.max_us.fetch_max(us, Ordering::Relaxed);
+    }
+
+    /// (last, longest), in seconds.
+    fn secs(&self) -> (f64, f64) {
+        let secs = |us: &AtomicU64| Duration::from_micros(us.load(Ordering::Relaxed)).as_secs_f64();
+        (secs(&self.last_us), secs(&self.max_us))
+    }
+}
+
 struct Shared {
+    /// What an answer that waits for the disk is made of: a copy (the next starts
+    /// [`COPY_SPACING`] times its length after it) and one or two writes.
+    copy_took: Took,
+    write_took: Took,
     /// Last generation handed to the writer, and the last one on disk.
     submitted: AtomicU64,
     durable: AtomicU64,
@@ -96,6 +121,7 @@ struct Shared {
 impl Shared {
     /// Records a copy made for the writer: started at `started`, took `took`.
     fn copied(&self, started: std::time::Instant, took: Duration) {
+        self.copy_took.record(took);
         *self
             .last_copy
             .lock()
@@ -126,6 +152,8 @@ impl StateStore {
         let (durable_tx, _) = tokio::sync::watch::channel(0);
         let (handoff_tx, _) = tokio::sync::watch::channel(());
         let shared = Arc::new(Shared {
+            copy_took: Took::default(),
+            write_took: Took::default(),
             submitted: AtomicU64::new(0),
             durable: AtomicU64::new(0),
             pending_since_ms: AtomicU64::new(0),
@@ -256,6 +284,17 @@ impl StateStore {
     #[cfg(test)]
     pub fn last_copier(&self) -> Option<std::thread::ThreadId> {
         *self.shared.last_copier.lock().unwrap()
+    }
+
+    /// How long the last copy for the writer held the table, and the longest since start (seconds).
+    pub fn copy_secs(&self) -> (f64, f64) {
+        self.shared.copy_took.secs()
+    }
+
+    /// How long the last attempt to write the state file took, sorting and fsync included, and the
+    /// longest since start (seconds). A write still running shows in `pending_for` alone.
+    pub fn write_secs(&self) -> (f64, f64) {
+        self.shared.write_took.secs()
     }
 
     /// How long until the next copy may start (`COPY_SPACING`); zero when it may now.
@@ -437,8 +476,12 @@ fn writer_loop(path: &Path, rx: &mpsc::Receiver<()>, shared: &Shared, write: &Wr
             continue;
         }
         // The table lock is not held here: the snapshot is put in its file order now (RC-2).
+        let started = std::time::Instant::now();
         state.sort();
-        match write(path, &state) {
+        let outcome = write(path, &state);
+        // Also of a failed write: a disk that answers late and then refuses is slow too.
+        shared.write_took.record(started.elapsed());
+        match outcome {
             Ok(()) => {
                 written = generation;
                 // Serialize this reset with submit: a concurrently handed newer
@@ -709,6 +752,36 @@ mod tests {
         let mut want = unsorted;
         want.sort();
         assert_eq!(*seen.lock().unwrap(), vec![want]);
+    }
+
+    #[tokio::test]
+    async fn the_last_and_the_longest_copy_and_write_are_kept_a_failed_write_too() {
+        // RC-2: an operator's answer waits for both, and a slow tail named neither
+        // (docs/measurements/2026-12-15-rc2-candidate-7ac9cf7).
+        let calls = AtomicU64::new(0);
+        let write: Arc<WriteFn> = Arc::new(move |_: &Path, _: &Persisted| {
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                std::thread::sleep(Duration::from_millis(80));
+                return Err(std::io::Error::other("late, and refused"));
+            }
+            Ok(())
+        });
+        let store = StateStore::with_writer(temp("took"), write);
+        assert_eq!(
+            (store.copy_secs(), store.write_secs()),
+            ((0.0, 0.0), (0.0, 0.0))
+        );
+        store.copy_for_writer(|| std::thread::sleep(Duration::from_millis(60)));
+        let (last, max) = store.copy_secs();
+        assert!(last >= 0.06 && last == max, "{last} {max}");
+        store.copy_for_writer(|| ());
+        let (last, max) = store.copy_secs();
+        assert!(last < 0.06 && max >= 0.06, "{last} {max}");
+
+        let g = store.submit(state(1), now());
+        store.wait_durable(g, Duration::from_secs(5)).await.unwrap();
+        let (last, max) = store.write_secs();
+        assert!(last < 0.08 && max >= 0.08, "{last} {max}");
     }
 
     #[tokio::test]
