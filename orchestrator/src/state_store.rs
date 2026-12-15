@@ -164,7 +164,7 @@ impl StateStore {
     }
 
     /// Makes a copy for the writer on the one thread that makes them all, waits for it as the
-    /// caller would for its own work, and records its start and length ([`Self::copied`]). glibc
+    /// caller would for its own work, and records its start and length (`copy_due_in`). glibc
     /// keeps what is freed in the arena of the thread that allocated it, so copies made on
     /// whichever runtime worker came by left a copy's size in the arena of each (RC-2,
     /// measurement 2026-12-15: 3.2 GB at the claim bound with ten workers, 1.3 GB with two).

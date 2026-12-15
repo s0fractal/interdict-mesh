@@ -1,0 +1,33 @@
+[2026-12-15T11:51:20Z INFO  orchestrator] interdictd 0.1.0 (build 579a392bf000)
+[2026-12-15T11:51:20Z INFO  orchestrator::p2p] [P2P] Generated new node identity key at /tmp/tmp.pPKNRy40Hu/n1/node.key
+[2026-12-15T11:51:20Z INFO  orchestrator] interdictd 0.1.0 (build 579a392bf000)
+[2026-12-15T11:51:20Z INFO  orchestrator::p2p] [P2P] Generated new node identity key at /tmp/tmp.pPKNRy40Hu/n2/node.key
+[2026-12-15T11:51:20Z INFO  orchestrator] interdictd 0.1.0 (build 579a392bf000)
+[2026-12-15T11:51:20Z INFO  orchestrator::p2p] [P2P] Generated new node identity key at /tmp/tmp.pPKNRy40Hu/n3/node.key
+[2026-12-15T11:51:20Z INFO  orchestrator] interdictd 0.1.0 (build 579a392bf000)
+[2026-12-15T11:51:20Z INFO  orchestrator::p2p] [P2P] Generated new node identity key at /tmp/tmp.pPKNRy40Hu/n4/node.key
+[2026-12-15T11:51:20Z INFO  orchestrator] interdictd 0.1.0 (build 579a392bf000)
+[2026-12-15T11:51:20Z INFO  orchestrator::p2p] [P2P] Generated new node identity key at /tmp/tmp.pPKNRy40Hu/n5/node.key
+[2026-12-15T11:51:20Z INFO  orchestrator] interdictd 0.1.0 (build 579a392bf000)
+[2026-12-15T11:51:20Z INFO  orchestrator::p2p] [P2P] Generated new node identity key at /tmp/tmp.pPKNRy40Hu/n6/node.key
+[2026-12-15T11:51:20Z INFO  orchestrator] interdictd 0.1.0 (build 579a392bf000)
+[2026-12-15T11:51:20Z INFO  orchestrator::p2p] [P2P] Generated new node identity key at /tmp/tmp.pPKNRy40Hu/n7/node.key
+[2026-12-15T11:51:20Z INFO  orchestrator] interdictd 0.1.0 (build 579a392bf000)
+[2026-12-15T11:51:20Z INFO  orchestrator::p2p] [P2P] Generated new node identity key at /tmp/tmp.pPKNRy40Hu/n8/node.key
+[2026-12-15T11:51:20Z INFO  orchestrator] interdictd 0.1.0 (build 579a392bf000)
+[2026-12-15T11:51:20Z INFO  orchestrator::p2p] [P2P] Generated new node identity key at /tmp/tmp.pPKNRy40Hu/n9/node.key
+[2026-12-15T11:51:20Z INFO  orchestrator] interdictd 0.1.0 (build 579a392bf000)
+[2026-12-15T11:51:20Z INFO  orchestrator::p2p] [P2P] Generated new node identity key at /tmp/tmp.pPKNRy40Hu/n10/node.key
+# nodes=10 netem='none' host=aarch64 cpus=10 kernel=6.8.0-151-generic
+# full mesh after 2s: 10/10 nodes see 9 peers
+# restart: 10 rounds, node 1 SIGKILLed with a detector block on disk; X1<=10000 X2<=10000 X3<=30000 ms
+round 1: control 148 ms, attacker last reply 64 ms, peers 1122 ms
+round 2: control 144 ms, attacker last reply 68 ms, peers 1110 ms
+round 3: control 135 ms, attacker last reply 69 ms, peers 140 ms
+round 4: control 138 ms, attacker last reply 66 ms, peers 143 ms
+round 5: control 140 ms, attacker last reply 68 ms, peers 1131 ms
+round 6: control 138 ms, attacker last reply 64 ms, peers 1074 ms
+round 7: control 138 ms, attacker last reply 71 ms, peers 1091 ms
+round 8: control 141 ms, attacker last reply 65 ms, peers 1080 ms
+round 9: control 146 ms, attacker last reply 59 ms, peers 1086 ms
+round 10: control 143 ms, attacker last reply 65 ms, peers 1124 ms

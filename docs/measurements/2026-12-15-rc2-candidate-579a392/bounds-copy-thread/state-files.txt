@@ -1,0 +1,2 @@
+-rw------- 1 root root 41441375 Dec 15 15:26 /var/lib/sokol-campaigns/rc2-579a392/rss/copier-1800/a/state.json
+-rw------- 1 root root 38682220 Dec 15 15:26 /var/lib/sokol-campaigns/rc2-579a392/rss/copier-1800/b/state.json
