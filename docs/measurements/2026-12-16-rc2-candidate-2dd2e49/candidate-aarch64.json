@@ -1,0 +1,6 @@
+{
+  "admission": "NOT_ADMITTED",
+  "archive": "/home/runner/work/interdict-mesh/interdict-mesh/candidates/candidate-aarch64.tar.gz",
+  "sha256": "34a62b02981b10700a5267cc920da95972368fcf8cd9021ae9af9dec7bf5d2df",
+  "source_commit": "2dd2e49e843423129e22c814f6df6ec1c8f7c673"
+}

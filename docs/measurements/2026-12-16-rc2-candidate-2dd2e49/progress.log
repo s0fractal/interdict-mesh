@@ -1,0 +1,20 @@
+2026-12-16T06:05:54Z waiting for the campaign
+2026-12-16T09:11:04Z campaign LIMITED_PASS
+2026-12-16T09:12:04Z reaction 3 20 start
+2026-12-16T09:19:31Z reaction 3 20 exit=0
+2026-12-16T09:19:31Z unblock 3 20 start
+2026-12-16T09:25:10Z unblock 3 20 exit=0
+2026-12-16T09:25:10Z recover 3 start
+2026-12-16T09:25:32Z recover 3 exit=0
+2026-12-16T09:25:32Z restart 3 10 start
+2026-12-16T09:26:37Z restart 3 10 exit=0
+2026-12-16T09:26:37Z restart 10 10 start
+2026-12-16T09:27:46Z restart 10 10 exit=0
+2026-12-16T09:28:10Z restart-control exit=1
+2026-12-16T09:28:10Z rehearsal new-rc1 start
+2026-12-16T09:28:24Z rehearsal new-rc1 exit=0
+2026-12-16T09:28:24Z rehearsal rc1-new start
+2026-12-16T09:28:38Z rehearsal rc1-new exit=0
+2026-12-16T09:28:38Z bounds start
+2026-12-16T10:00:19Z bounds exit=0
+2026-12-16T10:00:19Z ALL_DONE

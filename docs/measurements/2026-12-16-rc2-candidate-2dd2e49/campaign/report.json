@@ -1,0 +1,72 @@
+{
+  "profile": "sokol.vm-campaign.v2",
+  "campaign": "rc1",
+  "status": "LIMITED_PASS",
+  "unit": "sokol-campaign-1797401154226977889",
+  "source_commit": "2dd2e49e843423129e22c814f6df6ec1c8f7c673",
+  "bench_sha256": "4499bfe3f2f833440dd74a3cd097788a9c69af5c8bbc8a8eaa2abedc036bae82",
+  "binary_sha256": "9f3af2cfa0e9f46ba30eaa5cdaf07b82f5201855031ed0dfee01b481aaf38c94",
+  "monitor_sha256": "792eccacf8b7930597c8ea37dbe73ef6cff20bc867f580954ad75b8a805c9fec",
+  "vm": "apple",
+  "seed": 1729,
+  "plan": [
+    {
+      "name": "chaos",
+      "minutes": 60,
+      "env": {
+        "RESTART_EVERY": "60",
+        "CUT_EVERY": "90",
+        "TTL": "180"
+      }
+    },
+    {
+      "name": "plateau",
+      "minutes": 120,
+      "env": {
+        "RESTART_EVERY": "86400",
+        "CUT_EVERY": "300",
+        "TTL": "180",
+        "TTL_MAX": "720",
+        "SOAK_DISTINCT": "256",
+        "SOAK_SATURATE": "69632",
+        "SOAK_PLATEAU": "1",
+        "SOAK_RSS_BOUND_KB": "578637",
+        "SOAK_STATE_CEILING_BYTES": "242999429"
+      }
+    }
+  ],
+  "quieted": {
+    "apt-daily.timer": "masked",
+    "apt-daily-upgrade.timer": "masked",
+    "unattended-upgrades.service": "masked"
+  },
+  "limits": {
+    "memory_bytes": 4294967296,
+    "tasks": 256,
+    "cpu_percent": 200,
+    "tmp_bytes": 4294967296,
+    "file_bytes": 134217728,
+    "runtime_seconds": 14400
+  },
+  "admission": "NOT_ADMITTED",
+  "hardware": "NOT_QUALIFIED",
+  "scope": "mesh soak assertions; the plateau phase saturates the per-event memories and judges RSS, state file and fds per node against level and the derived ceilings",
+  "phases": [
+    {
+      "name": "chaos",
+      "minutes": 60,
+      "status": "LIMITED_PASS",
+      "started_unix": 1797401154.6062312,
+      "returncode": 0,
+      "finished_unix": 1797404846.6921144
+    },
+    {
+      "name": "plateau",
+      "minutes": 120,
+      "status": "LIMITED_PASS",
+      "started_unix": 1797404846.6929893,
+      "returncode": 0,
+      "finished_unix": 1797412235.4410596
+    }
+  ]
+}
