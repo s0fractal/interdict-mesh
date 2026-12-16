@@ -68,6 +68,9 @@ exclude_re = [
     "audit_log\\.rs:\\d+:\\d+: replace < with <= in AuditLog::open_with$",
     # Directory fsync for durability; not observable without crash injection.
     "in sync_dir",
+    # The same function emptied: which directory it opens is directory_of, which is tested
+    # (a_bare_file_names_the_current_directory_as_the_one_to_sync).
+    "audit_log\\.rs:\\d+:\\d+: replace sync_dir with \\(\\)$",
     # An offset while the clock has not stepped: 0 and +-1 ms are indistinguishable from it.
     "replace wall_offset_ms -> i64 with (0|1|-1)$",
     # wall / local is 1 while the clock has not stepped, inside the tolerance of

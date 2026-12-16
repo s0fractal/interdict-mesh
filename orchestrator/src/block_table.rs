@@ -1093,9 +1093,6 @@ impl<B: Blocklist> BlockTable<B> {
     /// reasons count: an operator ban or a peer's claim on the target is no reason to vouch for
     /// it with a claim that would outlive them on every peer.
     pub fn offers_own(&self, net: IpNet, now_ms: u64) -> bool {
-        if !self.may_withhold() {
-            return true;
-        }
         if !self.share_own {
             return false;
         }
@@ -1115,14 +1112,6 @@ impl<B: Blocklist> BlockTable<B> {
     /// Whether this node holds an own claim on `net` that no peer was offered.
     pub fn withholds(&self, net: IpNet) -> bool {
         self.withheld.contains(&canonical(net))
-    }
-
-    /// Whether any own claim can be kept off the mesh: with every source in drop and own claims
-    /// shared none is, and the lookups per target are skipped.
-    fn may_withhold(&self) -> bool {
-        !self.share_own
-            || self.default_mode == SourceMode::Observe
-            || self.sources.iter().any(|(_, m)| *m == SourceMode::Observe)
     }
 
     /// Follows what this node may offer on `net`: a withheld claim a dropping source holds now
@@ -1150,7 +1139,7 @@ impl<B: Blocklist> BlockTable<B> {
             let Some(net) = self.withdrawing.pop_first() else {
                 return;
             };
-            if self.offers_own(net, now_ms) || self.withheld.contains(&net) {
+            if self.offers_own(net, now_ms) {
                 continue;
             }
             let own = self.own_standing(net, now_ms);
@@ -2406,13 +2395,12 @@ impl<B: Blocklist> BlockTable<B> {
         if strike_due {
             self.strike(net, now_ms);
         }
-        if kind == ClaimKind::Detector
-            && self.may_withhold()
-            && self.own_standing(net, now_ms).is_empty()
-        {
-            // The first own claim on the target: no peer has one, and none gets one unless the
-            // reason noted below may offer it (`follow_offer`).
+        if kind == ClaimKind::Detector && self.own_standing(net, now_ms).is_empty() {
+            // The first own claim on the target: no peer has one, and none gets one until the
+            // reconcile below finds that a reason may offer it (`follow_offer`). What waited to
+            // be taken back here is over.
             self.withheld.insert(net);
+            self.withdrawing.remove(&net);
         }
         let claim = self.issue_own(net, kind, reason, now_ms, new_end);
         if kind == ClaimKind::Detector {
@@ -8823,7 +8811,10 @@ mod source_mode_tests {
         let mut peer = sm_peer();
         sm_repair(&t, &mut peer, SM_T0);
         assert!(peer.is_blocked(sm_net(SM_HELD)));
-        let now = SM_T0 + 61 * SM_S;
+        let end = SM_T0 + 60 * SM_S;
+        assert!(t.offers_own(sm_net(SM_HELD), end - 1));
+        assert!(!t.offers_own(sm_net(SM_HELD), end), "over at its end");
+        let now = end + SM_S;
         t.tick(now);
         sm_repair(&t, &mut peer, now);
         assert!(!peer.is_blocked(sm_net(SM_HELD)));
@@ -8843,6 +8834,25 @@ mod source_mode_tests {
         assert_eq!(sm_observing(&t, SM_HELD), Some(false), "the peer's acts");
         assert!(!t.offers_own(sm_net(SM_HELD), SM_T0));
         assert!(t.snapshot(SM_T0).0.is_empty());
+    }
+
+    /// With no reason kept the default mode decides, and an operator ban is no own claim that
+    /// could be withheld: it never goes to the mesh at all.
+    #[test]
+    fn the_default_mode_decides_for_a_target_with_no_reason_and_a_ban_is_not_withheld() {
+        let net = sm_net(SM_HELD);
+        for (default, offers) in [(SourceMode::Drop, true), (SourceMode::Observe, false)] {
+            let mut t = BlockTable::with_lists(SmModeLists::default(), SM_POLICY, SM_NODE);
+            t.set_source_modes(&[("ids".into(), SourceMode::Observe)], default)
+                .unwrap();
+            assert_eq!(t.offers_own(net, SM_T0), offers);
+            t.add_local(net, ClaimKind::Operator, "ban", SM_T0).unwrap();
+            assert!(!t.withholds(net));
+            t.add_local(net, ClaimKind::Detector, "local", SM_T0)
+                .unwrap();
+            assert_eq!(t.withholds(net), !offers);
+            assert_eq!(t.snapshot(SM_T0).0.len(), usize::from(offers));
+        }
     }
 
     #[test]
@@ -8868,6 +8878,18 @@ mod source_mode_tests {
         let mut back = restart(&mut t, SM_T0 + 2 * SM_S);
         assert_eq!(back.take_withdrawn().len(), 1);
         assert!(back.snapshot(SM_T0 + 2 * SM_S).0.is_empty());
+        // Nor is a claim that follows one which ended before its turn came.
+        back.withdrawing.insert(sm_net("203.0.113.8"));
+        sm_signal(
+            &mut back,
+            "ids",
+            Some("2"),
+            "203.0.113.8",
+            SM_T0 + 2 * SM_S,
+            600,
+        );
+        back.tick(SM_T0 + 2 * SM_S);
+        assert!(back.take_withdrawn().is_empty());
         let mut again = restart(&mut back, SM_T0 + 3 * SM_S);
         assert!(again.take_withdrawn().is_empty(), "taken back once");
     }
@@ -8909,12 +8931,15 @@ mod source_mode_tests {
         t.withdraw_offers(SM_T0);
         assert!(t.take_withdrawn().is_empty(), "no room for the records");
         assert_eq!(t.snapshot(SM_T0).0.len(), total);
+        t.retractions.remove(&format!("{:064x}", 0));
+        t.withdraw_offers(SM_T0);
+        assert_eq!(t.take_withdrawn().len(), 1, "room for one record");
         t.retractions.clear();
         t.tick(SM_T0);
         assert_eq!(t.take_withdrawn().len(), MAX_TICK_SETTLES);
-        assert_eq!(t.snapshot(SM_T0).0.len(), 17);
+        assert_eq!(t.snapshot(SM_T0).0.len(), 16);
         t.tick(SM_T0);
-        assert_eq!(t.take_withdrawn().len(), 17);
+        assert_eq!(t.take_withdrawn().len(), 16);
         assert!(t.snapshot(SM_T0).0.is_empty());
         assert_eq!(t.claims.len(), total, "each replaced by one");
     }
