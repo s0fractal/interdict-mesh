@@ -41,7 +41,10 @@ On a disposable systemd VM, `scripts/campaign.py --binary ABSOLUTE_BINARY
 --monitor ABSOLUTE_MONITOR --output NEW_DIRECTORY [--profile rc1|long]` first stops
 and masks the VM's apt timers and unattended-upgrades, then runs the profile's phases,
 each only if the previous one passed: `rc1` (default) a 60 min chaos phase and a 120 min
-plateau phase without restarts; `long` 24h and then 72h (ADR-0031 rule 5). Invoke with root. Keep the committed source
+plateau phase without restarts; `long` (ADR-0031 rule 5) 24h of the same plateau, so that a process
+lives a day and its growth is judged, and then 72h with a random node restarted every 10 min. The
+receipt names the binary by its digest and the harness by its commit: a candidate may be judged by a
+later harness. Invoke with root. Keep the committed source
 checkout frozen for the entire experiment and put binaries/output outside
 `/tmp` and `/var/tmp`, which PrivateTmp hides. The unit has 4 GiB memory, 4 GiB
 temporary storage, 256 tasks, 200% CPU, 128 MiB per file and a wall limit of the

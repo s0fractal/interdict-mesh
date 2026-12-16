@@ -7,7 +7,9 @@ plateau phase without restarts. The plateau first drives each node's per-event m
 their bounds (SOAK_SATURATE), keeps every claim's life short (TTL_MAX), and then judges RSS,
 state file and fds level, within ceilings derived from the bounds and the measured cost of an
 entry (MEMORY, docs/RUNBOOK.md §4).
---profile long: the 24 h and 72 h phases RC-2 needs.
+--profile long: the 24 h and 72 h phases RC-2 needs. The 24 h are the plateau again, so that a
+process lives a day and its growth is judged; the 72 h restart a random node every 10 min
+(bench/mesh.sh's defaults), so no process there lives long enough to show a slow leak.
 
 The VM's own maintenance is stopped first: apt's timers and unattended-upgrades restarted
 the node under test in the 2026-10-20 campaign (needrestart, 6.47 h).
@@ -28,6 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # refuses it when a bound in the code no longer matches the one it was measured at.
 MEMORY = json.loads((ROOT / 'docs/measurements/2026-10-29-memory-at-bounds/bounds.json').read_text())
 NODES = 3
+NO_RESTART = 7 * 86400  # s: past the end of any phase
 
 
 def plateau_env():
@@ -39,7 +42,7 @@ def plateau_env():
     saturate = bounds['MAX_EVENTS'] + MEMORY['eviction_margin']
     rss_kb = at_all['rss_kb'] + -(-(NODES - 1) * MEMORY['replay_guard_bytes_per_peer'] // 1024)
     state = at_all['state_bytes'] + bounds['MAX_MESH_FLOORS'] * MEMORY['state_bytes_per_entry']['mesh floor']
-    return {'RESTART_EVERY': '86400', 'CUT_EVERY': '300', 'TTL': '180', 'TTL_MAX': '720',
+    return {'RESTART_EVERY': str(NO_RESTART), 'CUT_EVERY': '300', 'TTL': '180', 'TTL_MAX': '720',
             'SOAK_DISTINCT': '256', 'SOAK_SATURATE': str(saturate), 'SOAK_PLATEAU': '1',
             'SOAK_RSS_BOUND_KB': str(rss_kb), 'SOAK_STATE_CEILING_BYTES': str(state)}
 
@@ -47,7 +50,7 @@ def plateau_env():
 PROFILES = {
     'rc1': [{'name': 'chaos', 'minutes': 60, 'env': {'RESTART_EVERY': '60', 'CUT_EVERY': '90', 'TTL': '180'}},
             {'name': 'plateau', 'minutes': 120, 'env': plateau_env()}],
-    'long': [{'name': '24h', 'minutes': 24 * 60, 'env': {}}, {'name': '72h', 'minutes': 72 * 60, 'env': {}}],
+    'long': [{'name': '24h', 'minutes': 24 * 60, 'env': plateau_env()}, {'name': '72h', 'minutes': 72 * 60, 'env': {}}],
 }
 # Host maintenance that restarts services under test; stopped and masked before a campaign.
 QUIET = ('apt-daily.timer', 'apt-daily-upgrade.timer', 'unattended-upgrades.service')
