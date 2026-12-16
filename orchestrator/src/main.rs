@@ -680,7 +680,9 @@ struct Args {
 }
 
 /// How often each node reports its load to itself and its mesh peers.
-const TELEMETRY_INTERVAL: Duration = Duration::from_secs(5);
+const TELEMETRY_INTERVAL: Duration = Duration::from_millis(common::load::TELEMETRY_INTERVAL_MS);
+/// A node silent for longer leaves the cluster view.
+const PEER_SILENCE: Duration = Duration::from_millis(common::load::PEER_SILENCE_MS);
 /// A peer gets at most one snapshot (answer to SyncRequest) per this long.
 const SYNC_COOLDOWN: Duration = Duration::from_secs(5);
 /// How often the host's addresses and default gateways are re-read for the never-block policy.
@@ -1805,7 +1807,7 @@ async fn main() -> Result<(), anyhow::Error> {
     }
 
     // Nodes report every TELEMETRY_INTERVAL; one missed report is tolerated, three are not.
-    let bird_eye = BirdEyeView::new(args.storm_threshold, TELEMETRY_INTERVAL * 3);
+    let bird_eye = BirdEyeView::new(args.storm_threshold, PEER_SILENCE);
     let (telemetry_tx, telemetry_rx) = mpsc::channel::<NodeTelemetry>(1000);
     let telemetry_tx_mesh = telemetry_tx.clone();
     let cluster_summary = Arc::new(std::sync::RwLock::new(mesh_sync::ClusterSummary::default()));
@@ -2319,7 +2321,7 @@ async fn main() -> Result<(), anyhow::Error> {
         });
     }
 
-    let mut ticker = tokio::time::interval(Duration::from_secs(1));
+    let mut ticker = tokio::time::interval(Duration::from_millis(common::load::REPORT_TICK_MS));
     let mut tick_max_secs = 0.0f64;
     let mut load_shadow =
         common::load::LoadShadowRuntime::default_with_enabled(args.shadow_load_adapt);

@@ -199,6 +199,16 @@ impl LoadObserver {
     }
 }
 
+/// How often a node reports its load to itself and its peers.
+pub const TELEMETRY_INTERVAL_MS: u64 = 5_000;
+/// A node silent for longer than this leaves its peers' view of the cluster, and with it the share
+/// of nodes under attack that engages the storm latch.
+pub const PEER_SILENCE_MS: u64 = 3 * TELEMETRY_INTERVAL_MS;
+/// Reports are sent on the node's one-second tick, so an interval can run over by one tick.
+pub const REPORT_TICK_MS: u64 = 1_000;
+/// The longest interval at which one lost report still leaves the node in its peers' view.
+pub const MAX_TELEMETRY_INTERVAL_MS: u64 = PEER_SILENCE_MS / 2 - REPORT_TICK_MS;
+
 /// Approved bounds for proposing the telemetry sample interval in milliseconds (T5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TelemetryBounds {
@@ -421,12 +431,13 @@ impl LoadShadowRuntime {
         }
     }
 
-    /// Approved shadow telemetry-interval bounds in milliseconds (1 s .. 30 s, baseline 5 s).
+    /// Shadow telemetry-interval bounds in milliseconds (1 s .. 6.5 s, baseline 5 s). The upper one
+    /// is the peers' (`MAX_TELEMETRY_INTERVAL_MS`): a node that reports less often leaves their view.
     pub const fn default_bounds() -> TelemetryBounds {
         TelemetryBounds {
             min_interval_ms: 1_000,
-            baseline_interval_ms: 5_000,
-            max_interval_ms: 30_000,
+            baseline_interval_ms: TELEMETRY_INTERVAL_MS,
+            max_interval_ms: MAX_TELEMETRY_INTERVAL_MS,
             max_step_ms: 5_000,
         }
     }
@@ -560,7 +571,8 @@ mod tests {
     use super::{
         evaluate_shadow_candidate, propose_telemetry_interval_ms, raw_regime, LoadConfig,
         LoadObserver, LoadRegime, LoadSample, LoadShadowRuntime, ObserveError, ProposalError,
-        RunSummary, ShadowEvalPolicy, ShadowProposalVerdict, TelemetryBounds,
+        RunSummary, ShadowEvalPolicy, ShadowProposalVerdict, TelemetryBounds, PEER_SILENCE_MS,
+        REPORT_TICK_MS, TELEMETRY_INTERVAL_MS,
     };
 
     const CFG: LoadConfig = LoadConfig {
@@ -1293,6 +1305,23 @@ mod tests {
         assert_eq!(calm.regime, LoadRegime::Calm);
         assert_eq!(calm.recoveries, 1);
         assert_eq!(calm.proposed_interval_ms, BOUNDS.baseline_interval_ms);
+    }
+
+    /// An overloaded node asks for the longest interval there is: with one report lost and each sent
+    /// a tick late, its peers must still hear from it in time.
+    #[test]
+    fn no_proposed_interval_takes_the_node_out_of_its_peers_view() {
+        let mut rt = LoadShadowRuntime::default_with_enabled(true);
+        let mut longest = 0;
+        for _ in 0..100 {
+            rt.observe_tick(sample(70_000, 0, 80_000, 0));
+            longest = longest.max(rt.snapshot().proposed_interval_ms);
+        }
+        assert!(longest > TELEMETRY_INTERVAL_MS, "it did propose one");
+        assert!(
+            2 * (longest + REPORT_TICK_MS) <= PEER_SILENCE_MS,
+            "{longest} ms"
+        );
     }
 
     #[test]
