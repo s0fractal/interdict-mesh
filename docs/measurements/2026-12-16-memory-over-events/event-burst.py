@@ -1,4 +1,4 @@
-"""drive.py OUT: beside a running `mesh.sh soak`: samples each node's memory every 30 s, and between FROM and TO seconds
+"""event-burst.py OUT: beside a running `mesh.sh soak`: samples each node's memory every 30 s, and between FROM and TO seconds
 sends RATE new-id signals a second to each node over one connection, on the soak's own 256 addresses."""
 import glob, os, socket, sys, threading, time
 OUT, FROM, TO, RATE, END = sys.argv[1], 2400, 4200, 50, 6120

@@ -6,9 +6,10 @@
 from 28 MB again. The two-hour plateau is the longest life of a process in all of RC-2.
 
 **Run:** candidate `2dd2e49`'s binaries, the plateau phase as `campaign.py` sets it (3 nodes, 256 addresses, event memory saturated first, a cut
-every 300 s, no restarts), 100 minutes. From the 40th to the 70th minute [drive.py](drive.py) added 50 signals a second with new event ids to
+every 300 s, no restarts), 100 minutes. From the 40th to the 70th minute [event-burst.py](event-burst.py) added 50 signals a second with new event ids to
 each node: 89 996 a node, as many as the plain load gives it in 51 hours. The expectations were written first:
 [PLAN.md](PLAN.md). Samples every 30 s: [memory.csv](memory.csv).
+The driver ran under the name `drive.py`; it was renamed here, its code unchanged, because an older record cites a file of that name.
 
 | RSS, kB | node 1 | node 2 | node 3 |
 |---|---|---|---|
