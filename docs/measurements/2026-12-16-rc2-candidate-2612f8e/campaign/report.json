@@ -1,0 +1,72 @@
+{
+  "profile": "sokol.vm-campaign.v2",
+  "campaign": "rc1",
+  "status": "LIMITED_PASS",
+  "unit": "sokol-campaign-1797384610969752909",
+  "source_commit": "2612f8eb4ef76bf4f3c0c7da75b94273a3bf79de",
+  "bench_sha256": "dc8547c14bf25fb67b377aa76015bbb69016cb957ae2ee34e29b2784346929c7",
+  "binary_sha256": "1c88b54b646e13f51f22ce7122d84e42e43639bbd764003f80f40da7ff3fd44e",
+  "monitor_sha256": "810eb746bacf371f90bd63ffb7e9027acb7144207c6d41469d8d7fdbfc616664",
+  "vm": "apple",
+  "seed": 1729,
+  "plan": [
+    {
+      "name": "chaos",
+      "minutes": 60,
+      "env": {
+        "RESTART_EVERY": "60",
+        "CUT_EVERY": "90",
+        "TTL": "180"
+      }
+    },
+    {
+      "name": "plateau",
+      "minutes": 120,
+      "env": {
+        "RESTART_EVERY": "86400",
+        "CUT_EVERY": "300",
+        "TTL": "180",
+        "TTL_MAX": "720",
+        "SOAK_DISTINCT": "256",
+        "SOAK_SATURATE": "69632",
+        "SOAK_PLATEAU": "1",
+        "SOAK_RSS_BOUND_KB": "578637",
+        "SOAK_STATE_CEILING_BYTES": "242999429"
+      }
+    }
+  ],
+  "quieted": {
+    "apt-daily.timer": "masked",
+    "apt-daily-upgrade.timer": "masked",
+    "unattended-upgrades.service": "masked"
+  },
+  "limits": {
+    "memory_bytes": 4294967296,
+    "tasks": 256,
+    "cpu_percent": 200,
+    "tmp_bytes": 4294967296,
+    "file_bytes": 134217728,
+    "runtime_seconds": 14400
+  },
+  "admission": "NOT_ADMITTED",
+  "hardware": "NOT_QUALIFIED",
+  "scope": "mesh soak assertions; the plateau phase saturates the per-event memories and judges RSS, state file and fds per node against level and the derived ceilings",
+  "phases": [
+    {
+      "name": "chaos",
+      "minutes": 60,
+      "status": "LIMITED_PASS",
+      "started_unix": 1797384611.359859,
+      "returncode": 0,
+      "finished_unix": 1797388304.1168342
+    },
+    {
+      "name": "plateau",
+      "minutes": 120,
+      "status": "LIMITED_PASS",
+      "started_unix": 1797388304.117825,
+      "returncode": 0,
+      "finished_unix": 1797395690.9563844
+    }
+  ]
+}
