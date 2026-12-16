@@ -39,7 +39,7 @@ every one. Longest tick 0.029 s (0.032 s). Judged from t = 1 320 s, first agains
 | 3 | 52 324 → 53 464 | 3 707 419 → 3 703 207 | 27 → 27 |
 
 RSS rose 1.9 / 1.3 / 2.2 % (1.5 / 1.0 / 0.6 %), and on every node the last sample is the highest, as on the last three
-candidates. Two hours cannot say whether that ends.
+candidates. Two hours cannot say whether that ends; [90 000 events more a node](../2026-12-16-memory-over-events/README.md) added 2.3 MB at most.
 
 ## Rule 4: benches on the candidate
 
@@ -90,14 +90,15 @@ likely reading, not a measured one. Both runs lie within what the same source sh
 The tick is within S7 and the memory within the plan of RUNBOOK §4 (2.2 GiB, 2.36 GB). A peaked at 1.66 GB
 943 s into the run and stayed under 1.63 after. **B was still setting new highs five minutes before the end** (1.65 GB at
 1 601 s, 35 MB over ten minutes before), and went no higher in the rest. On `2612f8e` it was A that rose last. Whether either
-ends is for the long campaign.
+ends is not known: the long campaign does not run a node at its bounds.
 
 Not reached: own retraction records and lease records at 262 144 (93 870 lease records at A's end).
 
 ## What this does not establish
 
-- Nothing with a period over three hours: a leak slower than the plateau sees, log rotation at a day's volume,
-  the host's daily timers. That is what `--profile long` is for.
+- Nothing with a period over three hours: log rotation at a day's volume, the host's daily timers. That is what
+  `--profile long` is for. A leak slower than the plateau sees is not: that profile restarts a random node every 10 minutes
+  (corrected 2026-12-16; [a separate run](../2026-12-16-memory-over-events/README.md) looked for one).
 - One VM, three nodes (ten in one bench), generic XDP: no physical NIC, no upstream router's FlowSpec
   validation, no mesh above ten nodes here.
 - The x86_64 candidate was neither run nor built again.

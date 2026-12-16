@@ -96,8 +96,9 @@ the last one fought for one lock.
 
 ## What this does not establish
 
-- Nothing with a period over three hours: a leak slower than the plateau sees, log rotation at a day's volume,
-  the host's daily timers. That is what `--profile long` is for.
+- Nothing with a period over three hours: log rotation at a day's volume, the host's daily timers. That is what
+  `--profile long` is for. A leak slower than the plateau sees is not: that profile restarts a random node every 10 minutes
+  (corrected 2026-12-16; [a separate run](../2026-12-16-memory-over-events/README.md) looked for one).
 - One VM, three nodes (ten in one bench), generic XDP: no physical NIC, no upstream router's FlowSpec
   validation, no mesh above ten nodes here.
 - No second agent has read this record.
