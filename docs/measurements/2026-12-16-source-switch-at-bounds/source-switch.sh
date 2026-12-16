@@ -42,7 +42,8 @@ python3 "$HERE/samples.py" "$OUT/samples.csv" & PIDS+=("$!")
 python3 "$DRIVE" --socket "$OUT/a/ipc.sock" --metrics http://127.0.0.1:9481/metrics --pid "${PIDS[0]}" \
     --out "$OUT/a/driven" --count "$COUNT" --conns 4 --hold 5 --max-seconds 240 --ttl 3600 >"$OUT/drive.txt" 2>&1
 active() { metric "$1" 'interdict_blocks_active{family="ipv4"}'; }
-for _ in $(seq 1 120); do [ "$(active 9482)" = "$COUNT" ] && break; sleep 1; done
+FULL=$((4 * COUNT < 65536 ? 4 * COUNT : 65536))
+for _ in $(seq 1 120); do [ "$(active 9482)" = "$FULL" ] && break; sleep 1; done
 sleep 20
 switch() {
     modes "$1"; local t0; t0=$(date +%s.%N)
