@@ -92,7 +92,7 @@ separate the two are in the [measurement](../2026-12-16-state-copy-contention/RE
 
 The tick is within S7 and the memory within the plan of RUNBOOK §4 (2.2 GiB, 2.36 GB). **On A the RSS was still rising
 at the end:** 1.65 GB from the 10th to the 20th minute, then 1.70 GB, its highest, in the last minutes. On B it was level from the
-15th. Whether A's rise ends is for the long campaign.
+15th. Whether A's rise ends is not known: the long campaign does not run a node at its bounds.
 
 Not reached: own retraction records and lease records at 262 144 (100 089 lease records at A's end).
 
@@ -105,8 +105,9 @@ another program, 1 MB smaller, so **these figures do not carry over to it: rules
 
 ## What this does not establish
 
-- Nothing with a period over three hours: a leak slower than the plateau sees, log rotation at a day's volume,
-  the host's daily timers. That is what `--profile long` is for.
+- Nothing with a period over three hours: log rotation at a day's volume, the host's daily timers. That is what
+  `--profile long` is for. A leak slower than the plateau sees is not: that profile restarts a random node every 10 minutes
+  (corrected 2026-12-16; [a separate run](../2026-12-16-memory-over-events/README.md) looked for one).
 - One VM, three nodes (ten in one bench), generic XDP: no physical NIC, no upstream router's FlowSpec
   validation, no mesh above ten nodes here.
 - No second agent has read this record.

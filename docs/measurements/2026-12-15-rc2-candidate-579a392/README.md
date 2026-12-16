@@ -138,8 +138,9 @@ the tick. The answer has no target in ADR-0031; over 1 800 s its p50 is 0.16 to 
 
 ## What this does not establish
 
-- Nothing with a period over three hours: a leak slower than the plateau sees, log rotation at a day's volume,
-  the host's daily timers. That is what `--profile long` is for.
+- Nothing with a period over three hours: log rotation at a day's volume, the host's daily timers. That is what
+  `--profile long` is for. A leak slower than the plateau sees is not: that profile restarts a random node every 10 minutes
+  (corrected 2026-12-16; [a separate run](../2026-12-16-memory-over-events/README.md) looked for one).
 - One VM, three nodes (ten in one bench), generic XDP: no physical NIC, no upstream router's FlowSpec
   validation, no mesh above ten nodes here.
 - The copy thread: one 1 800 s run and two of 60 s, on one VM with ten workers and glibc 2.39.
