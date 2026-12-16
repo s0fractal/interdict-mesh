@@ -663,7 +663,8 @@ load observer (ADR-0039) `interdict_load_regime` (0 calm, 1 elevated, 2 overload
 tick budget), `interdict_shadow_telemetry_interval_ms`, `interdict_shadow_load_transitions_total`
 and `interdict_shadow_load_rollbacks_total`. The observer runs on every node; `--shadow-load-adapt`
 only lets it propose a telemetry interval, which it never applies (the live cadence stays as it
-is), and `/status` carries the same under `shadow_load` with the peak resident set in kB.
+is) and which is at most 6.5 s, so that peers, who drop a node silent for 15 s, would still hear
+from it with one report lost, and `/status` carries the same under `shadow_load` with the peak resident set in kB.
 
 Kernel drop events reach user space at most 64 times per second per CPU (trap-port events only
 for connection attempts); the rest are counted in `interdict_xdp_events_suppressed_total`.

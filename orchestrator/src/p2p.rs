@@ -2914,6 +2914,33 @@ mod tests {
         assert_eq!(guard.remembered(), senders as usize + 1);
     }
 
+    /// What one load report costs its sender: the signature and the encoding, once for all peers.
+    /// `cargo test --release -p orchestrator --bin orchestrator -- --ignored --nocapture cost_of_one_load_report`
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn cost_of_one_load_report() {
+        let crypto = NodeCrypto::generate();
+        let report = NetworkMessage::Command(MeshCommand::Telemetry {
+            node_id: 1,
+            rx_pps: 1_000_000,
+            drops_per_sec: 1_000_000,
+            under_attack: true,
+            blocks_active: 100_000,
+        });
+        let mut micros: Vec<u128> = (0..2_000)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                std::hint::black_box(seal(&crypto, 1, &report).unwrap());
+                started.elapsed().as_micros()
+            })
+            .collect();
+        micros.sort_unstable();
+        println!(
+            "one load report: p50 {} us, p99 {} us, max {} us",
+            micros[1_000], micros[1_980], micros[1_999]
+        );
+    }
+
     /// The node-wide envelope: 30 pinned peers at their full limit are 30 000 frames/s and 240
     /// MiB/s over 60 connections, and 0.75 of a core verifying small frames.
     #[test]

@@ -561,6 +561,7 @@ impl Default for Persisted {
             support: Vec::new(),
             sources: Vec::new(),
             support_sources: Vec::new(),
+            withheld: Vec::new(),
             saved_ms: None,
             mesh_floors: Vec::new(),
         }
@@ -580,6 +581,7 @@ impl Persisted {
         self.peer_ends.sort_unstable();
         self.support.sort_unstable();
         self.support_sources.sort_unstable();
+        self.withheld.sort_unstable();
     }
 }
 
@@ -639,6 +641,10 @@ pub struct Persisted {
     /// a reason without an entry here is the default source's.
     #[serde(default)]
     pub support_sources: Vec<(String, Vec<u8>)>,
+    /// Targets whose own claims no peer was offered (ADR-0035), so a restart takes back only
+    /// what a peer may hold. A file without it predates the field: every claim counts as offered.
+    #[serde(default)]
+    pub withheld: Vec<String>,
     /// Wall-clock time of this write. A restore keeps no claim longer than it had left then,
     /// so a clock that is wrong at the restart cannot stretch it (ADR-0017). A file without it
     /// predates the field and is restored by its signed ends alone.
@@ -740,6 +746,15 @@ pub struct BlockTable<B = KernelBlocklist> {
     sources: Vec<(String, SourceMode)>,
     /// The mode of DEFAULT_SOURCE and of a name not configured.
     default_mode: SourceMode,
+    /// Targets whose own detector claims no peer was offered (ADR-0035): only observing sources
+    /// held them, or this node shares nothing. Any other own detector claim is on the mesh, in
+    /// this node's snapshot and in its digest. At most one per target in `by_target`.
+    withheld: HashSet<IpNet>,
+    /// Targets whose offered claims this node no longer stands behind on the mesh: each tick
+    /// takes some of them back (`withdraw_offers`).
+    withdrawing: std::collections::BTreeSet<IpNet>,
+    /// Claims taken back so since the last [`Self::take_withdrawn`].
+    withdrawn: Vec<ClaimId>,
     /// Per applied target (ADR-0035): whether its kernel entry observes now, and what it did
     /// since it was applied. At most one per entry of `applied`.
     entry_modes: HashMap<IpNet, (bool, EntryModes)>,
@@ -843,6 +858,9 @@ impl<B: Blocklist> BlockTable<B> {
             share_own: true,
             sources: Vec::new(),
             default_mode: SourceMode::Drop,
+            withheld: HashSet::new(),
+            withdrawing: std::collections::BTreeSet::new(),
+            withdrawn: Vec::new(),
             entry_modes: HashMap::new(),
             lease_ends: HashMap::new(),
             lease_room: Vec::new(),
@@ -869,10 +887,8 @@ impl<B: Blocklist> BlockTable<B> {
         self.in_flight.load(std::sync::atomic::Ordering::Acquire) != 0
     }
 
-    /// Sets the nodes whose claims may count here (R26-01: an unknown or revoked origin's
-    /// claims are known but never enforced).
     /// Stops (or resumes) offering this node's own claims to the mesh: its snapshots and
-    /// digests then leave them out, and peers that hold them drop them at the next repair.
+    /// digests then leave them out, and those a peer was offered before are taken back.
     pub fn set_share_own(&mut self, share: bool) {
         self.share_own = share;
     }
@@ -981,8 +997,15 @@ impl<B: Blocklist> BlockTable<B> {
             self.dirty = true;
         }
         if !changed.is_empty() {
-            let applied: Vec<IpNet> = self.applied.iter().copied().collect();
-            for net in applied {
+            // Also the targets the never-block policy suspends: no entry here, but a claim on
+            // the mesh.
+            let nets: HashSet<IpNet> = self
+                .applied
+                .iter()
+                .chain(self.support.keys())
+                .copied()
+                .collect();
+            for net in nets {
                 // A failed rewrite stays pending and is retried as any map operation is.
                 let _ = self.reconcile(net, now_ms);
             }
@@ -1054,14 +1077,109 @@ impl<B: Blocklist> BlockTable<B> {
 
     /// Whether only observing sources hold `net` (ADR-0035): its kernel entry observes, and this
     /// node's claim on it is not offered to the mesh.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "the node asks `withholds`; tests read the entry's mode"
+        )
+    )]
     pub fn observes_target(&self, net: IpNet, now_ms: u64) -> bool {
         self.observes(&canonical(net), now_ms)
     }
 
     /// Whether this node's own claim on `net` goes to the mesh: own claims are shared
-    /// (ADR-0018) and some source in drop holds the target (ADR-0035).
+    /// (ADR-0018) and some source in drop holds the target (ADR-0035). Only this node's own
+    /// reasons count: an operator ban or a peer's claim on the target is no reason to vouch for
+    /// it with a claim that would outlive them on every peer.
     pub fn offers_own(&self, net: IpNet, now_ms: u64) -> bool {
-        self.share_own && !self.observes_target(net, now_ms)
+        if !self.share_own {
+            return false;
+        }
+        let mut live = self
+            .support
+            .get(&canonical(net))
+            .into_iter()
+            .flatten()
+            .filter(|s| s.until.is_none_or(|u| u > now_ms))
+            .peekable();
+        if live.peek().is_none() {
+            return self.default_mode == SourceMode::Drop;
+        }
+        live.any(|s| self.mode_of(s.source) == SourceMode::Drop)
+    }
+
+    /// Whether this node holds an own claim on `net` that no peer was offered.
+    pub fn withholds(&self, net: IpNet) -> bool {
+        self.withheld.contains(&canonical(net))
+    }
+
+    /// Follows what this node may offer on `net`: a withheld claim a dropping source holds now
+    /// is offered from here on (peers get it with the next repair, or live from the caller),
+    /// and an offered one only observing sources hold is queued to be taken back.
+    fn follow_offer(&mut self, net: IpNet, now_ms: u64) {
+        if self.offers_own(net, now_ms) {
+            self.withdrawing.remove(&net);
+            if self.withheld.remove(&net) {
+                self.dirty = true;
+            }
+        } else if !self.withheld.contains(&net) && !self.own_standing(net, now_ms).is_empty() {
+            self.withdrawing.insert(net);
+        }
+    }
+
+    /// Takes back offered claims this node no longer stands behind, at most MAX_TICK_SETTLES
+    /// targets a call. A peer's copy ends only with a retraction, and a retracted id can never be
+    /// offered again, so the claim is replaced here by one with the same end and reason that no
+    /// peer was told of: the kernel entry keeps observing, and a source returned to drop offers
+    /// that one. Until its turn a claim stays in the snapshot and the digest, so a peer's view
+    /// and this node's agree throughout. With no room for the records the rest waits.
+    fn withdraw_offers(&mut self, now_ms: u64) {
+        for _ in 0..MAX_TICK_SETTLES {
+            let Some(net) = self.withdrawing.pop_first() else {
+                return;
+            };
+            if self.offers_own(net, now_ms) {
+                continue;
+            }
+            let own = self.own_standing(net, now_ms);
+            let Some(end) = own.iter().map(|(_, end)| *end).reduce(later) else {
+                continue;
+            };
+            if own.len() > MAX_KNOWN_CLAIMS.saturating_sub(self.retractions.len()) {
+                self.withdrawing.insert(net);
+                return;
+            }
+            let mut kept = None;
+            for (id, claim_end) in own {
+                let r = self.retractions.entry(id.clone()).or_default();
+                if !r.by_nodes.contains(&self.node_id) {
+                    r.by_nodes.push(self.node_id);
+                }
+                r.forget_ms = claim_end;
+                let held = self.forget_held(&id);
+                if claim_end == end {
+                    kept = held.or(kept);
+                }
+                self.withdrawn.push(id);
+            }
+            if let Some(old) = kept {
+                let claim =
+                    self.issue_own(net, ClaimKind::Detector, &old.claim.reason, now_ms, end);
+                // The never-block verdict is the target's, as where a claim is shortened.
+                if let Some(h) = self.claims.get_mut(&claim.id()) {
+                    h.allowed = old.allowed;
+                }
+            }
+            self.withheld.insert(net);
+            self.dirty = true;
+        }
+    }
+
+    /// The claims taken back since the last call, for the caller to tell the mesh. A peer that
+    /// misses it repairs by digest: the snapshot lists this node's retractions.
+    pub fn take_withdrawn(&mut self) -> Vec<ClaimId> {
+        std::mem::take(&mut self.withdrawn)
     }
 
     /// Applied targets whose kernel entry acts (drops): what FlowSpec may announce (ADR-0035).
@@ -1100,6 +1218,8 @@ impl<B: Blocklist> BlockTable<B> {
         self.end_of(claim).is_none_or(|e| e > now_ms)
     }
 
+    /// Sets the nodes whose claims may count here (R26-01: an unknown or revoked origin's
+    /// claims are known but never enforced).
     pub fn set_pinned(&mut self, pinned: HashSet<u64>, now_ms: u64) {
         self.pinned = Some(pinned);
         let nets: Vec<IpNet> = self.by_target.keys().copied().collect();
@@ -1263,6 +1383,7 @@ impl<B: Blocklist> BlockTable<B> {
 
     /// Brings the kernel entry for `net` in line with the claims. `Err` leaves it pending.
     fn reconcile(&mut self, net: IpNet, now_ms: u64) -> Result<(), MapError> {
+        self.follow_offer(net, now_ms);
         let want = self.wanted(&net, now_ms);
         let have = self.applied.contains(&net);
         let observe = want && self.observes(&net, now_ms);
@@ -1707,6 +1828,7 @@ impl<B: Blocklist> BlockTable<B> {
             set.remove(id);
             if set.is_empty() {
                 self.by_target.remove(&h.net);
+                self.withheld.remove(&h.net);
             }
         }
         Some(h)
@@ -2273,6 +2395,13 @@ impl<B: Blocklist> BlockTable<B> {
         if strike_due {
             self.strike(net, now_ms);
         }
+        if kind == ClaimKind::Detector && self.own_standing(net, now_ms).is_empty() {
+            // The first own claim on the target: no peer has one, and none gets one until the
+            // reconcile below finds that a reason may offer it (`follow_offer`). What waited to
+            // be taken back here is over.
+            self.withheld.insert(net);
+            self.withdrawing.remove(&net);
+        }
         let claim = self.issue_own(net, kind, reason, now_ms, new_end);
         if kind == ClaimKind::Detector {
             self.note_support_from(net, event, new_end, source);
@@ -2744,6 +2873,7 @@ impl<B: Blocklist> BlockTable<B> {
                 lifted.extend(self.settle(vec![net], now_ms));
             }
         }
+        self.withdraw_offers(now_ms);
         lifted
     }
 
@@ -2824,9 +2954,10 @@ impl<B: Blocklist> BlockTable<B> {
     fn shared(&self, id: &ClaimId, h: &Held, now_ms: u64) -> bool {
         (self.share_own || h.claim.issuer != self.node_id)
             && h.claim.kind == ClaimKind::Detector
-            // An own claim only observing sources hold stays here (ADR-0035), as every own
-            // claim of a node in observe does (ADR-0018).
-            && !(h.claim.issuer == self.node_id && self.observes(&h.net, now_ms))
+            // An own claim only observing sources ever held stays here (ADR-0035), as every own
+            // claim of a node in observe does (ADR-0018). One offered before is shared until it
+            // is taken back (`withdraw_offers`).
+            && !(h.claim.issuer == self.node_id && self.withheld.contains(&h.net))
             && h.live(now_ms)
             && !self
                 .retractions
@@ -2999,6 +3130,7 @@ impl<B: Blocklist> BlockTable<B> {
             support,
             sources: self.sources.iter().map(|(name, _)| name.clone()).collect(),
             support_sources,
+            withheld: self.withheld.iter().map(show).collect(),
             saved_ms: Some(self.to_wall(now_ms)),
             mesh_floors: Vec::new(),
         }
@@ -3171,6 +3303,12 @@ impl<B: Blocklist> BlockTable<B> {
                 },
             );
             nets.push(net);
+        }
+        for net in state.withheld.iter().filter_map(|t| parse_target(t)) {
+            let net = canonical(net);
+            if self.by_target.contains_key(&net) {
+                self.withheld.insert(net);
+            }
         }
         dropped.log();
         self.restore_dropped = dropped;
@@ -8565,5 +8703,244 @@ mod source_mode_tests {
         );
         let ids = t.source_index("ids");
         assert_eq!(t.mode_of(ids), SourceMode::Drop);
+    }
+
+    // ADR-0037's open limit: a claim already on the mesh when its source returns to observe.
+
+    /// What a peer of this node holds, with every source in drop.
+    fn sm_peer() -> BlockTable<SmModeLists> {
+        BlockTable::with_lists(SmModeLists::default(), SM_POLICY, SM_NODE + 1)
+    }
+
+    /// One digest of `node` reaching `peer`, with the repair it asks for; false when none was.
+    fn sm_repair(
+        node: &BlockTable<SmModeLists>,
+        peer: &mut BlockTable<SmModeLists>,
+        now: u64,
+    ) -> bool {
+        if peer.digest_of(SM_NODE, now) == node.digest(now) {
+            return false;
+        }
+        let (claims, retracted) = node.snapshot(now);
+        for claim in claims {
+            peer.adopt(claim, true, now);
+        }
+        peer.retract(SM_NODE, &retracted, now);
+        true
+    }
+
+    const SM_HELD: &str = "203.0.113.7";
+
+    #[test]
+    fn a_source_returned_to_observe_takes_its_blocks_back_from_the_mesh() {
+        let mut t = sm_moded();
+        t.switch_source_modes(&[("ids".into(), SourceMode::Drop)], SM_T0)
+            .unwrap();
+        sm_signal(&mut t, "ids", Some("1"), SM_HELD, SM_T0, 600);
+        sm_signal(&mut t, "crowdsec", Some("2"), "203.0.113.8", SM_T0, 600);
+        let mut peer = sm_peer();
+        assert!(sm_repair(&t, &mut peer, SM_T0));
+        assert!(peer.is_blocked(sm_net(SM_HELD)));
+
+        let now = SM_T0 + SM_S;
+        t.switch_source_modes(&[("ids".into(), SourceMode::Observe)], now)
+            .unwrap();
+        assert!(
+            !sm_repair(&t, &mut peer, now),
+            "the views agree until the claim is taken back"
+        );
+        t.tick(now);
+        let withdrawn = t.take_withdrawn();
+        assert_eq!(withdrawn.len(), 1);
+        assert!(t.take_withdrawn().is_empty());
+        // Live, as the node broadcasts it: nothing is left to repair.
+        let mut live = sm_peer();
+        for claim in peer.claims.values().map(|h| h.claim.clone()) {
+            live.adopt(claim, true, now);
+        }
+        live.retract(SM_NODE, &withdrawn, now);
+        assert!(!sm_repair(&t, &mut live, now));
+        // Missed, then found by digest: one repair, not one at every digest.
+        assert!(sm_repair(&t, &mut peer, now));
+        for p in [&live, &peer] {
+            assert!(!p.is_blocked(sm_net(SM_HELD)), "the peer lets it go");
+            assert!(p.is_blocked(sm_net("203.0.113.8")), "crowdsec's stays");
+        }
+        assert!(!sm_repair(&t, &mut peer, now + SM_S));
+
+        assert_eq!(sm_observing(&t, SM_HELD), Some(true), "here it observes on");
+        assert_eq!(
+            t.own_standing(sm_net(SM_HELD), now),
+            vec![(
+                t.own_standing(sm_net(SM_HELD), now)[0].0.clone(),
+                Some(SM_T0 + 600 * SM_S)
+            )],
+            "one claim, with the end it had"
+        );
+        assert!(
+            t.retract_detection("ids", "1", sm_net(SM_HELD), now + SM_S)
+                .label()
+                == "lifted",
+            "its source can still take it back"
+        );
+    }
+
+    #[test]
+    fn a_source_returned_to_drop_offers_its_block_again() {
+        let mut t = sm_moded();
+        let mut peer = sm_peer();
+        for (i, mode) in [SourceMode::Drop, SourceMode::Observe, SourceMode::Drop]
+            .into_iter()
+            .enumerate()
+        {
+            let now = SM_T0 + i as u64 * SM_S;
+            t.switch_source_modes(&[("ids".into(), mode)], now).unwrap();
+            sm_signal(&mut t, "ids", Some("1"), SM_HELD, now, 600);
+            t.tick(now);
+            sm_repair(&t, &mut peer, now);
+            assert_eq!(peer.is_blocked(sm_net(SM_HELD)), mode == SourceMode::Drop);
+            assert!(!sm_repair(&t, &mut peer, now));
+        }
+    }
+
+    #[test]
+    fn a_block_whose_last_dropping_reason_ended_leaves_the_mesh() {
+        let mut t = sm_moded();
+        sm_signal(&mut t, "crowdsec", Some("1"), SM_HELD, SM_T0, 60);
+        sm_signal(&mut t, "ids", Some("2"), SM_HELD, SM_T0, 600);
+        let mut peer = sm_peer();
+        sm_repair(&t, &mut peer, SM_T0);
+        assert!(peer.is_blocked(sm_net(SM_HELD)));
+        let end = SM_T0 + 60 * SM_S;
+        assert!(t.offers_own(sm_net(SM_HELD), end - 1));
+        assert!(!t.offers_own(sm_net(SM_HELD), end), "over at its end");
+        let now = end + SM_S;
+        t.tick(now);
+        sm_repair(&t, &mut peer, now);
+        assert!(!peer.is_blocked(sm_net(SM_HELD)));
+        assert!(!sm_repair(&t, &mut peer, now));
+        assert_eq!(sm_observing(&t, SM_HELD), Some(true));
+    }
+
+    /// A peer's block is no reason to vouch for the target: shared, this node's observing claim
+    /// would count in a quorum and outlive the peer's on every other node.
+    #[test]
+    fn an_observing_claim_is_not_offered_because_a_peer_blocks_the_target() {
+        let mut t = sm_moded();
+        let mut other = sm_peer();
+        sm_signal(&mut other, "crowdsec", Some("1"), SM_HELD, SM_T0, 60);
+        t.adopt(other.snapshot(SM_T0).0.remove(0), true, SM_T0);
+        sm_signal(&mut t, "ids", Some("2"), SM_HELD, SM_T0, 600);
+        assert_eq!(sm_observing(&t, SM_HELD), Some(false), "the peer's acts");
+        assert!(!t.offers_own(sm_net(SM_HELD), SM_T0));
+        assert!(t.snapshot(SM_T0).0.is_empty());
+    }
+
+    /// With no reason kept the default mode decides, and an operator ban is no own claim that
+    /// could be withheld: it never goes to the mesh at all.
+    #[test]
+    fn the_default_mode_decides_for_a_target_with_no_reason_and_a_ban_is_not_withheld() {
+        let net = sm_net(SM_HELD);
+        for (default, offers) in [(SourceMode::Drop, true), (SourceMode::Observe, false)] {
+            let mut t = BlockTable::with_lists(SmModeLists::default(), SM_POLICY, SM_NODE);
+            t.set_source_modes(&[("ids".into(), SourceMode::Observe)], default)
+                .unwrap();
+            assert_eq!(t.offers_own(net, SM_T0), offers);
+            t.add_local(net, ClaimKind::Operator, "ban", SM_T0).unwrap();
+            assert!(!t.withholds(net));
+            t.add_local(net, ClaimKind::Detector, "local", SM_T0)
+                .unwrap();
+            assert_eq!(t.withholds(net), !offers);
+            assert_eq!(t.snapshot(SM_T0).0.len(), usize::from(offers));
+        }
+    }
+
+    #[test]
+    fn a_restart_takes_back_only_what_a_peer_was_offered() {
+        let restart = |t: &mut BlockTable<SmModeLists>, now: u64| {
+            let saved = t.take_persisted(now);
+            let mut back = sm_moded();
+            back.restore(
+                sm_parse_state(&serde_json::to_vec(&saved).unwrap()),
+                |_| true,
+                now,
+            );
+            back.tick(now);
+            back
+        };
+        let mut t = sm_moded();
+        sm_signal(&mut t, "ids", Some("1"), SM_HELD, SM_T0, 600);
+        let mut back = restart(&mut t, SM_T0 + SM_S);
+        assert!(back.take_withdrawn().is_empty(), "never offered");
+        // Offered, then the node comes back with its source in observe.
+        t.switch_source_modes(&[("ids".into(), SourceMode::Drop)], SM_T0 + SM_S)
+            .unwrap();
+        let mut back = restart(&mut t, SM_T0 + 2 * SM_S);
+        assert_eq!(back.take_withdrawn().len(), 1);
+        assert!(back.snapshot(SM_T0 + 2 * SM_S).0.is_empty());
+        // Nor is a claim that follows one which ended before its turn came.
+        back.withdrawing.insert(sm_net("203.0.113.8"));
+        sm_signal(
+            &mut back,
+            "ids",
+            Some("2"),
+            "203.0.113.8",
+            SM_T0 + 2 * SM_S,
+            600,
+        );
+        back.tick(SM_T0 + 2 * SM_S);
+        assert!(back.take_withdrawn().is_empty());
+        let mut again = restart(&mut back, SM_T0 + 3 * SM_S);
+        assert!(again.take_withdrawn().is_empty(), "taken back once");
+    }
+
+    #[test]
+    fn a_suspended_claim_is_taken_back_and_stays_suspended() {
+        let mut t = sm_moded();
+        t.switch_source_modes(&[("ids".into(), SourceMode::Drop)], SM_T0)
+            .unwrap();
+        sm_signal(&mut t, "ids", Some("1"), SM_HELD, SM_T0, 600);
+        t.recheck(|_| false, SM_T0);
+        t.switch_source_modes(&[("ids".into(), SourceMode::Observe)], SM_T0 + SM_S)
+            .unwrap();
+        t.tick(SM_T0 + SM_S);
+        assert_eq!(t.take_withdrawn().len(), 1, "peers still enforced it");
+        assert_eq!(sm_observing(&t, SM_HELD), None);
+        t.recheck(|_| true, SM_T0 + 2 * SM_S);
+        assert_eq!(sm_observing(&t, SM_HELD), Some(true));
+    }
+
+    /// A mass switch is paced, and with the retraction records full the claims stay offered:
+    /// the node never says it took back what no record holds.
+    #[test]
+    fn claims_are_taken_back_within_the_tick_budget_and_the_records_room() {
+        let mut t = sm_moded();
+        t.switch_source_modes(&[("ids".into(), SourceMode::Drop)], SM_T0)
+            .unwrap();
+        let total = MAX_TICK_SETTLES + 17;
+        for i in 0..total {
+            let target = format!("10.1.{}.{}", i / 256, i % 256);
+            sm_signal(&mut t, "ids", Some(&i.to_string()), &target, SM_T0, 600);
+        }
+        for i in 0..MAX_KNOWN_CLAIMS {
+            t.retractions
+                .insert(format!("{i:064x}"), Retraction::default());
+        }
+        t.switch_source_modes(&[("ids".into(), SourceMode::Observe)], SM_T0)
+            .unwrap();
+        t.withdraw_offers(SM_T0);
+        assert!(t.take_withdrawn().is_empty(), "no room for the records");
+        assert_eq!(t.snapshot(SM_T0).0.len(), total);
+        t.retractions.remove(&format!("{:064x}", 0));
+        t.withdraw_offers(SM_T0);
+        assert_eq!(t.take_withdrawn().len(), 1, "room for one record");
+        t.retractions.clear();
+        t.tick(SM_T0);
+        assert_eq!(t.take_withdrawn().len(), MAX_TICK_SETTLES);
+        assert_eq!(t.snapshot(SM_T0).0.len(), 16);
+        t.tick(SM_T0);
+        assert_eq!(t.take_withdrawn().len(), 16);
+        assert!(t.snapshot(SM_T0).0.is_empty());
+        assert_eq!(t.claims.len(), total, "each replaced by one");
     }
 }

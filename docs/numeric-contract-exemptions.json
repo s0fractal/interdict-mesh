@@ -219,6 +219,30 @@
       "reason": "XDP drop reason discriminator code"
     },
     {
+      "path": "common/src/load.rs",
+      "const": "MAX_TELEMETRY_INTERVAL_MS",
+      "category": "internal-heuristic",
+      "reason": "Derived from PEER_SILENCE_MS: the shadow proposal's upper bound, held by no_proposed_interval_takes_the_node_out_of_its_peers_view"
+    },
+    {
+      "path": "common/src/load.rs",
+      "const": "PEER_SILENCE_MS",
+      "category": "internal-heuristic",
+      "reason": "Derived: three report intervals of silence, after which a node leaves the cluster view"
+    },
+    {
+      "path": "common/src/load.rs",
+      "const": "REPORT_TICK_MS",
+      "category": "internal-heuristic",
+      "reason": "The main loop's one-second tick, on which reports are sent"
+    },
+    {
+      "path": "common/src/load.rs",
+      "const": "TELEMETRY_INTERVAL_MS",
+      "category": "internal-heuristic",
+      "reason": "How often a node reports its load; the live cadence and the shadow proposal's baseline"
+    },
+    {
       "path": "common/src/storm.rs",
       "const": "STORM_FLAGS",
       "category": "bit-layout",
@@ -523,6 +547,12 @@
       "const": "LIST_BANS_MAX",
       "category": "cli-display",
       "reason": "Server cap matching NC / CTL list-bans query response size"
+    },
+    {
+      "path": "orchestrator/src/main.rs",
+      "const": "PEER_SILENCE",
+      "category": "internal-heuristic",
+      "reason": "common::load::PEER_SILENCE_MS as a Duration, the cluster view's TTL"
     },
     {
       "path": "orchestrator/src/main.rs",

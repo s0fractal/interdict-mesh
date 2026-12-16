@@ -408,9 +408,7 @@ impl Cursor {
         file.write_all(&serde_json::to_vec(self).map_err(io::Error::other)?)?;
         file.sync_all()?;
         std::fs::rename(&tmp, path)?;
-        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            File::open(dir)?.sync_all()?;
-        }
+        File::open(common::audit_log::directory_of(path))?.sync_all()?;
         Ok(())
     }
 }

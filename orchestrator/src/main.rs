@@ -680,7 +680,9 @@ struct Args {
 }
 
 /// How often each node reports its load to itself and its mesh peers.
-const TELEMETRY_INTERVAL: Duration = Duration::from_secs(5);
+const TELEMETRY_INTERVAL: Duration = Duration::from_millis(common::load::TELEMETRY_INTERVAL_MS);
+/// A node silent for longer leaves the cluster view.
+const PEER_SILENCE: Duration = Duration::from_millis(common::load::PEER_SILENCE_MS);
 /// A peer gets at most one snapshot (answer to SyncRequest) per this long.
 const SYNC_COOLDOWN: Duration = Duration::from_secs(5);
 /// How often the host's addresses and default gateways are re-read for the never-block policy.
@@ -1157,7 +1159,7 @@ async fn enforce_block_local<B: block_table::Blocklist>(
     }
     // One step under the table lock (event, strike and claim together, so no state save sees
     // one without the others); the same step audit replay takes (ADR-0016).
-    let was_observing = table.observes_target(ip, now);
+    let was_withheld = table.withholds(ip);
     let detected = table.detect_from(ip, reason, now, Some(source), event, requested);
     // An own claim only observing sources hold stays off the mesh (ADR-0035); one a dropping
     // source joins now is offered then, though it is not new.
@@ -1242,7 +1244,7 @@ async fn enforce_block_local<B: block_table::Blocklist>(
     });
     // In flight from here until it is queued: no digest goes ahead of it (review of #99, F1).
     let publication =
-        ((added.new || was_observing) && shares_own).then(|| table.begin_publication());
+        ((added.new || was_withheld) && shares_own).then(|| table.begin_publication());
     drop(table);
     // Mutation and audit submission share one poll. Shutdown may cancel publication or
     // the reply afterwards; a missing ACK is not evidence that the decision was refused.
@@ -1805,7 +1807,7 @@ async fn main() -> Result<(), anyhow::Error> {
     }
 
     // Nodes report every TELEMETRY_INTERVAL; one missed report is tolerated, three are not.
-    let bird_eye = BirdEyeView::new(args.storm_threshold, TELEMETRY_INTERVAL * 3);
+    let bird_eye = BirdEyeView::new(args.storm_threshold, PEER_SILENCE);
     let (telemetry_tx, telemetry_rx) = mpsc::channel::<NodeTelemetry>(1000);
     let telemetry_tx_mesh = telemetry_tx.clone();
     let cluster_summary = Arc::new(std::sync::RwLock::new(mesh_sync::ClusterSummary::default()));
@@ -2319,7 +2321,7 @@ async fn main() -> Result<(), anyhow::Error> {
         });
     }
 
-    let mut ticker = tokio::time::interval(Duration::from_secs(1));
+    let mut ticker = tokio::time::interval(Duration::from_millis(common::load::REPORT_TICK_MS));
     let mut tick_max_secs = 0.0f64;
     let mut load_shadow =
         common::load::LoadShadowRuntime::default_with_enabled(args.shadow_load_adapt);
@@ -2419,14 +2421,31 @@ async fn main() -> Result<(), anyhow::Error> {
                     sntl_db.append(format!("CLOCK_STEP|By:{}ms|At:{}", step, now_ms()));
                 }
 
-                let (released, (outcomes, outcomes_dropped)) = {
+                let (released, (outcomes, outcomes_dropped), withdrawn) = {
                     let mut table = blocks.lock().await;
                     // ADR-0017: held blocks keep their length in real time across wall-clock steps;
                     // the offset only converts what enters or leaves the table from now on.
                     table.set_clock_offset(block_table::wall_offset_ms());
                     let released = table.tick(block_table::local_ms());
-                    (released, table.take_outcomes())
+                    let withdrawn = table.take_withdrawn();
+                    // In flight until queued: no digest goes ahead of it (review of #99, F1).
+                    let publication = (!withdrawn.is_empty()).then(|| table.begin_publication());
+                    (released, table.take_outcomes(), (withdrawn, publication))
                 };
+                // ADR-0035: claims only observing sources hold now are taken back from the mesh.
+                let (withdrawn, publication) = withdrawn;
+                if !withdrawn.is_empty() {
+                    log::warn!(
+                        "[Mesh] Taking back {} claims only observing sources hold now",
+                        withdrawn.len()
+                    );
+                    for cmd in mesh_sync::pack_retraction(args.node_id, withdrawn) {
+                        if let Err(e) = peer_registry.broadcast(&cmd, args.node_id, &node_crypto).await {
+                            log::warn!("[Mesh] Retraction broadcast failed: {:#}", e);
+                        }
+                    }
+                }
+                drop(publication);
                 for ip in released {
                     log::info!("[BlockTable] Block for {} expired; traffic allowed again", show(&ip));
                     sntl_db.append(format!("BLOCK_EXPIRED_{}|IP:{}", ip_tag(ip), show(&ip)));
@@ -3864,6 +3883,76 @@ mod tests {
                 sent += 1;
             }
             assert_eq!(sent, usize::from(share), "share_own = {}", share);
+            drop(db);
+            std::fs::remove_dir_all(std::path::Path::new(&path).parent().unwrap()).unwrap();
+        }
+    }
+
+    /// ADR-0035: a claim an observing source holds is sent when a dropping source joins it, though
+    /// it is not new, also where a peer's claim made the entry act all along.
+    #[tokio::test]
+    async fn a_withheld_claim_is_sent_when_a_dropping_source_joins_it() {
+        for peer_blocks in [false, true] {
+            let path = temp_log(&format!("withheld-{}", peer_blocks));
+            let db = Arc::new(SentinelDb::init(&path, None).unwrap());
+            let ttl = TtlPolicy {
+                base: Duration::from_secs(60),
+                max: Duration::from_secs(600),
+            };
+            let target = parse_target("198.51.100.78").unwrap();
+            let mut table = BlockTable::with_lists(AcceptLists, ttl, 1);
+            table
+                .set_source_modes(
+                    &[("ids".into(), block_table::SourceMode::Observe)],
+                    block_table::SourceMode::Drop,
+                )
+                .unwrap();
+            if peer_blocks {
+                let mut peer = BlockTable::with_lists(AcceptLists, ttl, 2);
+                let now = block_table::local_ms();
+                peer.add_local(target, ClaimKind::Detector, "peer", now)
+                    .unwrap();
+                table.adopt(peer.snapshot(now).0.remove(0), true, now);
+            }
+            let blocks = Arc::new(tokio::sync::Mutex::new(table));
+            let registry = PeerRegistry::new(TrustStore::default());
+            let (tx, mut rx) = mpsc::channel(8);
+            let link = p2p::PeerLink {
+                urgent: tx.clone(),
+                bulk: tx,
+                features: Arc::from(Vec::new()),
+            };
+            registry
+                .add_peer("127.0.0.1:1".parse().unwrap(), link, 2, 1)
+                .await;
+            let crypto = Arc::new(NodeCrypto::generate());
+            let policy = PolicyHandle::new(BlockPolicy::builtin());
+            let mut sent = Vec::new();
+            for source in ["ids", "crowdsec", "crowdsec"] {
+                enforce_block_local(
+                    target,
+                    "withheld test",
+                    &blocks,
+                    &db,
+                    &registry,
+                    1,
+                    &crypto,
+                    &policy,
+                    Detection {
+                        source,
+                        // The same end each time, so a repeat is no new claim.
+                        requested: Some(Duration::from_secs(60)),
+                        ..Detection::default()
+                    },
+                )
+                .await;
+                let mut n = 0;
+                while rx.try_recv().is_ok() {
+                    n += 1;
+                }
+                sent.push(n);
+            }
+            assert_eq!(sent, [0, 1, 0], "a peer blocks it too: {peer_blocks}");
             drop(db);
             std::fs::remove_dir_all(std::path::Path::new(&path).parent().unwrap()).unwrap();
         }
