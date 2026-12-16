@@ -176,11 +176,14 @@ What to plan with:
   change hands nothing over.
 - **Measured in a two-node mesh, plan 2.2 GiB.** Two nodes driven to their known-claim, event-id,
   strike and support bounds, 16 detector connections each retracting and replacing claims, reached
-  1.59 to 1.70 GB in 30 minutes, in two runs
+  1.59 to 1.70 GB in 30 minutes, in three runs
   ([first](measurements/2026-12-15-rc2-candidate-7ac9cf7/README.md),
-  [second](measurements/2026-12-16-rc2-candidate-2612f8e/README.md)); in the second one node was
-  still rising at the end, by 50 MB in its last ten minutes. The plan keeps about 40 % over that. What is over the tables and the copies lies in malloc arenas: glibc gives each
-  thread that allocates its own and keeps there what is freed.
+  [second](measurements/2026-12-16-rc2-candidate-2612f8e/README.md),
+  [third](measurements/2026-12-16-rc2-candidate-2dd2e49/README.md)); in the second one node was
+  still rising at the end, by 50 MB in its last ten minutes, in the third one last rose five
+  minutes before it. The plan keeps about 40 % over that. What is over the tables and the copies
+  lies in malloc arenas: glibc gives each thread that allocates its own and keeps there what is
+  freed.
 - **Builds before the copy thread (2026-12-15) hold more.** One thread, `interdict-copy`, makes every
   copy of the state now. Earlier builds copied the state on whichever runtime worker ran the
   tick or the answer, so each worker's arena grew to a copy: 1.69–2.11 GB on
