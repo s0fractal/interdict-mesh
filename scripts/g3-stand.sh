@@ -229,7 +229,9 @@ check "the table says observe again" test "$(mode_in_table)" = observe
 check "the node switched back: SOURCE_MODE observe naming the reproduced challenge" \
     has sensor "SOURCE_MODE|Source:$SOURCE|Mode:observe|Cause:compiler: no ELIGIBLE verdict since challenge"
 check "back in observe: the live block on $c2 passes at the sensor at once" reaches client "$c2" "${ADDR[sensor]}"
-say "the core keeps the claim it already holds on $c2 until it ends (ADR-0037, Limits: claims already on the mesh)"
+check "back in observe: the core lets the same client go: its claim was taken back from the mesh" \
+    wait_for 5 has core "MESH_UNBLOCK|IP:$c2"
+check "back in observe: $c2 reaches the core" reaches client "$c2" "${ADDR[core]}"
 c3=10.251.0.40
 signal fp-2 "$c3" "stand false positive"
 check "back in observe: a new signal on $c3 passes at the sensor" reaches client "$c3" "${ADDR[sensor]}"

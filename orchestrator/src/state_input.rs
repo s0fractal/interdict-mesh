@@ -152,6 +152,12 @@ fn support_sources<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<(String, Vec<u
         },
     )
 }
+/// Targets whose claims no peer was offered (ADR-0035): at most one per claim.
+fn withheld<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    entries(d, block_table::MAX_KNOWN_CLAIMS, |v: &String| {
+        v.len() <= MAX_TARGET_BYTES
+    })
+}
 fn schema<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
     let schema = u32::deserialize(d)?;
     if schema != block_table::STATE_SCHEMA {
@@ -185,6 +191,8 @@ struct State {
     sources: Vec<String>,
     #[serde(default, deserialize_with = "support_sources")]
     support_sources: Vec<(String, Vec<u8>)>,
+    #[serde(default, deserialize_with = "withheld")]
+    withheld: Vec<String>,
     #[serde(default)]
     saved_ms: Option<u64>,
     #[serde(default, deserialize_with = "floors")]
@@ -214,6 +222,7 @@ pub fn parse<R: Read>(input: R) -> Result<Persisted, String> {
         support: state.support.into_iter().map(|v| (v.0, v.1)).collect(),
         sources: state.sources,
         support_sources: state.support_sources,
+        withheld: state.withheld,
         saved_ms: state.saved_ms,
         mesh_floors: state.mesh_floors,
     })
@@ -541,6 +550,18 @@ mod source_tests {
         assert!(sm_state_with(r#","support_sources":[["203.0.113.7/32",[256]]]"#).is_err());
     }
 
+    #[test]
+    fn withheld_targets_are_read_within_their_bounds() {
+        let ok = sm_state_with(r#","withheld":["203.0.113.7"]"#).unwrap();
+        assert_eq!(ok.withheld, vec!["203.0.113.7".to_string()]);
+        assert!(sm_state_with("").unwrap().withheld.is_empty());
+        let long = "x".repeat(MAX_TARGET_BYTES + 1);
+        assert!(sm_state_with(&format!(r#","withheld":["{long}"]"#)).is_err());
+        let list = |n: usize| format!(r#","withheld":[{}]"#, vec!["\"1.1.1.1\""; n].join(","));
+        assert!(sm_state_with(&list(block_table::MAX_KNOWN_CLAIMS)).is_ok());
+        assert!(sm_state_with(&list(block_table::MAX_KNOWN_CLAIMS + 1)).is_err());
+    }
+
     /// The bytes the sources add to the largest file: every support target listed sm_state_with
     /// MAX_SUPPORT_PER_TARGET of the widest index, and every name at its longest. Added to the
     /// rest of the largest file (the pinned `maximal_writer_records_roundtrip_...` profile,
@@ -559,7 +580,8 @@ mod source_tests {
             + 1;
         let added = block_table::MAX_SUPPORT_TARGETS * row_bytes
             + block_table::MAX_SOURCE_NAMES * name
-            + 64; // the two field names, colons and brackets
+            + block_table::MAX_KNOWN_CLAIMS * (MAX_TARGET_BYTES + 3)
+            + 80; // the three field names, colons and brackets
         let rest = super::sm_profile::sm_maximal_writer_bytes();
         assert!(
             rest + added <= MAX_STATE_BYTES,
