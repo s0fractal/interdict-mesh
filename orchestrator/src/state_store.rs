@@ -574,9 +574,7 @@ pub fn save_state(path: &Path, state: &Persisted) -> std::io::Result<()> {
     f.sync_all()?;
     std::fs::rename(&tmp, path)?;
     // The rename is durable only once the directory entry is (R26-04).
-    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::File::open(dir)?.sync_all()?;
-    }
+    std::fs::File::open(common::audit_log::directory_of(path))?.sync_all()?;
     Ok(())
 }
 

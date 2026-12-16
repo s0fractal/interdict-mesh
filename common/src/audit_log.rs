@@ -332,16 +332,13 @@ fn rotated_path(path: &Path, start_seq: u64) -> PathBuf {
 
 /// Rotated segments of `path`, oldest first.
 pub fn rotated_segments(path: &Path) -> io::Result<Vec<(u64, PathBuf)>> {
-    let dir = match path.parent() {
-        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
-        _ => PathBuf::from("."),
-    };
+    let dir = directory_of(path);
     let base = match path.file_name() {
         Some(b) => format!("{}.", b.to_string_lossy()),
         None => return Ok(Vec::new()),
     };
     let mut out = Vec::new();
-    for entry in std::fs::read_dir(&dir)? {
+    for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().to_string();
         if let Some(suffix) = name.strip_prefix(&base) {
@@ -368,11 +365,18 @@ fn segment_header(start_seq: u64, prev: &[u8; CHAIN_LEN]) -> [u8; SEGMENT_HEADER
     h
 }
 
+/// The directory that holds `path`'s entry: a rename there is durable once it is synced (R26-04).
+/// A bare file name has an empty parent, which is the current directory, not "none to sync".
+pub fn directory_of(path: &Path) -> &Path {
+    match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    }
+}
+
 fn sync_dir(path: &Path) {
-    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        if let Ok(d) = File::open(dir) {
-            let _ = d.sync_all();
-        }
+    if let Ok(d) = File::open(directory_of(path)) {
+        let _ = d.sync_all();
     }
 }
 
@@ -859,6 +863,23 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sokol-audit-{}-{}", name, std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir.join("audit.log")
+    }
+
+    /// A file named without a directory (`--state-file state.json`) lives in the current one, and
+    /// its rename is synced there: the saves once took the empty parent for "nothing to sync".
+    #[test]
+    fn a_bare_file_names_the_current_directory_as_the_one_to_sync() {
+        for (path, dir) in [
+            ("state.json", "."),
+            ("run/state.json", "run"),
+            ("/var/lib/interdict/state.json", "/var/lib/interdict"),
+            ("/state.json", "/"),
+        ] {
+            assert_eq!(directory_of(Path::new(path)), Path::new(dir), "{path}");
+        }
+        File::open(directory_of(Path::new("state.json")))
+            .and_then(|d| d.sync_all())
+            .unwrap();
     }
 
     fn read_all(path: &Path) -> Result<Vec<Record>, AuditError> {
