@@ -68,6 +68,9 @@ pub struct Snapshot {
     pub audit_healthy: bool,
     pub state_healthy: bool,
     pub state_pending_secs: f64,
+    /// Last and longest since start, in seconds.
+    pub state_copy_secs: (f64, f64),
+    pub state_write_secs: (f64, f64),
     pub state_restore_ok: bool,
     pub protected_refresh_ok: bool,
     pub blocks_pending_oldest_secs: f64,
@@ -672,7 +675,7 @@ fn render_at(s: &Snapshot, now: Instant) -> String {
         "interdict_protected_refresh_ok {}",
         s.protected_refresh_ok as u8
     );
-    let gauges: [(&str, &str, f64); 3] = [
+    let gauges: [(&str, &str, f64); 7] = [
         (
             "interdict_blocks_pending_oldest_seconds",
             "How long the oldest failing kernel map operation has been retried.",
@@ -687,6 +690,26 @@ fn render_at(s: &Snapshot, now: Instant) -> String {
             "interdict_tick_seconds_max",
             "Longest maintenance tick since start.",
             s.tick_max_secs,
+        ),
+        (
+            "interdict_state_copy_seconds",
+            "Time the last copy of the state for --state-file held the table.",
+            s.state_copy_secs.0,
+        ),
+        (
+            "interdict_state_copy_seconds_max",
+            "Longest such copy since start.",
+            s.state_copy_secs.1,
+        ),
+        (
+            "interdict_state_write_seconds",
+            "Time the last attempt to write --state-file took (sort, write, fsync), failed ones included.",
+            s.state_write_secs.0,
+        ),
+        (
+            "interdict_state_write_seconds_max",
+            "Longest such attempt since start.",
+            s.state_write_secs.1,
         ),
     ];
     for (name, help, value) in gauges {
@@ -1156,6 +1179,23 @@ mod tests {
             assert!(
                 render(&snap).contains(&format!("interdict_flowspec_round_converged {expected}\n"))
             );
+        }
+    }
+
+    #[test]
+    fn the_copy_and_the_write_of_the_state_are_told_apart() {
+        let out = render(&Snapshot {
+            state_copy_secs: (0.01, 0.02),
+            state_write_secs: (0.03, 0.04),
+            ..Default::default()
+        });
+        for line in [
+            "interdict_state_copy_seconds 0.010000\n",
+            "interdict_state_copy_seconds_max 0.020000\n",
+            "interdict_state_write_seconds 0.030000\n",
+            "interdict_state_write_seconds_max 0.040000\n",
+        ] {
+            assert!(out.contains(line), "{line}");
         }
     }
 

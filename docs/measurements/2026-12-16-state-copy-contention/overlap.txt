@@ -1,0 +1,21 @@
+== short copies 8 lengths ms [55, 57, 60, 60, 64, 64, 38, 39]
+  writer busy 0% of the copies' time: []
+  copier: [('libc other', 559), ('own other', 273), ('sort', 27), ('kernel', 16), ('cfree', 2)]
+   hmjhhhmmhjohhhhhhhohhhjhhhhmss
+   hmmhjhhhhhhmjhmhjmmhhjmmjmmmsm
+   jjhhohmjhmhmmhohhhojmhommomhss
+   hhmjhhhhjhhmjhhhhjmjhhhhhhmjhs
+== long1 copies 14 lengths ms [152, 61, 191, 60, 187, 53, 191, 54, 212, 63, 215, 55, 210, 58]
+  writer busy 32% of the copies' time: [('libc other', 678), ('kernel', 214), ('lock', 106), ('cfree', 66), ('drop', 30), ('own other', 17)]
+  copier: [('libc other', 1755), ('own other', 716), ('kernel', 416), ('sort', 201), ('lock', 95), ('cfree', 3)]
+   kmmmmmLkkkmLmLmmCmCmmCmmCmmmjjhjjmhhoojhjhjhhhhhomjhmjmhjh
+   hhjhjjjhhhhmhhhhhhmhhhhhhhomoh
+   jojjjkjjjjjjkmjkkkkkkmmmmkmLmkmmLkkkkmmmmmkmCdmmmodmmmmmmmmmmmmmmommmmhhhhhhhjohhjhhhmhhhhjmhjhmjhmh
+   hohjojhjjhhhhhjjmjjhhhmhhjhjmh
+== long2 copies 14 lengths ms [171, 58, 61, 57, 227, 56, 204, 61, 186, 58, 215, 58, 202, 56]
+  writer busy 34% of the copies' time: [('libc other', 641), ('kernel', 214), ('sort', 70), ('lock', 67), ('cfree', 61), ('serialize', 24), ('drop', 19), ('own other', 16), ('hash', 11)]
+  copier: [('libc other', 1746), ('own other', 694), ('kernel', 333), ('sort', 187), ('lock', 72), ('cfree', 8)]
+   jkjjjjjjjjkkkkkkkmCmmkmLmmomkmmkmkmmmCmmCmmmmmmmmmmmmmmCmmmmmmhjjjhjhhmhhhhjhmhhjhhhhhmhhjhh
+   jhhChjhhhhjmhjCmjhmhjhhhmhhhjo
+   jkjjjjkjkjkjjjjkjkkjkjjjjjjkjmjjjmjmjkkkkkkkkkkmmmmmmmmmmmmmmmmmmmmoCmmmm
+   jjjhohhojhhhmhhhhjhjhhhhhhhhhhhhjhhsssssssommmsssssssmssssssssssssssssssssssssmsmsjkjjjmk

@@ -910,7 +910,10 @@ async fn submit_state<B: block_table::Blocklist>(
     // RC-2 (ROADMAP 0a): while the writer has not taken the snapshot handed over, a new copy
     // would only replace it unwritten, and copies are spaced (`COPY_SPACING`). The table stays
     // dirty; the next copy covers it, and health counts its wait meanwhile.
-    if store.handoff_waiting() || !store.copy_due_in(std::time::Instant::now()).is_zero() {
+    if store.handoff_waiting()
+        || store.releasing()
+        || !store.copy_due_in(std::time::Instant::now()).is_zero()
+    {
         store.left_uncopied(now_ms());
         return None;
     }
@@ -2572,6 +2575,8 @@ async fn main() -> Result<(), anyhow::Error> {
                 snapshot.audit_healthy = audit.healthy;
                 snapshot.state_healthy = state_store.healthy(now_ms());
                 snapshot.state_pending_secs = state_store.pending_for(now_ms()).as_secs_f64();
+                snapshot.state_copy_secs = state_store.copy_secs();
+                snapshot.state_write_secs = state_store.write_secs();
                 snapshot.state_restore_ok = state_store.restore_status().ok();
                 {
                     use std::sync::atomic::Ordering;
@@ -3408,6 +3413,86 @@ mod tests {
     /// Past `STALE_AFTER` plus one second, in ms: a change pending since now is stale then.
     fn stale_ms() -> u64 {
         u64::try_from(state_store::STALE_AFTER.as_millis()).unwrap() + 1000
+    }
+
+    /// RC-2, measurement 2026-12-16: while the writer frees the snapshot it wrote, the tick leaves
+    /// the table uncopied, though the slot is free and the copy due: it would wait for the freeing
+    /// with the table held.
+    #[test]
+    fn the_tick_makes_no_copy_while_the_writer_frees_the_last_one() {
+        use std::sync::mpsc;
+        let path = std::env::temp_dir()
+            .join(format!("state-releasing-{}", std::process::id()))
+            .join("state.json");
+        let (go, gate) = mpsc::channel::<()>();
+        let gate = std::sync::Mutex::new(gate);
+        let write: Arc<state_store::WriteFn> = Arc::new(move |_, _| {
+            let _ = gate.lock().unwrap().recv();
+            Ok(())
+        });
+        let store = Arc::new(StateStore::with_writer(path, write));
+        let blocks = Arc::new(tokio::sync::Mutex::new(BlockTable::with_lists(
+            AcceptLists,
+            TtlPolicy {
+                base: Duration::from_secs(60),
+                max: Duration::from_secs(600),
+            },
+            1,
+        )));
+        let ban = |table: &mut BlockTable<AcceptLists>, last: u8| {
+            table
+                .add_local(
+                    parse_target(&format!("198.51.100.{last}")).unwrap(),
+                    block_table::ClaimKind::Operator,
+                    "freed",
+                    block_table::local_ms(),
+                )
+                .unwrap();
+        };
+        let due = || {
+            store.copied(
+                std::time::Instant::now() - Duration::from_secs(1),
+                Duration::from_millis(1),
+            );
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            ban(&mut *blocks.lock().await, 190);
+            assert_eq!(submit_state(&store, &blocks).await, Some(1));
+            store.wait_handoff(Duration::from_secs(5)).await;
+            // A copy that does not end keeps the writer from freeing what it has written.
+            let (began, begun) = mpsc::channel::<()>();
+            let (end, ended) = mpsc::channel::<()>();
+            let s2 = store.clone();
+            let copy = std::thread::spawn(move || {
+                s2.copy_for_writer(move || {
+                    began.send(()).unwrap();
+                    // A bound, so that a tick that does copy fails below and does not hang.
+                    let _ = ended.recv_timeout(Duration::from_secs(5));
+                });
+            });
+            begun.recv().unwrap();
+            go.send(()).unwrap();
+            store.wait_durable(1, Duration::from_secs(5)).await.unwrap();
+            due();
+            ban(&mut *blocks.lock().await, 191);
+            assert!(store.releasing() && !store.handoff_waiting());
+            assert_eq!(submit_state(&store, &blocks).await, None, "a copy now");
+            assert!(blocks.lock().await.dirty());
+            assert!(
+                !store.healthy(now_ms() + stale_ms()),
+                "the change left uncopied is not counted as pending"
+            );
+            let _ = end.send(());
+            copy.join().unwrap();
+            store.wait_handoff(Duration::from_secs(5)).await;
+            due();
+            assert_eq!(submit_state(&store, &blocks).await, Some(2));
+            go.send(()).unwrap();
+        });
     }
 
     /// RC-2: a change the spacing leaves in the table counts as pending, so a copy spaced past

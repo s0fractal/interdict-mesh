@@ -16,7 +16,7 @@
 //! failing disk, or copies spaced that far), and stays bad after a failed restore until the
 //! operator accepts the loss.
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
@@ -69,7 +69,32 @@ struct Snapshot {
 /// One copy of the state, to be made on the copy thread ([`StateStore::copy_for_writer`]).
 type CopyJob = Box<dyn FnOnce() + Send>;
 
+/// How long the last piece of work of one kind took, and the longest since start, in microseconds.
+#[derive(Default)]
+struct Took {
+    last_us: AtomicU64,
+    max_us: AtomicU64,
+}
+
+impl Took {
+    fn record(&self, took: Duration) {
+        let us = u64::try_from(took.as_micros()).unwrap_or(u64::MAX);
+        self.last_us.store(us, Ordering::Relaxed);
+        self.max_us.fetch_max(us, Ordering::Relaxed);
+    }
+
+    /// (last, longest), in seconds.
+    fn secs(&self) -> (f64, f64) {
+        let secs = |us: &AtomicU64| Duration::from_micros(us.load(Ordering::Relaxed)).as_secs_f64();
+        (secs(&self.last_us), secs(&self.max_us))
+    }
+}
+
 struct Shared {
+    /// What an answer that waits for the disk is made of: a copy (the next starts
+    /// [`COPY_SPACING`] times its length after it) and one or two writes.
+    copy_took: Took,
+    write_took: Took,
     /// Last generation handed to the writer, and the last one on disk.
     submitted: AtomicU64,
     durable: AtomicU64,
@@ -84,7 +109,14 @@ struct Shared {
     /// One replaceable snapshot, separate from the writer's in-flight/retry state.
     /// This lock also orders generation assignment and completion accounting.
     latest: Mutex<Option<Snapshot>>,
-    /// Signalled when a snapshot is handed over and when the writer takes it (`wait_handoff`).
+    /// Held while a copy is made and while the writer frees a written one. Both are about a million
+    /// small pieces of one malloc arena, and done at once they fight for its lock: a copy of 70 ms
+    /// took 220 to 380 (measurement 2026-12-16).
+    arena_turn: Mutex<()>,
+    /// The writer is about to free, or is freeing, the snapshot it wrote (`wait_handoff`).
+    releasing: AtomicBool,
+    /// Signalled when a snapshot is handed over, when the writer takes it and when it has freed
+    /// the one it wrote (`wait_handoff`).
     handoff_tx: tokio::sync::watch::Sender<()>,
     /// When the last copy for the writer started and how long it took (`copy_due_in`).
     last_copy: Mutex<Option<(std::time::Instant, Duration)>>,
@@ -96,6 +128,7 @@ struct Shared {
 impl Shared {
     /// Records a copy made for the writer: started at `started`, took `took`.
     fn copied(&self, started: std::time::Instant, took: Duration) {
+        self.copy_took.record(took);
         *self
             .last_copy
             .lock()
@@ -126,6 +159,8 @@ impl StateStore {
         let (durable_tx, _) = tokio::sync::watch::channel(0);
         let (handoff_tx, _) = tokio::sync::watch::channel(());
         let shared = Arc::new(Shared {
+            copy_took: Took::default(),
+            write_took: Took::default(),
             submitted: AtomicU64::new(0),
             durable: AtomicU64::new(0),
             pending_since_ms: AtomicU64::new(0),
@@ -134,6 +169,8 @@ impl StateStore {
             restore: Mutex::new(Restore::Fresh),
             durable_tx,
             latest: Mutex::new(None),
+            arena_turn: Mutex::new(()),
+            releasing: AtomicBool::new(false),
             handoff_tx,
             last_copy: Mutex::new(None),
             #[cfg(test)]
@@ -177,7 +214,12 @@ impl StateStore {
         let (done, result) = mpsc::sync_channel(1);
         let job: CopyJob = Box::new(move || {
             let started = std::time::Instant::now();
+            let turn = shared
+                .arena_turn
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let made = copy();
+            drop(turn);
             shared.copied(started, started.elapsed());
             // The caller waits below, so the receiver is there.
             let _ = done.send(made);
@@ -235,6 +277,12 @@ impl StateStore {
             .is_some()
     }
 
+    /// The writer is freeing the snapshot it wrote. A copy started now would hold the table while
+    /// it waits for that, so one that can wait does so before it takes the table.
+    pub fn releasing(&self) -> bool {
+        self.shared.releasing.load(Ordering::SeqCst)
+    }
+
     /// A change stays in the table uncopied (the copy is not due, or the slot is full); it
     /// counts as pending from the first such call until a copy is handed over (`pending_for`).
     pub fn left_uncopied(&self, now_ms: u64) {
@@ -258,6 +306,17 @@ impl StateStore {
         *self.shared.last_copier.lock().unwrap()
     }
 
+    /// How long the last copy for the writer held the table, and the longest since start (seconds).
+    pub fn copy_secs(&self) -> (f64, f64) {
+        self.shared.copy_took.secs()
+    }
+
+    /// How long the last attempt to write the state file took, sorting and fsync included, and the
+    /// longest since start (seconds). A write still running shows in `pending_for` alone.
+    pub fn write_secs(&self) -> (f64, f64) {
+        self.shared.write_took.secs()
+    }
+
     /// How long until the next copy may start (`COPY_SPACING`); zero when it may now.
     pub fn copy_due_in(&self, now: std::time::Instant) -> Duration {
         match *self
@@ -273,11 +332,12 @@ impl StateStore {
         }
     }
 
-    /// Waits, at most `wait`, until the writer has taken the snapshot handed over.
+    /// Waits, at most `wait`, until the writer has taken the snapshot handed over and freed the
+    /// one it wrote.
     pub async fn wait_handoff(&self, wait: Duration) {
         let mut rx = self.shared.handoff_tx.subscribe();
         let _ = tokio::time::timeout(wait, async {
-            while self.handoff_waiting() {
+            while self.handoff_waiting() || self.releasing() {
                 if rx.changed().await.is_err() {
                     return;
                 }
@@ -437,8 +497,12 @@ fn writer_loop(path: &Path, rx: &mpsc::Receiver<()>, shared: &Shared, write: &Wr
             continue;
         }
         // The table lock is not held here: the snapshot is put in its file order now (RC-2).
+        let started = std::time::Instant::now();
         state.sort();
-        match write(path, &state) {
+        let outcome = write(path, &state);
+        // Also of a failed write: a disk that answers late and then refuses is slow too.
+        shared.write_took.record(started.elapsed());
+        match outcome {
             Ok(()) => {
                 written = generation;
                 // Serialize this reset with submit: a concurrently handed newer
@@ -458,7 +522,17 @@ fn writer_loop(path: &Path, rx: &mpsc::Receiver<()>, shared: &Shared, write: &Wr
                 if was.is_some() {
                     log::warn!("[State] {} writable again", path.display());
                 }
+                // Announced before the answers go out: their callers ask for the next copy.
+                shared.releasing.store(true, Ordering::SeqCst);
                 shared.durable_tx.send_replace(generation);
+                let turn = shared
+                    .arena_turn
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                drop(state);
+                drop(turn);
+                shared.releasing.store(false, Ordering::SeqCst);
+                shared.handoff_tx.send_replace(());
             }
             Err(e) => {
                 let mut last = shared.last_error.lock().unwrap_or_else(|p| p.into_inner());
@@ -709,6 +783,82 @@ mod tests {
         let mut want = unsorted;
         want.sort();
         assert_eq!(*seen.lock().unwrap(), vec![want]);
+    }
+
+    /// A copy or a write that takes `ms`, on the store's own threads.
+    fn taking(ms: u64) {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+
+    #[tokio::test]
+    async fn the_last_and_the_longest_copy_and_write_are_kept_a_failed_write_too() {
+        // RC-2: an operator's answer waits for both, and a slow tail named neither
+        // (docs/measurements/2026-12-15-rc2-candidate-7ac9cf7).
+        let calls = AtomicU64::new(0);
+        let write: Arc<WriteFn> = Arc::new(move |_: &Path, _: &Persisted| {
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                taking(80);
+                return Err(std::io::Error::other("late, and refused"));
+            }
+            Ok(())
+        });
+        let store = StateStore::with_writer(temp("took"), write);
+        assert_eq!(
+            (store.copy_secs(), store.write_secs()),
+            ((0.0, 0.0), (0.0, 0.0))
+        );
+        store.copy_for_writer(|| taking(60));
+        let (last, max) = store.copy_secs();
+        assert!(last >= 0.06 && last == max, "{last} {max}");
+        store.copy_for_writer(|| ());
+        let (last, max) = store.copy_secs();
+        assert!(last < 0.06 && max >= 0.06, "{last} {max}");
+
+        let g = store.submit(state(1), now());
+        store.wait_durable(g, Duration::from_secs(5)).await.unwrap();
+        let (last, max) = store.write_secs();
+        assert!(last < 0.08 && max >= 0.08, "{last} {max}");
+    }
+
+    #[tokio::test]
+    async fn a_copy_and_the_freeing_of_a_written_one_take_turns() {
+        // RC-2, measurement 2026-12-16: at once they fight for one malloc arena's lock.
+        let (write, gate, _written) = gated();
+        release(&gate);
+        let store = Arc::new(StateStore::with_writer(temp("turns"), write));
+
+        // A copy is being made when a write ends: its answer goes out, the freeing waits.
+        let (end, ended) = mpsc::channel::<()>();
+        let (began, begun) = mpsc::channel::<()>();
+        let s2 = store.clone();
+        let copy = std::thread::spawn(move || {
+            s2.copy_for_writer(move || {
+                began.send(()).unwrap();
+                ended.recv().unwrap();
+            });
+        });
+        begun.recv().unwrap();
+        let g = store.submit(state(1), now());
+        store.wait_durable(g, Duration::from_secs(5)).await.unwrap();
+        assert!(store.releasing(), "freed under a running copy");
+        // The slot is free, yet the next copy waits for the freeing, before it takes the table.
+        assert!(!store.handoff_waiting());
+        store.wait_handoff(Duration::from_millis(50)).await;
+        assert!(store.releasing());
+        end.send(()).unwrap();
+        copy.join().unwrap();
+        store.wait_handoff(Duration::from_secs(5)).await;
+        assert!(!store.releasing() && !store.handoff_waiting());
+
+        // A copy asked for while the writer frees is made after it.
+        let turn = store.shared.arena_turn.lock().unwrap();
+        let (made, seen) = mpsc::channel::<()>();
+        let s3 = store.clone();
+        let copy = std::thread::spawn(move || s3.copy_for_writer(move || made.send(()).unwrap()));
+        assert!(seen.recv_timeout(Duration::from_millis(50)).is_err());
+        drop(turn);
+        seen.recv_timeout(Duration::from_secs(5)).unwrap();
+        copy.join().unwrap();
     }
 
     #[tokio::test]
