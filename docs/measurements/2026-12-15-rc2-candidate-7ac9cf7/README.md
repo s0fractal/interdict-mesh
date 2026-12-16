@@ -91,7 +91,8 @@ Not reached: own retraction records and lease records at 262 144 (95 867 lease r
 
 **Slower at the tail:** the slowest hundredth of the retractions waited 1.24 to 1.27 s, against 0.97 to 0.98 s before and 0.76 to
 0.92 s on the VM's build of the same change. The answer waits for the disk and has no target in ADR-0031; the cause was
-not looked for.
+not looked for then; it was found [the next day](../2026-12-16-state-copy-contention/README.md): the copy and the freeing of
+the last one fought for one lock.
 
 ## What this does not establish
 
