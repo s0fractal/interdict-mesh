@@ -9,6 +9,20 @@ The producer builds in a clean committed checkout with locked dependencies, then
 
     python3 scripts/candidate.py build --binaries target/release --output /tmp/candidate.tar.gz
 
+The packer runs `cargo build --release --locked` itself before it reads a program, and takes
+programs only from this checkout's `target/release`. The order matters: `cargo test` writes the
+programs it builds for integration tests to the same place, with the features of the
+dev-dependencies. Candidates up to `2612f8e`, RC-1 among them, were packed from those: their node
+holds tokio's test clock (`tokio/test-util`), which nothing in the node calls.
+
+**Building it again.** `sudo scripts/reproduce-candidate.sh ARCHIVE SHA256 NEW_DIR` builds the archive's
+commit in a mount namespace with CI's paths and compares every program byte for byte. The paths matter
+because the programs hold those of the machine that built them (the Cargo registry and the toolchain,
+under the home directory); a plain build elsewhere gives other bytes. `trim-paths` in the release profile
+would end that, but the workspace manifest is pinned, so it waits for the owner's signature.
+What was tried: [measurement](measurements/2026-12-16-reproducible-build/README.md).
+The `interdict-mesh-<sha>` diagnostic artifact is still copied after the tests; it is not the candidate.
+
 The producer needs Rust. Consumers need Python only. Supply the archive SHA256
 from an independently authenticated channel; the archive cannot choose trust.
 The consumer commands are `candidate.py verify ARCHIVE`, `install ARCHIVE` and

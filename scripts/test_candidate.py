@@ -21,8 +21,10 @@ class Candidate(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
-        self.source, self.binaries = self.root / 'source', self.root / 'binaries'
-        self.source.mkdir(); self.binaries.mkdir()
+        self.source = self.root / 'source'
+        self.binaries = self.source / 'target/release'
+        self.binaries.mkdir(parents=True)
+        self.built = {}  # what `cargo build` would leave in target/release
         inventory = json.loads((REPO / 'deploy/candidate.json').read_text())
         for row in inventory['files']:
             source = row['source']
@@ -37,6 +39,9 @@ class Candidate(unittest.TestCase):
         def command(argv, **kwargs):
             if argv[:2] == ['git', 'status']: return b''
             if argv[:2] == ['git', 'rev-parse']: return self.commit.encode()
+            if argv[:2] == ['cargo', 'build']:
+                for program, data in self.built.items(): (self.binaries / program).write_bytes(data)
+                return b''
             if argv[-1] == '--version': return ('orchestrator 0.1.0 (build ' + self.commit[:12] + ')').encode()
             return b'fixture tool version'
         for helper in (patch.object(tool, 'ROOT', self.source), patch.object(tool, 'command', side_effect=command),
@@ -67,6 +72,19 @@ class Candidate(unittest.TestCase):
         self.assertEqual(manifest['admission'], 'NOT_ADMITTED')
         with self.assertRaisesRegex(ValueError, 'overwrite'):
             tool.build(self.binaries, self.output)
+
+    def test_programs_left_by_the_test_step_are_not_packed(self):
+        (self.binaries / 'orchestrator').write_bytes(b'built with the test clock')
+        self.built['orchestrator'] = b'built as the product'
+        _, files = tool.verify(self.output, self.build())
+        self.assertEqual(files['usr/local/bin/interdictd'], b'built as the product')
+
+    def test_programs_from_outside_the_checkout_are_refused(self):
+        other = self.root / 'binaries'
+        self.binaries.rename(other)
+        with self.assertRaisesRegex(ValueError, 'target/release'):
+            tool.build(other, self.output)
+        self.assertFalse(self.output.exists())
 
     def test_missing_monitor_cannot_create_a_partial_candidate(self):
         (self.binaries / 'monitor').unlink()

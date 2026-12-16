@@ -96,6 +96,13 @@ at the end:** 1.65 GB from the 10th to the 20th minute, then 1.70 GB, its highes
 
 Not reached: own retraction records and lease records at 262 144 (100 089 lease records at A's end).
 
+## Found after the runs: this candidate was packed from the test step's programs
+
+Its node holds tokio's test clock, as RC-1's does: `cargo test` had written its own build of the programs
+over the product's before CI packed them ([how it was found](../2026-12-16-reproducible-build/README.md)).
+Nothing in the node calls that clock, and every figure above was measured on these very bytes. But the next candidate is
+another program, 1 MB smaller, so **these figures do not carry over to it: rules 3 to 6 are to be run again.**
+
 ## What this does not establish
 
 - Nothing with a period over three hours: a leak slower than the plateau sees, log rotation at a day's volume,
