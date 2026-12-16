@@ -214,7 +214,10 @@ impl StateStore {
         let (done, result) = mpsc::sync_channel(1);
         let job: CopyJob = Box::new(move || {
             let started = std::time::Instant::now();
-            let turn = shared.arena_turn.lock().unwrap_or_else(|p| p.into_inner());
+            let turn = shared
+                .arena_turn
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let made = copy();
             drop(turn);
             shared.copied(started, started.elapsed());
@@ -522,7 +525,10 @@ fn writer_loop(path: &Path, rx: &mpsc::Receiver<()>, shared: &Shared, write: &Wr
                 // Announced before the answers go out: their callers ask for the next copy.
                 shared.releasing.store(true, Ordering::SeqCst);
                 shared.durable_tx.send_replace(generation);
-                let turn = shared.arena_turn.lock().unwrap_or_else(|p| p.into_inner());
+                let turn = shared
+                    .arena_turn
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 drop(state);
                 drop(turn);
                 shared.releasing.store(false, Ordering::SeqCst);
@@ -779,6 +785,11 @@ mod tests {
         assert_eq!(*seen.lock().unwrap(), vec![want]);
     }
 
+    /// A copy or a write that takes `ms`, on the store's own threads.
+    fn taking(ms: u64) {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+
     #[tokio::test]
     async fn the_last_and_the_longest_copy_and_write_are_kept_a_failed_write_too() {
         // RC-2: an operator's answer waits for both, and a slow tail named neither
@@ -786,7 +797,7 @@ mod tests {
         let calls = AtomicU64::new(0);
         let write: Arc<WriteFn> = Arc::new(move |_: &Path, _: &Persisted| {
             if calls.fetch_add(1, Ordering::SeqCst) == 0 {
-                std::thread::sleep(Duration::from_millis(80));
+                taking(80);
                 return Err(std::io::Error::other("late, and refused"));
             }
             Ok(())
@@ -796,7 +807,7 @@ mod tests {
             (store.copy_secs(), store.write_secs()),
             ((0.0, 0.0), (0.0, 0.0))
         );
-        store.copy_for_writer(|| std::thread::sleep(Duration::from_millis(60)));
+        store.copy_for_writer(|| taking(60));
         let (last, max) = store.copy_secs();
         assert!(last >= 0.06 && last == max, "{last} {max}");
         store.copy_for_writer(|| ());
