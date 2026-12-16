@@ -1,8 +1,8 @@
 # Does a node's memory grow with the events it has handled? (2026-12-16)
 
 **Why it was asked.** On the plateaus of the last three RC-2 candidates every node's RSS was still rising at the end of two hours, by 180 to
-1 240 kB an hour after the 40th minute. The candidates' records said the long campaign would show whether that ends. **It cannot:**
-`--profile long` runs the soak with its default of a random node restarted every 10 minutes, and a restarted node starts
+1 240 kB an hour after the 40th minute. The candidates' records said the long campaign would show whether that ends. **It could not:**
+until this day `--profile long` ran the soak with its default of a random node restarted every 10 minutes, and a restarted node starts
 from 28 MB again. The two-hour plateau is the longest life of a process in all of RC-2.
 
 **Run:** candidate `2dd2e49`'s binaries, the plateau phase as `campaign.py` sets it (3 nodes, 256 addresses, event memory saturated first, a cut
@@ -40,5 +40,7 @@ The run itself passed as a plateau: agreement on 256 blocks, audit chains, no pa
 - New addresses, a full block table (its RSS is another matter: the records of rule 6), another allocator or architecture.
 - The driver's reader saw no reply lines, so that the events were handled rests on the audit logs' growth, not on answers.
 
-A direct test is a phase of the long profile without restarts. `campaign.py` ties a campaign to the candidate's own commit, so that is a change
-for the next candidate, not for this one.
+A direct test is a phase of the long profile without restarts. Since the same day `--profile long` has one: its 24 h are the plateau again, judged.
+10 % of about 51 MB between the first and last third, 16 hours apart, is about 0.3 MB an hour: growth at six of the nine slopes that
+started this would fail it. This record first said such a phase had to wait for the next candidate because a campaign is tied to the
+candidate's commit. It is not: the receipt names the binary by digest, and the commit is the harness's.

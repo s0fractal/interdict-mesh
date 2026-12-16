@@ -124,6 +124,18 @@ class Profiles(unittest.TestCase):
     def test_long_keeps_the_24_and_72_hour_phases(self):
         self.assertEqual([p['minutes'] for p in campaign.PROFILES['long']], [24 * 60, 72 * 60])
 
+    def test_every_judged_plateau_lives_through_its_phase_without_a_restart(self):
+        judged = [(name, p) for name, plan in campaign.PROFILES.items() for p in plan if p['env'].get('SOAK_PLATEAU') == '1']
+        self.assertEqual([(name, p['name']) for name, p in judged], [('rc1', 'plateau'), ('long', '24h')])
+        for name, phase in judged:
+            # The bench restarts at the due time even in the loop's last turn, so equal is not enough.
+            self.assertGreater(int(phase['env']['RESTART_EVERY']), phase['minutes'] * 60 + 3600, (name, phase['name']))
+
+    def test_long_also_wears_the_nodes_with_the_benchs_own_restarts_and_cuts(self):
+        # 72 h with a restart every 10 min and 300 s blocks: what the 24 h without restarts leaves out.
+        wear = campaign.PROFILES['long'][1]
+        self.assertEqual((wear['name'], wear['env']), ('72h', {}))
+
 
 class Plan(unittest.TestCase):
     def test_the_worker_runs_the_profile_the_receipt_names(self):
