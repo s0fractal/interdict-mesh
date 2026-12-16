@@ -524,7 +524,9 @@ soak)
         cat "$WORK/n$i"/node.log* | grep -q "panicked" && { echo "FAIL node $i panicked"; fail=1; }
     done
     [ $fail = 0 ] && echo "PASS every audit chain verifies; no node panicked"
-    awk -F, 'NR > 1 && $1 >= 300 { if (!($2 in first)) first[$2] = $3; last[$2] = $3; seen[$2]++; rows++ }
+    # Only samples in which the node answered (blocks_pending read): one taken in a restart holds the
+    # RSS of a process that is starting, and as the first or the last it made 440 % of no growth.
+    awk -F, 'NR > 1 && $1 >= 300 && $8 != "" { if (!($2 in first)) first[$2] = $3; last[$2] = $3; seen[$2]++; rows++ }
         END { if (!rows) { print "RSS growth: no samples after the first 5 min"; exit }
               for (n in seen) if (seen[n] < 2) { print "RSS growth: under two samples after the first 5 min"; exit }
               for (n in first) { g = (last[n] - first[n]) * 100 / first[n]; if (g > max) max = g; if (min == "" || g < min) min = g }

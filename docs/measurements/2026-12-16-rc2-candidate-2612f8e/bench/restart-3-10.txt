@@ -1,0 +1,19 @@
+[2026-12-16T04:49:43Z INFO  orchestrator] interdictd 0.1.0 (build 2612f8eb4ef7)
+[2026-12-16T04:49:43Z INFO  orchestrator::p2p] [P2P] Generated new node identity key at /tmp/tmp.YbT7mc65yS/n1/node.key
+[2026-12-16T04:49:43Z INFO  orchestrator] interdictd 0.1.0 (build 2612f8eb4ef7)
+[2026-12-16T04:49:43Z INFO  orchestrator::p2p] [P2P] Generated new node identity key at /tmp/tmp.YbT7mc65yS/n2/node.key
+[2026-12-16T04:49:43Z INFO  orchestrator] interdictd 0.1.0 (build 2612f8eb4ef7)
+[2026-12-16T04:49:43Z INFO  orchestrator::p2p] [P2P] Generated new node identity key at /tmp/tmp.YbT7mc65yS/n3/node.key
+# nodes=3 netem='none' host=aarch64 cpus=10 kernel=6.8.0-151-generic
+# full mesh after 2s: 3/3 nodes see 2 peers
+# restart: 10 rounds, node 1 SIGKILLed with a detector block on disk; X1<=10000 X2<=10000 X3<=30000 ms
+round 1: control 140 ms, attacker last reply 65 ms, peers 1130 ms
+round 2: control 148 ms, attacker last reply 61 ms, peers 1095 ms
+round 3: control 135 ms, attacker last reply 57 ms, peers 139 ms
+round 4: control 123 ms, attacker last reply 45 ms, peers 1098 ms
+round 5: control 110 ms, attacker last reply 39 ms, peers 114 ms
+round 6: control 138 ms, attacker last reply 66 ms, peers 143 ms
+round 7: control 121 ms, attacker last reply 55 ms, peers 125 ms
+round 8: control 138 ms, attacker last reply 70 ms, peers 143 ms
+round 9: control 138 ms, attacker last reply 64 ms, peers 142 ms
+round 10: control 144 ms, attacker last reply 68 ms, peers 1074 ms

@@ -1,0 +1,2 @@
+-rw------- 1 root root 46713349 Dec 16 07:24 /var/lib/sokol-campaigns/rc2-2612f8e/after/bounds/a/state.json
+-rw------- 1 root root 43147525 Dec 16 07:24 /var/lib/sokol-campaigns/rc2-2612f8e/after/bounds/b/state.json

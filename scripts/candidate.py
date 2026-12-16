@@ -62,8 +62,8 @@ def arch():
     return result
 
 
-def command(argv, cwd=ROOT):
-    result = subprocess.run(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+def command(argv, cwd=ROOT, timeout=120):
+    result = subprocess.run(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
     if result.returncode or len(result.stdout) > 8 * MAX_META:
         raise ValueError('Producer command refused: ' + ' '.join(argv) + ': ' + result.stderr[-1024:].decode(errors='replace'))
     return result.stdout
@@ -96,6 +96,12 @@ def sbom(commit):
 def build(binaries, output):
     if command(['git', 'status', '--porcelain', '--untracked-files=no']).strip():
         raise ValueError('Candidate build requires a clean committed source tree')
+    # `cargo test` writes the programs it builds for integration tests to target/release too,
+    # with the features of the dev-dependencies (tokio's test clock). Every candidate up to
+    # 2612f8e was packed from those. So the packer asks for the product's own programs last.
+    if binaries.resolve() != (ROOT / 'target/release').resolve():
+        raise ValueError("Candidate binaries must be this checkout's target/release")
+    command(['cargo', 'build', '--release', '--locked', '--target-dir', str(ROOT / 'target')], cwd=ROOT, timeout=1800)
     commit = command(['git', 'rev-parse', 'HEAD']).decode().strip()
     version = command([str(binaries.resolve() / 'orchestrator'), '--version']).decode().strip()
     if not version.endswith('(build ' + commit[:12] + ')'):
