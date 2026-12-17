@@ -1,6 +1,7 @@
 //! Numeric contracts (roadmap goal G5): docs/numeric-contracts.json says what each critical bound
 //! means; the value comes from the constant itself, named here so the compiler checks it exists,
-//! or, for a command-line flag, from the node's own arguments parsed with no flag given.
+//! or, for a command-line flag, from the node's own arguments parsed with no flag given, and for a
+//! setting of the peers file from what a peer gets when its entry leaves the field out.
 //! The test holds the file's ids to this list both ways and renders docs/NUMERIC-CONTRACTS.md,
 //! compared byte for byte (`NUMERIC_CONTRACTS_WRITE=1 cargo test -p orchestrator numeric_contracts`
 //! rewrites it). Nothing is parsed out of Rust source and no value is written twice.
@@ -10,6 +11,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::mesh_sync::{AlertLevel, MeshCommand};
+use crate::p2p::EnvelopeSpec;
 
 enum Value {
     Int(u128),
@@ -118,7 +120,20 @@ macro_rules! flag {
     }};
 }
 
-/// Every contracted constant and flag: the id its entry in docs/numeric-contracts.json carries.
+/// A number of a file the node reads: shown as its struct and field, with the value in force when the
+/// file leaves it out.
+macro_rules! setting {
+    ($id:literal, $file:ident . $field:ident, $value:expr) => {{
+        let _ = |s: &$file| s.$field; // the setting exists
+        (
+            $id,
+            concat!(stringify!($file), ".", stringify!($field)),
+            Value::from($value),
+        )
+    }};
+}
+
+/// Every contracted constant, flag and setting: the id its entry in docs/numeric-contracts.json carries.
 fn constants() -> Vec<(&'static str, &'static str, Value)> {
     let args = no_flags();
     let peers = super::PeerLimits::from_args(&args);
@@ -144,6 +159,16 @@ fn constants() -> Vec<(&'static str, &'static str, Value)> {
             peers.default.max_active
         ),
         flag!("NC-PEER-MAX-TTL", args.peer_max_ttl, peers.default.max_ttl),
+        setting!(
+            "NC-PEER-MIN-PREFIX-V4",
+            EnvelopeSpec.min_prefix_v4,
+            peers.default.min_prefix_v4
+        ),
+        setting!(
+            "NC-PEER-MIN-PREFIX-V6",
+            EnvelopeSpec.min_prefix_v6,
+            peers.default.min_prefix_v6
+        ),
         flag!("NC-ATTACK-DROPS", args.attack_drops_per_sec),
         flag!("NC-ATTACK-REPORT-TTL", args.attack_report_ttl_secs),
         flag!("NC-STORM-THRESHOLD", args.storm_threshold),
@@ -316,8 +341,8 @@ fn check_and_render(
         "# Numeric contracts\n\n\
          Generated from `docs/numeric-contracts.json` and the constants themselves by\n\
          `orchestrator/src/numeric_contracts_tests.rs`; do not edit (roadmap goal G5). The value\n\
-         column is read from the code (for a flag, what the node runs with when the flag is not\n\
-         given); the words are the contract. Behaviour that depends on a\n\
+         column is read from the code (for a flag or a setting of the peers file, what the node runs\n\
+         with when it is not given); the words are the contract. Behaviour that depends on a\n\
          bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.\n",
     );
     let mut seen = BTreeSet::new();
@@ -327,7 +352,7 @@ fn check_and_render(
             problems.push("a group has no title".into());
         }
         out.push_str(&format!(
-            "\n## {}\n\n| Id | Constant or flag | Value | Unit | Scope | Source | Promises | Does not promise | Refs |\n\
+            "\n## {}\n\n| Id | Constant, flag or setting | Value | Unit | Scope | Source | Promises | Does not promise | Refs |\n\
              |---|---|---|---|---|---|---|---|---|\n",
             cell(title)
         ));
@@ -424,6 +449,45 @@ fn every_numeric_contract_names_its_constant_and_the_table_is_its_rendering() {
         "docs/NUMERIC-CONTRACTS.md is not the rendering of docs/numeric-contracts.json and the constants; \
          run NUMERIC_CONTRACTS_WRITE=1 cargo test -p orchestrator numeric_contracts"
     );
+}
+
+/// What the contracts of a peer's envelope say: a field its entry leaves out, and the whole envelope
+/// when it has none, is the node's default; a field it gives is that peer's own.
+#[test]
+fn a_peers_envelope_sets_what_it_names_and_leaves_the_rest_at_the_default() {
+    let dir = std::env::temp_dir().join(format!("interdict-nc-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("peers.json");
+    let key = crate::p2p::NodeCrypto::generate().public_key_hex();
+    std::fs::write(
+        &path,
+        format!(
+            r#"[{{"node_id": 2, "public_key": "{key}", "envelope": {{"min_prefix_v4": 24}}}},
+               {{"node_id": 3, "public_key": "{key}", "envelope": {{"min_prefix_v6": 64}}}},
+               {{"node_id": 4, "public_key": "{key}"}}]"#
+        ),
+    )
+    .unwrap();
+    let trust = crate::p2p::TrustStore::load(&path).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    let limits = super::PeerLimits::from_args(&no_flags());
+    let (own, default) = (limits.per_peer(&trust), limits.default);
+    assert_eq!((default.min_prefix_v4, default.min_prefix_v6), (0, 0));
+    assert_eq!(
+        own.get(&2),
+        Some(&crate::block_table::Envelope {
+            min_prefix_v4: 24,
+            ..default
+        })
+    );
+    assert_eq!(
+        own.get(&3),
+        Some(&crate::block_table::Envelope {
+            min_prefix_v6: 64,
+            ..default
+        })
+    );
+    assert!(!own.contains_key(&4), "node 4 runs with the default");
 }
 
 #[test]

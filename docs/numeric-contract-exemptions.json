@@ -1,6 +1,6 @@
 {
   "format": "interdict.numeric-contract-exemptions@1",
-  "about": "Explicitly exempted non-test scalar numeric and Duration constants in common/src and orchestrator/src, and command-line flags that take a number (flag_exemptions), not contracted in docs/numeric-contracts.json (obligation 7a1a6196). Enforced together with nc! and flag! by scripts/check-numeric-contracts.py.",
+  "about": "Explicitly exempted non-test scalar numeric and Duration constants in common/src and orchestrator/src, and command-line flags that take a number (flag_exemptions), and numbers read from a file the node never writes (setting_exemptions; a per-peer-override names the contract of the bound it sets), not contracted in docs/numeric-contracts.json (obligation 7a1a6196). Enforced together with nc!, flag! and setting! by scripts/check-numeric-contracts.py.",
   "exemptions": [
     {
       "path": "common/src/audit_log.rs",
@@ -807,6 +807,47 @@
       "flag": "--xdp-trap-port",
       "category": "identifier",
       "reason": "A port number, not a bound; 0 turns the trap off"
+    }
+  ],
+  "setting_exemptions": [
+    {
+      "path": "orchestrator/src/p2p.rs",
+      "setting": "EnvelopeSpec.max_active",
+      "category": "per-peer-override",
+      "contract": "NC-PEER-MAX-ACTIVE",
+      "reason": "That bound for one peer"
+    },
+    {
+      "path": "orchestrator/src/p2p.rs",
+      "setting": "EnvelopeSpec.max_known",
+      "category": "per-peer-override",
+      "contract": "NC-PEER-SHARE-DEFAULT",
+      "reason": "That bound for one peer"
+    },
+    {
+      "path": "orchestrator/src/p2p.rs",
+      "setting": "EnvelopeSpec.max_ttl_secs",
+      "category": "per-peer-override",
+      "contract": "NC-PEER-MAX-TTL",
+      "reason": "That bound for one peer"
+    },
+    {
+      "path": "orchestrator/src/p2p.rs",
+      "setting": "PeerEntry.node_id",
+      "category": "identifier",
+      "reason": "Which node the entry pins"
+    },
+    {
+      "path": "orchestrator/src/state_input.rs",
+      "setting": "State.saved_ms",
+      "category": "protocol-format",
+      "reason": "When the node's own state file was written"
+    },
+    {
+      "path": "orchestrator/src/state_input.rs",
+      "setting": "State.schema",
+      "category": "protocol-format",
+      "reason": "Version of the node's own state file"
     }
   ]
 }
