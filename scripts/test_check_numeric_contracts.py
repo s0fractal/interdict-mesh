@@ -23,7 +23,8 @@ class NumericContractsCheckerTest(unittest.TestCase):
     def _minimal_repo(self, extra_rust: str = "", common_rust: str | None = None,
                       exemptions: list | None = None, nc_extra: str = "",
                       json_extra: list | None = None,
-                      flag_exemptions: list | None = None) -> pathlib.Path:
+                      flag_exemptions: list | None = None,
+                      setting_exemptions: list | None = None) -> pathlib.Path:
         r = self.tmp / "repo"
         if r.exists():
             shutil.rmtree(r)
@@ -55,6 +56,7 @@ class NumericContractsCheckerTest(unittest.TestCase):
             "format": CNC.EXEMPTIONS_FORMAT,
             "exemptions": ex,
             "flag_exemptions": flag_exemptions or [],
+            "setting_exemptions": setting_exemptions or [],
         }))
         return r
 
@@ -180,6 +182,56 @@ class NumericContractsCheckerTest(unittest.TestCase):
         self.assertIn("name the field as its flag", joined)
         self.assertIn("an #[arg] whose field cannot be read", joined)
         self.assertNotIn("only-in-tests", joined)
+
+    SETTINGS = (
+        '#[derive(Deserialize, Clone)]\n#[serde(deny_unknown_fields)]\npub struct Envelope {\n'
+        '    pub max_active: Option<usize>,\n    #[serde(default = "x")]\n    pub wait: std::time::Duration,\n'
+        "    names: HashMap<u64, String>,\n    name: String,\n    pub min_prefix: Option<u8>,\n}\n"
+        "#[derive(Serialize, serde::Deserialize)]\nstruct Wire {\n    seq: u64,\n}\n"
+        "#[cfg(test)]\nmod t {\n    #[derive(Deserialize)]\n    struct Only {\n        in_tests: u8,\n    }\n}\n"
+    )
+
+    def _setting(self, name: str, **more) -> dict:
+        return {"path": "orchestrator/src/main.rs", "setting": name, "category": "identifier", "reason": "r", **more}
+
+    def _setting_contracts(self, *names: tuple[str, str]) -> dict:
+        return {"nc_extra": "".join(f'    setting!(\n        "{cid}",\n        {n},\n        x\n    );\n' for cid, n in names),
+                "json_extra": [{"id": cid} for cid, _ in names]}
+
+    def test_every_number_of_a_file_only_read_is_contracted_or_exempted(self):
+        problems, _ = CNC.check_repository(self._minimal_repo(extra_rust=self.SETTINGS))
+        self.assertEqual([p.split(": ")[0] for p in problems], [
+            f"uncovered numeric setting orchestrator/src/main.rs:Envelope.{f}" for f in ("max_active", "min_prefix", "wait")
+        ])
+        problems, summary = CNC.check_repository(self._minimal_repo(
+            extra_rust=self.SETTINGS,
+            setting_exemptions=[self._setting("Envelope.max_active", category=CNC.OVERRIDE, contract="NC-CAP"),
+                                self._setting("Envelope.wait")],
+            **self._setting_contracts(("NC-WIDTH", "Envelope.min_prefix"))))
+        self.assertEqual(problems, [])
+        self.assertIn("3 numeric settings (1 contracted, 2 exempted)", summary)
+
+    def test_a_setting_contract_or_exemption_names_what_exists_once(self):
+        problems, _ = CNC.check_repository(self._minimal_repo(
+            extra_rust=self.SETTINGS,
+            setting_exemptions=[self._setting("Envelope.gone"),
+                                self._setting("Envelope.max_active", category=CNC.OVERRIDE, contract="NC-NONE"),
+                                self._setting("Envelope.min_prefix")],
+            **self._setting_contracts(("NC-A", "Envelope.min_prefix"), ("NC-B", "Envelope.min_prefix"),
+                                      ("NC-C", "Envelope.name"), ("NC-D", "Envelope.wait"))))
+        joined = "\n".join(problems)
+        self.assertIn("duplicate setting! mapping for Envelope.min_prefix", joined)
+        self.assertIn("setting! NC-C: Envelope.name is 0 numeric settings", joined)
+        self.assertIn("stale exemption orchestrator/src/main.rs:Envelope.gone", joined)
+        self.assertIn("Envelope.min_prefix is both contracted", joined)
+        self.assertIn("no contract 'NC-NONE' of the bound it sets", joined)
+        self.assertEqual(len(problems), 5, problems)
+
+    def test_a_number_read_by_no_fields_name_is_a_problem(self):
+        problems, _ = CNC.check_repository(self._minimal_repo(
+            extra_rust="#[derive(Deserialize)]\nstruct Pair(u8, u8);\n#[derive(Deserialize)]\nstruct Name(String);\n"))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("a number is read here by no field's name", problems[0])
 
     def test_empty_scope_and_cli_exit_status(self):
         empty = self.tmp / "empty"

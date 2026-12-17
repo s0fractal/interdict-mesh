@@ -2,13 +2,13 @@
 
 Generated from `docs/numeric-contracts.json` and the constants themselves by
 `orchestrator/src/numeric_contracts_tests.rs`; do not edit (roadmap goal G5). The value
-column is read from the code (for a flag, what the node runs with when the flag is not
-given); the words are the contract. Behaviour that depends on a
+column is read from the code (for a flag or a setting of the peers file, what the node runs
+with when it is not given); the words are the contract. Behaviour that depends on a
 bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.
 
 ## Mesh handshake and connections (ADR-0013)
 
-| Id | Constant or flag | Value | Unit | Scope | Source | Promises | Does not promise | Refs |
+| Id | Constant, flag or setting | Value | Unit | Scope | Source | Promises | Does not promise | Refs |
 |---|---|---|---|---|---|---|---|---|
 | NC-HANDSHAKE-TIMEOUT | `crate::p2p::HANDSHAKE_TIMEOUT` | 5 | s | each mesh connection, until its handshake authenticates it | compile-time constant | a connection that has not authenticated within this time is closed and frees its pending slot | a bound on an authenticated connection's idle time or on the time a handshake takes on a slow link | ADR-0013, `silent_connections_cannot_hold_the_node` |
 | NC-PENDING-HANDSHAKES | `crate::p2p::MAX_PENDING_HANDSHAKES` | 16 | connections | the node, all inbound connections not yet authenticated | compile-time constant | at most this many unauthenticated connections are held at once; one more is refused at once | a bound on outbound connections to seed peers, which take no pending slot | ADR-0013, `pending_handshakes_are_bounded_per_address_and_in_total` |
@@ -17,7 +17,7 @@ bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.
 
 ## Mesh traffic of an authenticated peer (ADR-0013)
 
-| Id | Constant or flag | Value | Unit | Scope | Source | Promises | Does not promise | Refs |
+| Id | Constant, flag or setting | Value | Unit | Scope | Source | Promises | Does not promise | Refs |
 |---|---|---|---|---|---|---|---|---|
 | NC-PEER-FRAME-RATE | `crate::p2p::FRAMES_PER_SEC` | 500 | frames/s | one authenticated connection, frames read from it | compile-time constant (token bucket refill) | past the budget the reader waits: the peer is slowed by TCP and no frame is dropped | a delivery deadline: a peer that keeps sending above the rate is delayed without bound | ADR-0013, `a_bucket_allows_its_burst_then_paces`, `a_fast_peer_is_paced_not_dropped` |
 | NC-PEER-FRAME-BURST | `crate::p2p::FRAME_BURST` | 5 000 | frames | one authenticated connection, token bucket capacity | compile-time constant | this many frames pass at once before pacing starts | a queue length: nothing is buffered beyond what TCP holds | ADR-0013, `a_bucket_allows_its_burst_then_paces` |
@@ -31,14 +31,14 @@ bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.
 
 ## Replay memory (ADR-0013, common::replay)
 
-| Id | Constant or flag | Value | Unit | Scope | Source | Promises | Does not promise | Refs |
+| Id | Constant, flag or setting | Value | Unit | Scope | Source | Promises | Does not promise | Refs |
 |---|---|---|---|---|---|---|---|---|
 | NC-CLOCK-SKEW | `common::replay::MAX_CLOCK_SKEW_MS` | 30 000 | ms | an envelope's timestamp against this node's clock, both ways | compile-time constant | an envelope stamped further than this from the local clock is refused; the bound is inclusive | clock synchronisation: two nodes further apart than this refuse each other | ADR-0013 |
 | NC-REPLAY-WINDOW | `common::replay::REPLAY_WINDOW_MS` | 60 000 | ms | one sender, nonces remembered after arrival | derived: 2 x NC-CLOCK-SKEW | a nonce is remembered until a frame carrying it could no longer pass the skew check, inclusive | a memory bound by itself: the per-sender count bound follows from NC-PEER-FRAME-RATE and NC-PEER-FRAME-BURST over this window | ADR-0013, `replay_memory_expires_by_arrival_and_keeps_its_window`, `one_sender_cannot_crowd_out_another_in_the_replay_memory` |
 
 ## Local sockets (ADR-0013, F11)
 
-| Id | Constant or flag | Value | Unit | Scope | Source | Promises | Does not promise | Refs |
+| Id | Constant, flag or setting | Value | Unit | Scope | Source | Promises | Does not promise | Refs |
 |---|---|---|---|---|---|---|---|---|
 | NC-IPC-CONNECTIONS | `super::IPC_MAX_CONNS` | 64 | connections | the detector IPC socket | compile-time constant | at most this many open connections: a local producer cannot make the node spawn tasks without bound | who may connect, which the socket's file mode decides | ADR-0013 |
 | NC-IPC-IDLE | `super::IPC_IDLE` | 300 | s | one detector IPC connection | compile-time constant | a connection idle this long is closed | a deadline on a line the node is handling | ADR-0013 |
@@ -55,7 +55,7 @@ bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.
 
 ## Block table memory (ADR-0009, ADR-0013, ADR-0025)
 
-| Id | Constant or flag | Value | Unit | Scope | Source | Promises | Does not promise | Refs |
+| Id | Constant, flag or setting | Value | Unit | Scope | Source | Promises | Does not promise | Refs |
 |---|---|---|---|---|---|---|---|---|
 | NC-BLOCKLIST-CAPACITY | `common::BLOCKLIST_CAPACITY` | 65 536 | entries | one XDP blocklist map (IPv4 and IPv6 each) | compile-time constant shared by the kernel program and the node | at most this many enforced targets per address family | how many targets the node knows of: claims beyond what it enforces are kept within NC-KNOWN-CLAIMS | ADR-0013 |
 | NC-KNOWN-CLAIMS | `crate::block_table::MAX_KNOWN_CLAIMS` | 262 144 | claims | the node's block table: its known claims, and apart from them its retraction records | derived: 4 x NC-BLOCKLIST-CAPACITY | a claim past this bound is refused, so a flooding peer cannot exhaust memory | that every refused claim is remembered by id (see NC-REFUSED-CLAIMS) | ADR-0025 |
@@ -79,26 +79,28 @@ bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.
 
 ## What may be blocked, and for how long (flags; ADR-0007)
 
-| Id | Constant or flag | Value | Unit | Scope | Source | Promises | Does not promise | Refs |
+| Id | Constant, flag or setting | Value | Unit | Scope | Source | Promises | Does not promise | Refs |
 |---|---|---|---|---|---|---|---|---|
 | NC-MIN-BLOCK-PREFIX-V4 | `--min-block-prefix-v4` | 16 | bits | every IPv4 target, whoever asks for it: --block, the operator, a detector, a peer | the flag's default; a value above 32 counts as 32 | an IPv4 prefix shorter than this is refused; with 32 only single addresses can be blocked, with 0 no prefix is too wide | a limit on single addresses, which always pass it, or on how many prefixes are blocked; protected addresses are refused at any width | `prefixes_must_not_cover_protected_addresses_or_be_too_wide`, `the_special_values_of_the_policy_flags_are_the_ones_their_contracts_name` |
 | NC-MIN-BLOCK-PREFIX-V6 | `--min-block-prefix-v6` | 48 | bits | every IPv6 target, whoever asks for it: --block, the operator, a detector, a peer | the flag's default; a value above 128 counts as 128 | an IPv6 prefix shorter than this is refused; with 128 only single addresses can be blocked, with 0 no prefix is too wide | a limit on single addresses, which always pass it, or on how many prefixes are blocked; protected addresses are refused at any width | `prefixes_must_not_cover_protected_addresses_or_be_too_wide`, `the_special_values_of_the_policy_flags_are_the_ones_their_contracts_name` |
 | NC-BLOCK-TTL | `--block-ttl` | 900 | s | one target, this node's own detector decisions that name no duration | the flag's default | the first such block lasts this long and each repeat within NC-STRIKE-MEMORY twice the one before, up to the ceiling (NC-BLOCK-TTL-MAX); 0 makes every detector decision of this node permanent, also one that names a duration | a lower bound: a source's own duration is used as given, within the ceiling. --block and operator bans never expire, and a peer's claim keeps its own end | `detector_blocks_escalate_and_are_capped`, `zero_base_makes_detector_blocks_permanent`, `a_source_duration_is_the_ttl_within_the_ceiling_and_adds_no_strike` |
 | NC-BLOCK-TTL-MAX | `--block-ttl-max` | 86 400 | s | every detector decision that expires: this node's own, and a peer's while it is enforced here | the flag's default; for this node's own decisions a value below --block-ttl counts as --block-ttl | no expiring detector decision, escalated or with a duration its source named, is enforced here for longer | an end for --block, for operator bans, or for this node's own detector decisions under --block-ttl 0; and a new decision about the same target starts a new lifetime | `detector_blocks_escalate_and_are_capped`, `a_source_duration_is_the_ttl_within_the_ceiling_and_adds_no_strike` |
 
-## What a peer may impose (flags; ADR-0007)
+## What a peer may impose (flags and the peers file; ADR-0007)
 
-| Id | Constant or flag | Value | Unit | Scope | Source | Promises | Does not promise | Refs |
+| Id | Constant, flag or setting | Value | Unit | Scope | Source | Promises | Does not promise | Refs |
 |---|---|---|---|---|---|---|---|---|
 | NC-QUORUM | `--quorum` | 2 | nodes | a peer's claim on a wide prefix (NC-QUORUM-PREFIX-V4, NC-QUORUM-PREFIX-V6) | the flag's default; 0 counts as 1 | such a claim is enforced here only while at least this many distinct pinned nodes, this one included, hold a claim on that exact prefix that would count here; 1 disables the quorum | that the nodes judge independently or have different owners; a quorum for this node's own decisions or for narrower targets, which need none. Above the number of nodes, no peer's wide claim is enforced | ADR-0007, `a_wide_prefix_from_one_peer_waits_for_a_second_node`, `a_local_wide_block_needs_no_quorum`, `the_special_values_of_the_policy_flags_are_the_ones_their_contracts_name` |
 | NC-QUORUM-PREFIX-V4 | `--quorum-prefix-v4` | 24 | bits | IPv4 targets of peers' claims | the flag's default, taken as given | an IPv4 prefix shorter than this is wide and needs the quorum; one of exactly this length is not. 0 makes none wide, and above 32 even a single address is | that a narrower prefix is safe to block on one peer's word, or that a wide one may be blocked at all (NC-MIN-BLOCK-PREFIX-V4) | ADR-0007, `the_quorum_applies_only_to_prefixes_wider_than_its_bound` |
 | NC-QUORUM-PREFIX-V6 | `--quorum-prefix-v6` | 64 | bits | IPv6 targets of peers' claims | the flag's default, taken as given | an IPv6 prefix shorter than this is wide and needs the quorum; one of exactly this length is not. 0 makes none wide, and above 128 even a single address is | that a narrower prefix is safe to block on one peer's word, or that a wide one may be blocked at all (NC-MIN-BLOCK-PREFIX-V6) | ADR-0007, `the_quorum_applies_only_to_prefixes_wider_than_its_bound` |
 | NC-PEER-MAX-ACTIVE | `--peer-max-active` | 16 384 | claims | one peer, its claims that hold a place for enforcement here | the flag's default; max_active of a peer's envelope in the peers file sets that peer's own | one peer's claims hold at most this many places at once; further ones are known and wait for a free one | room in the kernel's maps, which all issuers share (NC-BLOCKLIST-CAPACITY), or a bound on the claims this node keeps (NC-PEER-SHARE-DEFAULT) | ADR-0007, `a_peers_envelope_bounds_what_it_can_block_here` |
 | NC-PEER-MAX-TTL | `--peer-max-ttl` | 86 400 | s | one claim of a peer, from the start of its enforcement here | --block-ttl-max when --peer-max-ttl is not given; max_ttl_secs of a peer's envelope in the peers file sets that peer's own | a peer's claim is enforced here for at most this long, whatever end it carries; 0 enforces none | more than NC-BLOCK-TTL-MAX allows, which bounds it too; nor a bound on the peer making a new claim on the same target | ADR-0007, `a_peers_envelope_bounds_what_it_can_block_here`, `the_special_values_of_the_policy_flags_are_the_ones_their_contracts_name` |
+| NC-PEER-MIN-PREFIX-V4 | `EnvelopeSpec.min_prefix_v4` | 0 | bits | one peer, the IPv4 targets of its claims here | 0 in PeerLimits::from_args; min_prefix_v4 of that peer's envelope in the peers file sets that peer's own, and no flag sets it for all. 0 to 32; a peers file with more is refused whole | an IPv4 prefix this peer claims that is shorter than this is known and shared but never enforced here on its word; one of exactly this length may be. 0 holds none back by its width | that a prefix it admits is enforced: the quorum (NC-QUORUM-PREFIX-V4), the node's own bound (NC-MIN-BLOCK-PREFIX-V4) and protected addresses still decide; nor a bound on this node's own claims or on other peers | ADR-0007, `an_out_of_envelope_claim_is_never_enforced_for_either_family`, `peers_file_envelopes_are_parsed_and_checked`, `a_peers_envelope_sets_what_it_names_and_leaves_the_rest_at_the_default` |
+| NC-PEER-MIN-PREFIX-V6 | `EnvelopeSpec.min_prefix_v6` | 0 | bits | one peer, the IPv6 targets of its claims here | 0 in PeerLimits::from_args; min_prefix_v6 of that peer's envelope in the peers file sets that peer's own, and no flag sets it for all. 0 to 128; a peers file with more is refused whole | an IPv6 prefix this peer claims that is shorter than this is known and shared but never enforced here on its word; one of exactly this length may be. 0 holds none back by its width | that a prefix it admits is enforced: the quorum (NC-QUORUM-PREFIX-V6), the node's own bound (NC-MIN-BLOCK-PREFIX-V6) and protected addresses still decide; nor a bound on this node's own claims or on other peers | ADR-0007, `an_out_of_envelope_claim_is_never_enforced_for_either_family`, `peers_file_envelopes_are_parsed_and_checked`, `a_peers_envelope_sets_what_it_names_and_leaves_the_rest_at_the_default` |
 
 ## Attack and storm signals (flags; ADR-0006)
 
-| Id | Constant or flag | Value | Unit | Scope | Source | Promises | Does not promise | Refs |
+| Id | Constant, flag or setting | Value | Unit | Scope | Source | Promises | Does not promise | Refs |
 |---|---|---|---|---|---|---|---|---|
 | NC-ATTACK-DROPS | `--attack-drops-per-sec` | 1 000 | packets/s | this node, its drops averaged over one telemetry window | the flag's default | at this rate or above, without the drops only storm mode adds, the node reports itself under attack to the mesh; 0 makes it always report so | a block or a drop: the report only counts towards the storm threshold. A node under --enforce observe never reports an attack | ADR-0006, `drops_only_storm_mode_adds_above_the_threshold_are_not_an_attack` |
 | NC-ATTACK-REPORT-TTL | `--attack-report-ttl-secs` | 600 | s | one attack report of an outside detector (ATTACK:), per source and victim | the flag's default | a report its detector neither repeats nor clears keeps this node under attack for this long; 0 ignores reports | a bound on the attack, or on a report its detector keeps repeating, which starts the time again | `reports_hold_until_cleared_or_expired` |
@@ -107,7 +109,7 @@ bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.
 
 ## State file and durability (RC-2)
 
-| Id | Constant or flag | Value | Unit | Scope | Source | Promises | Does not promise | Refs |
+| Id | Constant, flag or setting | Value | Unit | Scope | Source | Promises | Does not promise | Refs |
 |---|---|---|---|---|---|---|---|---|
 | NC-STATE-FILE-BYTES | `crate::state_input::MAX_STATE_BYTES` | 1 028 850 688 (1 004 737 KiB) | bytes | one state file read at start | derived from the maximal compact writer profile (state_input.rs); its counts and record sizes are checked against real serialisation | a larger state file is refused | that a writer profile beyond it fits: raising a count past this ceiling needs a new input policy, not a larger cap | ADR-0013 |
 | NC-DURABLE-WAIT | `crate::state_store::DURABLE_WAIT` | 2 | s | one operator decision, its state write | compile-time constant | the decision waits at most this long for its write; past that its answer says the outcome is not yet known | that the write has failed when the wait ends | ADR-0013 |
@@ -116,7 +118,7 @@ bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.
 
 ## Audit log
 
-| Id | Constant or flag | Value | Unit | Scope | Source | Promises | Does not promise | Refs |
+| Id | Constant, flag or setting | Value | Unit | Scope | Source | Promises | Does not promise | Refs |
 |---|---|---|---|---|---|---|---|---|
 | NC-AUDIT-RECORD-PAYLOAD | `common::audit_log::MAX_PAYLOAD` | 65 536 (64 KiB) | bytes | one audit record's payload | compile-time constant | a longer payload is refused when written and when read back | a bound on a segment's size | ADR-0013 |
 | NC-AUDIT-SEGMENTS | `common::audit_log::MAX_RETAINED_SEGMENTS` | 4 096 | segments | retained segments in one audit directory | compile-time constant | a directory beyond this budget is refused before its inventory grows | a disk-space bound | ADR-0013 |
@@ -127,7 +129,7 @@ bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.
 
 ## Kernel events and labels
 
-| Id | Constant or flag | Value | Unit | Scope | Source | Promises | Does not promise | Refs |
+| Id | Constant, flag or setting | Value | Unit | Scope | Source | Promises | Does not promise | Refs |
 |---|---|---|---|---|---|---|---|---|
 | NC-EVENTS-PER-CPU | `common::MAX_EVENTS_PER_CPU_PER_SEC` | 64 | events/s | one CPU, events written to the ring buffer | compile-time constant shared by the kernel program and the node (N03) | past this the events of that CPU are only counted | a node-wide bound: P busy CPUs can emit P times this | ADR-0013 |
 | NC-EVENTS-RING | `common::EVENTS_RING_BYTES` | 262 144 (256 KiB) | bytes | the shared kernel event ring buffer | compile-time constant (a power of two, as the kernel requires) | the ring has this size | that no event is lost when user space falls behind | ADR-0013 |
@@ -137,7 +139,7 @@ bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.
 
 ## FlowSpec (ADR-0020)
 
-| Id | Constant or flag | Value | Unit | Scope | Source | Promises | Does not promise | Refs |
+| Id | Constant, flag or setting | Value | Unit | Scope | Source | Promises | Does not promise | Refs |
 |---|---|---|---|---|---|---|---|---|
 | NC-FLOWSPEC-OPS-PER-ROUND | `crate::flowspec::MAX_OPS_PER_ROUND` | 64 | operations | rule changes in one FlowSpec round | compile-time constant | the rest wait for the next round | a time budget: a slow gobgpd can stretch an error-free round to (2 + 64 + 2) calls of NC-FLOWSPEC-CALL-TIMEOUT | ADR-0020 |
 | NC-FLOWSPEC-CALL-TIMEOUT | `crate::flowspec::CALL_TIMEOUT` | 5 | s | one gobgp call | compile-time constant | a call that takes longer is killed, and both RIB families are read again before the plan continues | a remote rollback of what the killed call did | ADR-0020 |
@@ -146,7 +148,7 @@ bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.
 
 ## Detector adapters (delivery)
 
-| Id | Constant or flag | Value | Unit | Scope | Source | Promises | Does not promise | Refs |
+| Id | Constant, flag or setting | Value | Unit | Scope | Source | Promises | Does not promise | Refs |
 |---|---|---|---|---|---|---|---|---|
 | NC-SIGNAL-BYTES | `orchestrator::delivery::MAX_SIGNAL_BYTES` | 4 096 (4 KiB) | bytes | one signal line an adapter sends, newline included | compile-time constant, equal to NC-IPC-LINE-BYTES (held equal by a test) | an adapter never sends a line the node would refuse for its length | that the node accepts the line's content | ADR-0013 |
 | NC-ANSWER-BYTES | `orchestrator::delivery::MAX_ANSWER_BYTES` | 8 192 (8 KiB) | bytes | one acknowledgement an adapter reads, newline included | compile-time constant: room for an echoed invalid field and the diagnostic prefix of a final ERR | a longer answer is not read whole and does not settle the signal | a bound on the time the answer takes | ADR-0013 |

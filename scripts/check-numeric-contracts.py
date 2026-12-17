@@ -2,7 +2,8 @@
 """Check G5 bound coverage across common/src and orchestrator/src (obligation 7a1a6196).
 
 Every non-test scalar numeric or Duration `const` declared under `common/src/` or
-`orchestrator/src/`, and every command-line flag there that takes a number, must either be contracted in `orchestrator/src/numeric_contracts_tests.rs`
+`orchestrator/src/`, every command-line flag there that takes a number, and every number read from a
+file the node never writes (a setting: the peers file), must either be contracted in `orchestrator/src/numeric_contracts_tests.rs`
 (with a matching entry in `docs/numeric-contracts.json`) or explicitly exempted in
 `docs/numeric-contract-exemptions.json`.
 
@@ -31,6 +32,8 @@ SCALAR_TYPES = frozenset({
     "Duration", "std::time::Duration", "core::time::Duration",
 })
 
+OVERRIDE = "per-peer-override"  # a setting of a bound another entry contracts, which `contract` names
+
 VALID_CATEGORIES = frozenset({
     "protocol-format",
     "bit-layout",
@@ -40,6 +43,7 @@ VALID_CATEGORIES = frozenset({
     "adapter-local",
     "internal-heuristic",
     "identifier",
+    OVERRIDE,
 })
 
 _CFG_ATTR_RE = re.compile(r"#\[[ \t]*cfg[ \t]*\(([^)]*)\)[ \t]*\]")
@@ -48,6 +52,8 @@ _CONST_RE = re.compile(r"\bconst[ \t]+([A-Z][A-Z0-9_]*)[ \t]*:[ \t]*([A-Za-z0-9_
 _NUMERIC_TYPE_RE = re.compile(r"\b(?:[ui](?:8|16|32|64|128|size)|f32|f64|NonZero\w*|Duration)\b")
 _FLAG_FIELD_RE = re.compile(r"\s*(?:pub(?:\([a-z]+\))?\s+)?([a-z_][a-z0-9_]*)\s*:\s*([^\n]+)")
 _FLAG_RE = re.compile(r'flag!\([ \t\r\n]*"([^"]+)"[ \t\r\n]*,[ \t\r\n]*args[ \t\r\n]*\.[ \t\r\n]*([a-z_0-9]+)')
+_SETTING_RE = re.compile(r'setting!\([ \t\r\n]*"([^"]+)"[ \t\r\n]*,[ \t\r\n]*([A-Za-z0-9_]+)[ \t\r\n]*\.[ \t\r\n]*([a-z_0-9]+)')
+_SCALAR_FIELD_RE = re.compile(r"(?:Option\s*<\s*)?(?:[ui](?:8|16|32|64|128|size)|f32|f64|(?:\w+::)*(?:NonZero\w*|Duration))\s*>?\s*\Z")
 _NC_RE = re.compile(r'nc!\([ \t\r\n]*"([^"]+)"[ \t\r\n]*,([^)]+)\)')
 
 
@@ -276,6 +282,61 @@ def discover_flags(root: pathlib.Path, problems: list[str]) -> set[tuple[str, st
     return flags
 
 
+def _fields(body: str) -> list[str]:
+    """The comma-separated parts of a struct's body, commas inside brackets left alone."""
+    parts, depth, start = [], 0, 0
+    for i, ch in enumerate(body):
+        depth += (ch in "<([{") - (ch in ">)]}")
+        if ch == "," and depth == 0:
+            parts.append(body[start:i])
+            start = i + 1
+    return [p for p in [*parts, body[start:]] if p.strip()]
+
+
+def _without_attributes(code: str) -> str:
+    code = code.strip()
+    while code.startswith("#["):
+        code = code[_skip_attr_brackets(code, 0):].strip()
+    return code
+
+
+def discover_settings(root: pathlib.Path, problems: list[str]) -> set[tuple[str, str]]:
+    """`(rel_path, Struct.field)` of every number in a type that is read and never written (serde's
+    Deserialize without Serialize): what a person writes for the node, such as a peer's envelope.
+
+    The derive decides, not a list of files, so the next such file is found too. What this cannot
+    read by name is a problem.
+    """
+    settings: set[tuple[str, str]] = set()
+    for path in sorted((root / "orchestrator/src").rglob("*.rs")):
+        rel = path.relative_to(root).as_posix()
+        if rel.endswith("_tests.rs"):
+            continue
+        code = strip_cfg_test_items(strip_comments_and_strings(path.read_text(encoding="utf-8")))
+        for m in re.finditer(r"#\[derive\(([^)]*)\)\]", code):
+            traits = {t.strip().split("::")[-1] for t in m.group(1).split(",")}
+            if "Deserialize" not in traits or "Serialize" in traits:
+                continue
+            where = f"{rel}:{code.count(chr(10), 0, m.start()) + 1}"
+            end = m.end()
+            while more := re.match(r"\s*#(?=\[)", code[end:]):
+                end = _skip_attr_brackets(code, end + more.end())
+            item = re.match(r"\s*(?:pub(?:\([a-z]+\))?\s+)?struct\s+(\w+)\s*\{", code[end:])
+            if not item:
+                body = code[end:_skip_cfg_item(code, end)]
+                if _NUMERIC_TYPE_RE.search(body):
+                    problems.append(f"{where}: a number is read here by no field's name; give it a struct with named fields")
+                continue
+            close = _skip_cfg_item(code, end)
+            for part in _fields(code[end + item.end():close - 1]):
+                field = _FLAG_FIELD_RE.match(" ".join(_without_attributes(part).split()))
+                if not field:
+                    problems.append(f"{where}: a field of {item.group(1)} that cannot be read")
+                elif _SCALAR_FIELD_RE.match(field.group(2)):
+                    settings.add((rel, f"{item.group(1)}.{field.group(1)}"))
+    return settings
+
+
 def _super_parents(root: pathlib.Path) -> list[str]:
     parents = []
     for rel in ("orchestrator/src/main.rs", "orchestrator/src/lib.rs"):
@@ -416,6 +477,7 @@ def check_repository(root: pathlib.Path) -> tuple[list[str], str]:
     nc_text = strip_comments_and_strings((root / CONTRACTS_TEST_REL).read_text(encoding="utf-8"), preserve_strings=True)
     nc_entries = [(cid, " ".join(rp.split())) for cid, rp in _NC_RE.findall(nc_text)]
     flag_entries = [(cid, "--" + field.replace("_", "-")) for cid, field in _FLAG_RE.findall(nc_text)]
+    setting_entries = _SETTING_RE.findall(nc_text)
     flags = discover_flags(root, problems)
     if not nc_entries:
         problems.append(f"{CONTRACTS_TEST_REL} declared 0 nc! entries")
@@ -427,7 +489,7 @@ def check_repository(root: pathlib.Path) -> tuple[list[str], str]:
 
     if ex_doc.get("format") != EXEMPTIONS_FORMAT:
         problems.append(f"{EXEMPTIONS_JSON_REL}: format must be {EXEMPTIONS_FORMAT!r}")
-    _check_contract_ids(contracts_doc, nc_entries + flag_entries, problems)
+    _check_contract_ids(contracts_doc, nc_entries + flag_entries + [(cid, f) for cid, _, f in setting_entries], problems)
     contracted = _resolve_contracts(root, nc_entries, all_consts, problems)
     exempted = _validate_exemptions(ex_doc, "exemptions", "const", discovered, contracted, problems)
     contracted_flags: dict[tuple[str, str], str] = {}
@@ -439,6 +501,22 @@ def check_repository(root: pathlib.Path) -> tuple[list[str], str]:
             problems.append(f"duplicate flag! mapping for {flag} ({contracted_flags[key]} and {cid})")
         contracted_flags[key] = cid
     exempted_flags = _validate_exemptions(ex_doc, "flag_exemptions", "flag", flags, contracted_flags, problems)
+
+    settings = discover_settings(root, problems)
+    contracted_settings: dict[tuple[str, str], str] = {}
+    for cid, struct, field in setting_entries:
+        hits = [key for key in settings if key[1] == f"{struct}.{field}"]
+        if len(hits) != 1:
+            problems.append(f"setting! {cid}: {struct}.{field} is {len(hits)} numeric settings")
+            continue
+        if hits[0] in contracted_settings:
+            problems.append(f"duplicate setting! mapping for {struct}.{field} ({contracted_settings[hits[0]]} and {cid})")
+        contracted_settings[hits[0]] = cid
+    exempted_settings = _validate_exemptions(ex_doc, "setting_exemptions", "setting", settings, contracted_settings, problems)
+    known = {cid for cid, _ in nc_entries + flag_entries}
+    for entry in ex_doc.get("setting_exemptions") or []:
+        if isinstance(entry, dict) and entry.get("category") == OVERRIDE and entry.get("contract") not in known:
+            problems.append(f"exemption {entry.get('path')}:{entry.get('setting')}: no contract {entry.get('contract')!r} of the bound it sets")
 
     for rel, name in sorted(discovered - set(contracted) - exempted):
         problems.append(
@@ -452,10 +530,17 @@ def check_repository(root: pathlib.Path) -> tuple[list[str], str]:
             f"+ {CONTRACTS_JSON_REL}, or record a flag exemption in {EXEMPTIONS_JSON_REL}"
         )
 
+    for rel, name in sorted(settings - set(contracted_settings) - exempted_settings):
+        problems.append(
+            f"uncovered numeric setting {rel}:{name}: add setting!(..., {name}, ...) to {CONTRACTS_TEST_REL} "
+            f"+ {CONTRACTS_JSON_REL}, or record a setting exemption in {EXEMPTIONS_JSON_REL}"
+        )
+
     summary = (
         f"ok   {len(discovered)} numeric constants checked "
         f"({len(set(contracted) & discovered)} contracted, {len(exempted)} exempted, 0 uncovered), "
-        f"{len(flags)} numeric flags ({len(contracted_flags)} contracted, {len(exempted_flags)} exempted)"
+        f"{len(flags)} numeric flags ({len(contracted_flags)} contracted, {len(exempted_flags)} exempted), "
+        f"{len(settings)} numeric settings ({len(contracted_settings)} contracted, {len(exempted_settings)} exempted)"
     )
     return problems, summary
 

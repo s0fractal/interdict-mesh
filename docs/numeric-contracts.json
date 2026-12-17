@@ -612,7 +612,7 @@
       ]
     },
     {
-      "title": "What a peer may impose (flags; ADR-0007)",
+      "title": "What a peer may impose (flags and the peers file; ADR-0007)",
       "contracts": [
         {
           "id": "NC-QUORUM",
@@ -675,6 +675,34 @@
             "ADR-0007",
             "a_peers_envelope_bounds_what_it_can_block_here",
             "the_special_values_of_the_policy_flags_are_the_ones_their_contracts_name"
+          ]
+        },
+        {
+          "id": "NC-PEER-MIN-PREFIX-V4",
+          "unit": "bits",
+          "scope": "one peer, the IPv4 targets of its claims here",
+          "source": "0 in PeerLimits::from_args; min_prefix_v4 of that peer's envelope in the peers file sets that peer's own, and no flag sets it for all. 0 to 32; a peers file with more is refused whole",
+          "promises": "an IPv4 prefix this peer claims that is shorter than this is known and shared but never enforced here on its word; one of exactly this length may be. 0 holds none back by its width",
+          "not": "that a prefix it admits is enforced: the quorum (NC-QUORUM-PREFIX-V4), the node's own bound (NC-MIN-BLOCK-PREFIX-V4) and protected addresses still decide; nor a bound on this node's own claims or on other peers",
+          "refs": [
+            "ADR-0007",
+            "an_out_of_envelope_claim_is_never_enforced_for_either_family",
+            "peers_file_envelopes_are_parsed_and_checked",
+            "a_peers_envelope_sets_what_it_names_and_leaves_the_rest_at_the_default"
+          ]
+        },
+        {
+          "id": "NC-PEER-MIN-PREFIX-V6",
+          "unit": "bits",
+          "scope": "one peer, the IPv6 targets of its claims here",
+          "source": "0 in PeerLimits::from_args; min_prefix_v6 of that peer's envelope in the peers file sets that peer's own, and no flag sets it for all. 0 to 128; a peers file with more is refused whole",
+          "promises": "an IPv6 prefix this peer claims that is shorter than this is known and shared but never enforced here on its word; one of exactly this length may be. 0 holds none back by its width",
+          "not": "that a prefix it admits is enforced: the quorum (NC-QUORUM-PREFIX-V6), the node's own bound (NC-MIN-BLOCK-PREFIX-V6) and protected addresses still decide; nor a bound on this node's own claims or on other peers",
+          "refs": [
+            "ADR-0007",
+            "an_out_of_envelope_claim_is_never_enforced_for_either_family",
+            "peers_file_envelopes_are_parsed_and_checked",
+            "a_peers_envelope_sets_what_it_names_and_leaves_the_rest_at_the_default"
           ]
         }
       ]
