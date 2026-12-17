@@ -1,6 +1,6 @@
 {
   "format": "interdict.numeric-contracts@1",
-  "about": "Numeric contracts of the node's critical bounds (roadmap goal G5). Each entry names one constant by a stable id and says its unit, its scope, where its value comes from, what it promises and what it does not. The value is never written here: orchestrator/src/numeric_contracts_tests.rs reads it from the constant itself, holds this file's ids to the constants it lists (both ways) and renders docs/NUMERIC-CONTRACTS.md, which CI compares byte for byte (NUMERIC_CONTRACTS_WRITE=1 rewrites it). Behaviour that depends on a bound stays a sokol-contract@1 row of docs/INVARIANTS.md; an entry here cites it.",
+  "about": "Numeric contracts of the node's critical bounds (roadmap goal G5). Each entry names one constant, or one flag of the node, by a stable id and says its unit, its scope, where its value comes from, what it promises and what it does not. The value is never written here: orchestrator/src/numeric_contracts_tests.rs reads it from the constant itself (for a flag, from the node's arguments parsed with no flag given), holds this file's ids to the constants and flags it lists (both ways) and renders docs/NUMERIC-CONTRACTS.md, which CI compares byte for byte (NUMERIC_CONTRACTS_WRITE=1 rewrites it). Behaviour that depends on a bound stays a sokol-contract@1 row of docs/INVARIANTS.md; an entry here cites it.",
   "groups": [
     {
       "title": "Mesh handshake and connections (ADR-0013)",
@@ -371,12 +371,13 @@
           "id": "NC-PEER-SHARE-DEFAULT",
           "unit": "claims",
           "scope": "one peer, its claims this node keeps, enforced or not",
-          "source": "the default of --peer-max-known; the flag, or a peer's envelope in the peers file, sets another",
+          "source": "the flag's default; max_known of a peer's envelope in the peers file sets that peer's own",
           "promises": "unless configured otherwise, one peer cannot make this node keep more of its claims than this",
-          "not": "how many of them this node enforces, which the peer's max_active bounds",
+          "not": "how many of them this node enforces, which NC-PEER-MAX-ACTIVE bounds",
           "refs": [
             "ADR-0025",
-            "a_full_share_of_a_peer_matches_its_digest_until_room_frees"
+            "a_full_share_of_a_peer_matches_its_digest_until_room_frees",
+            "a_peers_default_share_is_the_flags_default"
           ]
         },
         {
@@ -557,6 +558,180 @@
       ]
     },
     {
+      "title": "What may be blocked, and for how long (flags; ADR-0007)",
+      "contracts": [
+        {
+          "id": "NC-MIN-BLOCK-PREFIX-V4",
+          "unit": "bits",
+          "scope": "every IPv4 target, whoever asks for it: --block, the operator, a detector, a peer",
+          "source": "the flag's default; a value above 32 counts as 32",
+          "promises": "an IPv4 prefix shorter than this is refused; with 32 only single addresses can be blocked, with 0 no prefix is too wide",
+          "not": "a limit on single addresses, which always pass it, or on how many prefixes are blocked; protected addresses are refused at any width",
+          "refs": [
+            "prefixes_must_not_cover_protected_addresses_or_be_too_wide",
+            "the_special_values_of_the_policy_flags_are_the_ones_their_contracts_name"
+          ]
+        },
+        {
+          "id": "NC-MIN-BLOCK-PREFIX-V6",
+          "unit": "bits",
+          "scope": "every IPv6 target, whoever asks for it: --block, the operator, a detector, a peer",
+          "source": "the flag's default; a value above 128 counts as 128",
+          "promises": "an IPv6 prefix shorter than this is refused; with 128 only single addresses can be blocked, with 0 no prefix is too wide",
+          "not": "a limit on single addresses, which always pass it, or on how many prefixes are blocked; protected addresses are refused at any width",
+          "refs": [
+            "prefixes_must_not_cover_protected_addresses_or_be_too_wide",
+            "the_special_values_of_the_policy_flags_are_the_ones_their_contracts_name"
+          ]
+        },
+        {
+          "id": "NC-BLOCK-TTL",
+          "unit": "s",
+          "scope": "one target, this node's own detector decisions that name no duration",
+          "source": "the flag's default",
+          "promises": "the first such block lasts this long and each repeat within NC-STRIKE-MEMORY twice the one before, up to the ceiling (NC-BLOCK-TTL-MAX); 0 makes every detector decision of this node permanent, also one that names a duration",
+          "not": "a lower bound: a source's own duration is used as given, within the ceiling. --block and operator bans never expire, and a peer's claim keeps its own end",
+          "refs": [
+            "detector_blocks_escalate_and_are_capped",
+            "zero_base_makes_detector_blocks_permanent",
+            "a_source_duration_is_the_ttl_within_the_ceiling_and_adds_no_strike"
+          ]
+        },
+        {
+          "id": "NC-BLOCK-TTL-MAX",
+          "unit": "s",
+          "scope": "every detector decision that expires: this node's own, and a peer's while it is enforced here",
+          "source": "the flag's default; for this node's own decisions a value below --block-ttl counts as --block-ttl",
+          "promises": "no expiring detector decision, escalated or with a duration its source named, is enforced here for longer",
+          "not": "an end for --block, for operator bans, or for this node's own detector decisions under --block-ttl 0; and a new decision about the same target starts a new lifetime",
+          "refs": [
+            "detector_blocks_escalate_and_are_capped",
+            "a_source_duration_is_the_ttl_within_the_ceiling_and_adds_no_strike"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "What a peer may impose (flags; ADR-0007)",
+      "contracts": [
+        {
+          "id": "NC-QUORUM",
+          "unit": "nodes",
+          "scope": "a peer's claim on a wide prefix (NC-QUORUM-PREFIX-V4, NC-QUORUM-PREFIX-V6)",
+          "source": "the flag's default; 0 counts as 1",
+          "promises": "such a claim is enforced here only while at least this many distinct pinned nodes, this one included, hold a claim on that exact prefix that would count here; 1 disables the quorum",
+          "not": "that the nodes judge independently or have different owners; a quorum for this node's own decisions or for narrower targets, which need none. Above the number of nodes, no peer's wide claim is enforced",
+          "refs": [
+            "ADR-0007",
+            "a_wide_prefix_from_one_peer_waits_for_a_second_node",
+            "a_local_wide_block_needs_no_quorum",
+            "the_special_values_of_the_policy_flags_are_the_ones_their_contracts_name"
+          ]
+        },
+        {
+          "id": "NC-QUORUM-PREFIX-V4",
+          "unit": "bits",
+          "scope": "IPv4 targets of peers' claims",
+          "source": "the flag's default, taken as given",
+          "promises": "an IPv4 prefix shorter than this is wide and needs the quorum; one of exactly this length is not. 0 makes none wide, and above 32 even a single address is",
+          "not": "that a narrower prefix is safe to block on one peer's word, or that a wide one may be blocked at all (NC-MIN-BLOCK-PREFIX-V4)",
+          "refs": [
+            "ADR-0007",
+            "the_quorum_applies_only_to_prefixes_wider_than_its_bound"
+          ]
+        },
+        {
+          "id": "NC-QUORUM-PREFIX-V6",
+          "unit": "bits",
+          "scope": "IPv6 targets of peers' claims",
+          "source": "the flag's default, taken as given",
+          "promises": "an IPv6 prefix shorter than this is wide and needs the quorum; one of exactly this length is not. 0 makes none wide, and above 128 even a single address is",
+          "not": "that a narrower prefix is safe to block on one peer's word, or that a wide one may be blocked at all (NC-MIN-BLOCK-PREFIX-V6)",
+          "refs": [
+            "ADR-0007",
+            "the_quorum_applies_only_to_prefixes_wider_than_its_bound"
+          ]
+        },
+        {
+          "id": "NC-PEER-MAX-ACTIVE",
+          "unit": "claims",
+          "scope": "one peer, its claims that hold a place for enforcement here",
+          "source": "the flag's default; max_active of a peer's envelope in the peers file sets that peer's own",
+          "promises": "one peer's claims hold at most this many places at once; further ones are known and wait for a free one",
+          "not": "room in the kernel's maps, which all issuers share (NC-BLOCKLIST-CAPACITY), or a bound on the claims this node keeps (NC-PEER-SHARE-DEFAULT)",
+          "refs": [
+            "ADR-0007",
+            "a_peers_envelope_bounds_what_it_can_block_here"
+          ]
+        },
+        {
+          "id": "NC-PEER-MAX-TTL",
+          "unit": "s",
+          "scope": "one claim of a peer, from the start of its enforcement here",
+          "source": "--block-ttl-max when --peer-max-ttl is not given; max_ttl_secs of a peer's envelope in the peers file sets that peer's own",
+          "promises": "a peer's claim is enforced here for at most this long, whatever end it carries; 0 enforces none",
+          "not": "more than NC-BLOCK-TTL-MAX allows, which bounds it too; nor a bound on the peer making a new claim on the same target",
+          "refs": [
+            "ADR-0007",
+            "a_peers_envelope_bounds_what_it_can_block_here",
+            "the_special_values_of_the_policy_flags_are_the_ones_their_contracts_name"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "Attack and storm signals (flags; ADR-0006)",
+      "contracts": [
+        {
+          "id": "NC-ATTACK-DROPS",
+          "unit": "packets/s",
+          "scope": "this node, its drops averaged over one telemetry window",
+          "source": "the flag's default",
+          "promises": "at this rate or above, without the drops only storm mode adds, the node reports itself under attack to the mesh; 0 makes it always report so",
+          "not": "a block or a drop: the report only counts towards the storm threshold. A node under --enforce observe never reports an attack",
+          "refs": [
+            "ADR-0006",
+            "drops_only_storm_mode_adds_above_the_threshold_are_not_an_attack"
+          ]
+        },
+        {
+          "id": "NC-ATTACK-REPORT-TTL",
+          "unit": "s",
+          "scope": "one attack report of an outside detector (ATTACK:), per source and victim",
+          "source": "the flag's default",
+          "promises": "a report its detector neither repeats nor clears keeps this node under attack for this long; 0 ignores reports",
+          "not": "a bound on the attack, or on a report its detector keeps repeating, which starts the time again",
+          "refs": [
+            "reports_hold_until_cleared_or_expired"
+          ]
+        },
+        {
+          "id": "NC-STORM-THRESHOLD",
+          "unit": "share",
+          "scope": "the nodes this node has heard from lately, itself included",
+          "source": "the flag's default; a value that is not finite or not in [0, 1) is refused at startup",
+          "promises": "the cluster is in a distributed storm when the share of these nodes under attack is above this, not equal to it",
+          "not": "a smallest cluster: one node of one under attack is above any threshold",
+          "refs": [
+            "ADR-0006",
+            "a_storm_threshold_outside_zero_to_one_is_refused"
+          ]
+        },
+        {
+          "id": "NC-RX-RATE-ALERT",
+          "unit": "packets/s",
+          "scope": "this node, packets received between two ticks",
+          "source": "the flag's default; no value is refused, and NaN never alerts",
+          "promises": "a rate above this is logged once when it is crossed and once when it falls back",
+          "not": "a block, an attack report or an anomaly model: the threshold is fixed and steady traffic above it stays above it",
+          "refs": [
+            "a_rate_is_compared_with_the_threshold",
+            "a_rate_alert_reports_crossings_only"
+          ]
+        }
+      ]
+    },
+    {
       "title": "State file and durability (RC-2)",
       "contracts": [
         {
@@ -628,6 +803,50 @@
           "not": "a disk-space bound",
           "refs": [
             "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-AUDIT-MAX-BYTES",
+          "unit": "bytes",
+          "scope": "the active audit file",
+          "source": "the flag's default",
+          "promises": "the first record after the file reaches this size starts a new segment; 0 turns rotation off and the file grows without bound",
+          "not": "an exact size: the record that crosses it stays in the file, so a segment can exceed it by one record",
+          "refs": [
+            "rotation_keeps_one_chain_across_segments"
+          ]
+        },
+        {
+          "id": "NC-AUDIT-KEEP",
+          "unit": "segments",
+          "scope": "rotated audit segments beside the active file",
+          "source": "the flag's default",
+          "promises": "after a rotation at most this many of the newest rotated segments remain and older ones are deleted; 0 keeps none",
+          "not": "a period of time or a copy elsewhere: what was deleted can no longer be read or replayed here. Nothing is deleted while rotation is off",
+          "refs": [
+            "rotation_keeps_one_chain_across_segments"
+          ]
+        },
+        {
+          "id": "NC-AUDIT-HEAD-INTERVAL",
+          "unit": "s",
+          "scope": "this node's offers of its durable audit head to its peers",
+          "source": "the flag's default; 0 counts as 1",
+          "promises": "the head is offered at most once in this time, and only when the log has grown since the last offer",
+          "not": "that a peer received or recorded it",
+          "refs": [
+            "ADR-0021"
+          ]
+        },
+        {
+          "id": "NC-ANCHOR-INTERVAL",
+          "unit": "s",
+          "scope": "head statements written to --anchor-dir",
+          "source": "the flag's default; 0 counts as 1",
+          "promises": "with --anchor-dir a statement is written at most once in this time, and only when the log has grown",
+          "not": "a timestamp: a separate process stamps the statements. Without --anchor-dir nothing is written",
+          "refs": [
+            "ADR-0022"
           ]
         }
       ]

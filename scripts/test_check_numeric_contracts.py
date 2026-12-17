@@ -22,7 +22,8 @@ class NumericContractsCheckerTest(unittest.TestCase):
 
     def _minimal_repo(self, extra_rust: str = "", common_rust: str | None = None,
                       exemptions: list | None = None, nc_extra: str = "",
-                      json_extra: list | None = None) -> pathlib.Path:
+                      json_extra: list | None = None,
+                      flag_exemptions: list | None = None) -> pathlib.Path:
         r = self.tmp / "repo"
         if r.exists():
             shutil.rmtree(r)
@@ -53,6 +54,7 @@ class NumericContractsCheckerTest(unittest.TestCase):
         (r / "docs/numeric-contract-exemptions.json").write_text(json.dumps({
             "format": CNC.EXEMPTIONS_FORMAT,
             "exemptions": ex,
+            "flag_exemptions": flag_exemptions or [],
         }))
         return r
 
@@ -124,6 +126,60 @@ class NumericContractsCheckerTest(unittest.TestCase):
         self.assertIn("duplicate exemption", joined)
         self.assertIn("stale exemption", joined)
         self.assertIn("must be sorted", joined)
+
+    ARGS = (
+        "struct Args {\n"
+        "    /// Nodes: u64 in a comment, \"quotes\" and all.\n"
+        '    #[arg(long, default_value = "2")]\n    quorum: usize,\n'
+        "    #[arg(long)]\n    peer_max_ttl: Option<u64>,\n"
+        "    #[arg(long)]\n    #[allow(dead_code)]\n    pub(crate) share: f64,\n"
+        '    #[arg(long, default_value = "eth0")]\n    interface: String,\n'
+        "}\n"
+    )
+
+    def _flag_contracts(self, *flags: tuple[str, str]) -> dict:
+        return {
+            "nc_extra": "".join(f'    flag!(\n        "{cid}",\n        args.{f},\n        x\n    );\n' for cid, f in flags),
+            "json_extra": [{"id": cid} for cid, _ in flags],
+        }
+
+    def test_every_numeric_flag_is_contracted_or_exempted_with_or_without_a_default(self):
+        problems, _ = CNC.check_repository(self._minimal_repo(extra_rust=self.ARGS))
+        self.assertEqual([p.split(": ")[0] for p in problems], [
+            f"uncovered numeric flag orchestrator/src/main.rs:--{f}" for f in ("peer-max-ttl", "quorum", "share")
+        ])
+        problems, summary = CNC.check_repository(self._minimal_repo(
+            extra_rust=self.ARGS,
+            flag_exemptions=[{"path": "orchestrator/src/main.rs", "flag": "--share",
+                              "category": "identifier", "reason": "r"}],
+            **self._flag_contracts(("NC-QUORUM", "quorum"), ("NC-TTL", "peer_max_ttl"))))
+        self.assertEqual(problems, [])
+        self.assertIn("3 numeric flags (2 contracted, 1 exempted)", summary)
+
+    def test_a_flag_contract_or_exemption_names_a_flag_that_exists_once(self):
+        stale = {"path": "orchestrator/src/main.rs", "flag": "--gone", "category": "identifier", "reason": "r"}
+        both = dict(stale, flag="--quorum")
+        problems, _ = CNC.check_repository(self._minimal_repo(
+            extra_rust=self.ARGS, flag_exemptions=[stale, both],
+            **self._flag_contracts(("NC-Q", "quorum"), ("NC-Q2", "quorum"), ("NC-IF", "interface"),
+                                   ("NC-S", "share"), ("NC-T", "peer_max_ttl"))))
+        joined = "\n".join(problems)
+        self.assertIn("duplicate flag! mapping for --quorum", joined)
+        self.assertIn("flag! NC-IF: orchestrator/src/main.rs has no numeric flag --interface", joined)
+        self.assertIn("stale exemption orchestrator/src/main.rs:--gone", joined)
+        self.assertIn("--quorum is both contracted", joined)
+        self.assertEqual(len(problems), 4, problems)
+
+    def test_a_flag_the_checker_cannot_name_is_a_problem(self):
+        r = self._minimal_repo(extra_rust=(
+            'struct A {\n    #[arg(long = "other")]\n    quorum: usize,\n    #[arg(long)]\n    r#type: u8,\n}\n'
+            "#[cfg(test)]\nmod t {\n    struct B {\n        #[arg(long)]\n        only_in_tests: u8,\n    }\n}\n"
+        ))
+        problems, _ = CNC.check_repository(r)
+        joined = "\n".join(problems)
+        self.assertIn("name the field as its flag", joined)
+        self.assertIn("an #[arg] whose field cannot be read", joined)
+        self.assertNotIn("only-in-tests", joined)
 
     def test_empty_scope_and_cli_exit_status(self):
         empty = self.tmp / "empty"
