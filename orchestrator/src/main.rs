@@ -459,7 +459,7 @@ struct Args {
 
     /// A peer's claims known here at once, enforced or waiting (ADR-0025); further ones are
     /// refused. Peers together never take the room kept for this node's own decisions.
-    #[arg(long, default_value_t = block_table::PEER_MAX_KNOWN_DEFAULT)]
+    #[arg(long, default_value = "65536")]
     peer_max_known: usize,
 
     /// Longest a peer's claim is enforced here, in seconds (default: --block-ttl-max).

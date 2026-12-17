@@ -429,7 +429,7 @@ pub const OWN_RESERVE: usize = common::BLOCKLIST_CAPACITY as usize;
 
 /// Default known-claims share of one peer (ADR-0025): its claims held here, enforced or not.
 /// Its envelope bounds what it enforces (`max_active`); this bounds what it makes this node keep.
-/// `--peer-max-known` starts from it.
+#[cfg(test)]
 pub const PEER_MAX_KNOWN_DEFAULT: usize = common::BLOCKLIST_CAPACITY as usize;
 
 /// Peers' claims refused for want of room that this node remembers by id (`BlockTable::refused`):
