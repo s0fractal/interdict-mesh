@@ -3639,6 +3639,27 @@ mod tests {
         assert!(!t.is_blocked(ip("203.0.113.9")));
     }
 
+    /// However many retractions a peer sends first, this node's own are refused only once its own
+    /// records fill the reserve: the last one that fits is taken, the next is refused.
+    #[test]
+    fn own_retractions_are_refused_only_past_the_reserve() {
+        let mut t = table(1, 64);
+        for (key, at) in [("17", "203.0.113.9"), ("18", "203.0.113.10")] {
+            signal(&mut t, "crowdsec", key, at, T0, None).unwrap();
+        }
+        let ids = |who: &str, n: usize| -> Vec<ClaimId> {
+            (0..n).map(|i| format!("{who}-{i}")).collect()
+        };
+        t.retract(2, &ids("peer", MAX_KNOWN_CLAIMS), T0 + S);
+        t.retract(1, &ids("own", OWN_RESERVE - 1), T0 + S);
+        assert_eq!(t.retractions.len(), MAX_KNOWN_CLAIMS - 1);
+        let last = t.retract_detection("crowdsec", "17", ip("203.0.113.9"), T0 + 2 * S);
+        assert!(lifted(&last), "refused below the reserve");
+        let past = t.retract_detection("crowdsec", "18", ip("203.0.113.10"), T0 + 2 * S);
+        assert_eq!(past.label(), "refused");
+        assert!(t.is_blocked(ip("203.0.113.10")));
+    }
+
     /// With no room for its record, a peer's retraction of a claim it holds here still lifts it:
     /// kept, it would block until its end what its issuer took back. No record answers a later
     /// copy, as after FORGET_GRACE.
