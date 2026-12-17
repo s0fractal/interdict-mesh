@@ -1,5 +1,6 @@
 //! Numeric contracts (roadmap goal G5): docs/numeric-contracts.json says what each critical bound
-//! means; the value comes from the constant itself, named here so the compiler checks it exists.
+//! means; the value comes from the constant itself, named here so the compiler checks it exists,
+//! or, for a command-line flag, from the node's own arguments parsed with no flag given.
 //! The test holds the file's ids to this list both ways and renders docs/NUMERIC-CONTRACTS.md,
 //! compared byte for byte (`NUMERIC_CONTRACTS_WRITE=1 cargo test -p orchestrator numeric_contracts`
 //! rewrites it). Nothing is parsed out of Rust source and no value is written twice.
@@ -19,6 +20,11 @@ enum Value {
 impl From<usize> for Value {
     fn from(v: usize) -> Self {
         Value::Int(v as u128)
+    }
+}
+impl From<u8> for Value {
+    fn from(v: u8) -> Self {
+        Value::Int(u128::from(v))
     }
 }
 impl From<u64> for Value {
@@ -64,6 +70,8 @@ fn grouped(n: u128) -> String {
 fn render_value(v: &Value, unit: &str) -> Result<String, String> {
     let n = match v {
         Value::Int(n) => *n,
+        // A share is the one unit with a fraction: shown as the shortest text that reads back equal.
+        Value::Float(f) if unit == "share" && (0.0..=1.0).contains(f) => return Ok(f.to_string()),
         Value::Float(f) => {
             if !(f.is_finite() && *f >= 0.0 && f.fract() == 0.0 && *f < 1e18) {
                 return Err(format!("{f} is not a whole non-negative number"));
@@ -98,9 +106,52 @@ macro_rules! nc {
     };
 }
 
-/// Every contracted constant: the id its entry in docs/numeric-contracts.json carries.
+/// A flag of the node: shown as it is typed, with the value the node runs with when it is not given.
+macro_rules! flag {
+    ($id:literal, $args:ident . $field:ident) => {
+        flag!($id, $args.$field, $args.$field)
+    };
+    ($id:literal, $args:ident . $field:ident, $value:expr) => {{
+        let _ = &$args.$field; // the flag exists
+        let shown = format!("--{}", stringify!($field).replace('_', "-"));
+        ($id, &*shown.leak(), Value::from($value))
+    }};
+}
+
+/// Every contracted constant and flag: the id its entry in docs/numeric-contracts.json carries.
 fn constants() -> Vec<(&'static str, &'static str, Value)> {
+    let args = no_flags();
+    let peers = super::PeerLimits::from_args(&args);
     vec![
+        flag!("NC-MIN-BLOCK-PREFIX-V4", args.min_block_prefix_v4),
+        flag!("NC-MIN-BLOCK-PREFIX-V6", args.min_block_prefix_v6),
+        flag!("NC-BLOCK-TTL", args.block_ttl),
+        flag!("NC-BLOCK-TTL-MAX", args.block_ttl_max),
+        flag!("NC-QUORUM", args.quorum, peers.quorum.k),
+        flag!(
+            "NC-QUORUM-PREFIX-V4",
+            args.quorum_prefix_v4,
+            peers.quorum.wide_v4
+        ),
+        flag!(
+            "NC-QUORUM-PREFIX-V6",
+            args.quorum_prefix_v6,
+            peers.quorum.wide_v6
+        ),
+        flag!(
+            "NC-PEER-MAX-ACTIVE",
+            args.peer_max_active,
+            peers.default.max_active
+        ),
+        flag!("NC-PEER-MAX-TTL", args.peer_max_ttl, peers.default.max_ttl),
+        flag!("NC-ATTACK-DROPS", args.attack_drops_per_sec),
+        flag!("NC-ATTACK-REPORT-TTL", args.attack_report_ttl_secs),
+        flag!("NC-STORM-THRESHOLD", args.storm_threshold),
+        flag!("NC-RX-RATE-ALERT", args.rx_rate_alert_pps),
+        flag!("NC-AUDIT-MAX-BYTES", args.audit_max_bytes),
+        flag!("NC-AUDIT-KEEP", args.audit_keep),
+        flag!("NC-AUDIT-HEAD-INTERVAL", args.audit_head_secs),
+        flag!("NC-ANCHOR-INTERVAL", args.anchor_secs),
         nc!("NC-HANDSHAKE-TIMEOUT", crate::p2p::HANDSHAKE_TIMEOUT),
         nc!("NC-PENDING-HANDSHAKES", crate::p2p::MAX_PENDING_HANDSHAKES),
         nc!(
@@ -140,9 +191,10 @@ fn constants() -> Vec<(&'static str, &'static str, Value)> {
         nc!("NC-BLOCKLIST-CAPACITY", common::BLOCKLIST_CAPACITY),
         nc!("NC-KNOWN-CLAIMS", crate::block_table::MAX_KNOWN_CLAIMS),
         nc!("NC-OWN-RESERVE", crate::block_table::OWN_RESERVE),
-        nc!(
+        flag!(
             "NC-PEER-SHARE-DEFAULT",
-            crate::block_table::PEER_MAX_KNOWN_DEFAULT
+            args.peer_max_known,
+            peers.default.max_known
         ),
         nc!("NC-REFUSED-CLAIMS", crate::block_table::MAX_REFUSED_CLAIMS),
         nc!(
@@ -198,6 +250,11 @@ fn constants() -> Vec<(&'static str, &'static str, Value)> {
         nc!("NC-SIGNAL-BYTES", orchestrator::delivery::MAX_SIGNAL_BYTES),
         nc!("NC-ANSWER-BYTES", orchestrator::delivery::MAX_ANSWER_BYTES),
     ]
+}
+
+fn no_flags() -> super::Args {
+    use clap::Parser;
+    super::Args::try_parse_from(["interdictd"]).unwrap()
 }
 
 const FIELDS: [&str; 6] = ["id", "unit", "scope", "source", "promises", "not"];
@@ -259,7 +316,8 @@ fn check_and_render(
         "# Numeric contracts\n\n\
          Generated from `docs/numeric-contracts.json` and the constants themselves by\n\
          `orchestrator/src/numeric_contracts_tests.rs`; do not edit (roadmap goal G5). The value\n\
-         column is read from the code; the words are the contract. Behaviour that depends on a\n\
+         column is read from the code (for a flag, what the node runs with when the flag is not\n\
+         given); the words are the contract. Behaviour that depends on a\n\
          bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.\n",
     );
     let mut seen = BTreeSet::new();
@@ -269,7 +327,7 @@ fn check_and_render(
             problems.push("a group has no title".into());
         }
         out.push_str(&format!(
-            "\n## {}\n\n| Id | Constant | Value | Unit | Scope | Source | Promises | Does not promise | Refs |\n\
+            "\n## {}\n\n| Id | Constant or flag | Value | Unit | Scope | Source | Promises | Does not promise | Refs |\n\
              |---|---|---|---|---|---|---|---|---|\n",
             cell(title)
         ));
@@ -462,6 +520,8 @@ fn a_value_is_shown_exactly_in_its_unit_or_refused() {
     assert!(render_value(&Value::Dur(Duration::from_millis(1500)), "s").is_err());
     assert!(render_value(&Value::Dur(Duration::from_secs(5)), "entries").is_err());
     assert!(render_value(&Value::Float(0.5), "frames/s").is_err());
+    assert_eq!(render_value(&Value::Float(0.5), "share").unwrap(), "0.5");
+    assert!(render_value(&Value::Float(1.5), "share").is_err());
     assert!(render_value(&Value::Float(f64::NAN), "frames/s").is_err());
 }
 
@@ -567,10 +627,52 @@ fn each_queue_contract_names_the_commands_the_node_puts_in_that_queue() {
 
 #[test]
 fn a_peers_default_share_is_the_flags_default() {
-    use clap::Parser;
-    let args = super::Args::try_parse_from(["orchestrator"]).unwrap();
+    // The block table's own tests use the constant as a peer's share.
     assert_eq!(
-        args.peer_max_known,
+        no_flags().peer_max_known,
         crate::block_table::PEER_MAX_KNOWN_DEFAULT
     );
+}
+
+#[test]
+fn the_special_values_of_the_policy_flags_are_the_ones_their_contracts_name() {
+    use clap::Parser;
+    let args = |flags: &[&str]| {
+        super::Args::try_parse_from(["interdictd"].iter().chain(flags).copied()).unwrap()
+    };
+    let peers = |flags: &[&str]| super::PeerLimits::from_args(&args(flags));
+    // NC-QUORUM: 0 is 1, which disables it.
+    assert_eq!(peers(&["--quorum", "0"]).quorum.k, 1);
+    // NC-QUORUM-PREFIX-*: taken as given, also beyond the length of an address.
+    assert_eq!(peers(&["--quorum-prefix-v4", "33"]).quorum.wide_v4, 33);
+    // NC-PEER-MAX-TTL: follows --block-ttl-max as typed, not raised to --block-ttl.
+    let ttl = ["--block-ttl", "900", "--block-ttl-max", "60"];
+    assert_eq!(peers(&ttl).default.max_ttl, Duration::from_secs(60));
+    // NC-MIN-BLOCK-PREFIX-*: above an address's length only single addresses pass; 0 lets every
+    // prefix pass that covers nothing protected.
+    let blockable = |flags: &[&str], net: &str| {
+        super::build_block_policy(&args(flags))
+            .unwrap()
+            .check_net(net.parse().unwrap())
+            .is_ok()
+    };
+    for (flag, host, pair, wide) in [
+        (
+            "--min-block-prefix-v4",
+            "198.51.100.1/32",
+            "198.51.100.0/31",
+            "64.0.0.0/3",
+        ),
+        (
+            "--min-block-prefix-v6",
+            "2001:db8::1/128",
+            "2001:db8::/127",
+            "4000::/2",
+        ),
+    ] {
+        assert!(blockable(&[flag, "200"], host));
+        assert!(!blockable(&[flag, "200"], pair));
+        assert!(blockable(&[], pair) && !blockable(&[], wide));
+        assert!(blockable(&[flag, "0"], wide));
+    }
 }

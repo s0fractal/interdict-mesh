@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Check G5 bound-constant coverage across common/src and orchestrator/src (obligation 7a1a6196).
+"""Check G5 bound coverage across common/src and orchestrator/src (obligation 7a1a6196).
 
 Every non-test scalar numeric or Duration `const` declared under `common/src/` or
-`orchestrator/src/` must either be contracted in `orchestrator/src/numeric_contracts_tests.rs`
+`orchestrator/src/`, and every command-line flag there that takes a number, must either be contracted in `orchestrator/src/numeric_contracts_tests.rs`
 (with a matching entry in `docs/numeric-contracts.json`) or explicitly exempted in
 `docs/numeric-contract-exemptions.json`.
 
@@ -22,6 +22,7 @@ SCAN_ROOTS = ("common/src", "orchestrator/src")
 CONTRACTS_TEST_REL = "orchestrator/src/numeric_contracts_tests.rs"
 CONTRACTS_JSON_REL = "docs/numeric-contracts.json"
 EXEMPTIONS_JSON_REL = "docs/numeric-contract-exemptions.json"
+NODE_REL = "orchestrator/src/main.rs"
 
 SCALAR_TYPES = frozenset({
     "usize", "u8", "u16", "u32", "u64", "u128",
@@ -38,11 +39,15 @@ VALID_CATEGORIES = frozenset({
     "cli-display",
     "adapter-local",
     "internal-heuristic",
+    "identifier",
 })
 
 _CFG_ATTR_RE = re.compile(r"#\[[ \t]*cfg[ \t]*\(([^)]*)\)[ \t]*\]")
 _CFG_TOKEN_RE = re.compile(r"\b(?:test|kani)\b")
 _CONST_RE = re.compile(r"\bconst[ \t]+([A-Z][A-Z0-9_]*)[ \t]*:[ \t]*([A-Za-z0-9_:]+)[ \t]*=")
+_NUMERIC_TYPE_RE = re.compile(r"\b(?:[ui](?:8|16|32|64|128|size)|f32|f64|NonZero\w*|Duration)\b")
+_FLAG_FIELD_RE = re.compile(r"\s*(?:pub(?:\([a-z]+\))?\s+)?([a-z_][a-z0-9_]*)\s*:\s*([^\n]+)")
+_FLAG_RE = re.compile(r'flag!\([ \t\r\n]*"([^"]+)"[ \t\r\n]*,[ \t\r\n]*args[ \t\r\n]*\.[ \t\r\n]*([a-z_0-9]+)')
 _NC_RE = re.compile(r'nc!\([ \t\r\n]*"([^"]+)"[ \t\r\n]*,([^)]+)\)')
 
 
@@ -244,6 +249,33 @@ def discover_constants(root: pathlib.Path) -> tuple[set[tuple[str, str]], set[tu
     return non_test, all_consts
 
 
+def discover_flags(root: pathlib.Path, problems: list[str]) -> set[tuple[str, str]]:
+    """`(rel_path, --flag)` of every clap argument whose type holds a number.
+
+    The type decides, not the default, so a flag without one (`--peer-max-ttl`) is found too. What
+    this cannot read is a problem, not a flag nobody looked at.
+    """
+    flags: set[tuple[str, str]] = set()
+    for path in sorted((root / "orchestrator/src").rglob("*.rs")):
+        rel = path.relative_to(root).as_posix()
+        if rel.endswith("_tests.rs"):
+            continue
+        code = strip_cfg_test_items(strip_comments_and_strings(path.read_text(encoding="utf-8")))
+        for m in re.finditer(r"#\[arg\b", code):
+            end = _skip_attr_brackets(code, m.start())
+            while more := re.match(r"\s*#(?=\[)", code[end:]):
+                end = _skip_attr_brackets(code, end + more.end())
+            where = f"{rel}:{code.count(chr(10), 0, m.start()) + 1}"
+            field = _FLAG_FIELD_RE.match(code, end)
+            if not field:
+                problems.append(f"{where}: an #[arg] whose field cannot be read")
+            elif _NUMERIC_TYPE_RE.search(field.group(2)):
+                if re.search(r"\blong\s*=", code[m.start():end]):
+                    problems.append(f"{where}: name the field as its flag; a numeric flag takes no `long = ...`")
+                flags.add((rel, "--" + field.group(1).replace("_", "-")))
+    return flags
+
+
 def _super_parents(root: pathlib.Path) -> list[str]:
     parents = []
     for rel in ("orchestrator/src/main.rs", "orchestrator/src/lib.rs"):
@@ -314,17 +346,17 @@ def _resolve_contracts(root: pathlib.Path, nc_entries: list[tuple[str, str]],
     return contracted
 
 
-def _validate_exemption_entry(idx: int, entry: object, discovered: set[tuple[str, str]],
+def _validate_exemption_entry(where: str, field: str, entry: object, discovered: set[tuple[str, str]],
                               contracted: dict[tuple[str, str], str],
                               exempted: set[tuple[str, str]],
                               order_keys: list[tuple[str, str]],
                               problems: list[str]) -> None:
     if not isinstance(entry, dict):
-        problems.append(f"{EXEMPTIONS_JSON_REL}[{idx}]: entry must be an object")
+        problems.append(f"{where}: entry must be an object")
         return
-    rel, name = entry.get("path"), entry.get("const")
+    rel, name = entry.get("path"), entry.get(field)
     if not isinstance(rel, str) or not isinstance(name, str) or not rel or not name:
-        problems.append(f"{EXEMPTIONS_JSON_REL}[{idx}]: missing `path` or `const`")
+        problems.append(f"{where}: missing `path` or `{field}`")
         return
     key = (rel, name)
     order_keys.append(key)
@@ -337,26 +369,25 @@ def _validate_exemption_entry(idx: int, entry: object, discovered: set[tuple[str
     if not isinstance(reason, str) or not reason.strip():
         problems.append(f"exemption {rel}:{name}: empty reason")
     if key in contracted:
-        problems.append(f"constant {rel}:{name} is both contracted ({contracted[key]}) and exempted")
+        problems.append(f"{field} {rel}:{name} is both contracted ({contracted[key]}) and exempted")
     if key not in discovered:
-        problems.append(f"stale exemption {rel}:{name}: constant does not exist")
+        problems.append(f"stale exemption {rel}:{name}: {field} does not exist")
 
 
-def _validate_exemptions(ex_doc: dict, discovered: set[tuple[str, str]],
+def _validate_exemptions(ex_doc: dict, listing: str, field: str, discovered: set[tuple[str, str]],
                          contracted: dict[tuple[str, str], str],
                          problems: list[str]) -> set[tuple[str, str]]:
-    if ex_doc.get("format") != EXEMPTIONS_FORMAT:
-        problems.append(f"{EXEMPTIONS_JSON_REL}: format must be {EXEMPTIONS_FORMAT!r}")
-    raw_exemptions = ex_doc.get("exemptions")
+    raw_exemptions = ex_doc.get(listing)
     if not isinstance(raw_exemptions, list):
-        problems.append(f"{EXEMPTIONS_JSON_REL}: `exemptions` must be a list")
+        problems.append(f"{EXEMPTIONS_JSON_REL}: `{listing}` must be a list")
         return set()
     exempted: set[tuple[str, str]] = set()
     order_keys: list[tuple[str, str]] = []
     for idx, entry in enumerate(raw_exemptions):
-        _validate_exemption_entry(idx, entry, discovered, contracted, exempted, order_keys, problems)
+        _validate_exemption_entry(f"{EXEMPTIONS_JSON_REL} {listing}[{idx}]", field, entry, discovered,
+                                  contracted, exempted, order_keys, problems)
     if order_keys != sorted(order_keys):
-        problems.append(f"{EXEMPTIONS_JSON_REL}: entries must be sorted by (path, const)")
+        problems.append(f"{EXEMPTIONS_JSON_REL}: {listing} must be sorted by (path, {field})")
     return exempted
 
 
@@ -384,6 +415,8 @@ def check_repository(root: pathlib.Path) -> tuple[list[str], str]:
 
     nc_text = strip_comments_and_strings((root / CONTRACTS_TEST_REL).read_text(encoding="utf-8"), preserve_strings=True)
     nc_entries = [(cid, " ".join(rp.split())) for cid, rp in _NC_RE.findall(nc_text)]
+    flag_entries = [(cid, "--" + field.replace("_", "-")) for cid, field in _FLAG_RE.findall(nc_text)]
+    flags = discover_flags(root, problems)
     if not nc_entries:
         problems.append(f"{CONTRACTS_TEST_REL} declared 0 nc! entries")
 
@@ -392,9 +425,20 @@ def check_repository(root: pathlib.Path) -> tuple[list[str], str]:
     if contracts_doc is None or ex_doc is None:
         return problems, ""
 
-    _check_contract_ids(contracts_doc, nc_entries, problems)
+    if ex_doc.get("format") != EXEMPTIONS_FORMAT:
+        problems.append(f"{EXEMPTIONS_JSON_REL}: format must be {EXEMPTIONS_FORMAT!r}")
+    _check_contract_ids(contracts_doc, nc_entries + flag_entries, problems)
     contracted = _resolve_contracts(root, nc_entries, all_consts, problems)
-    exempted = _validate_exemptions(ex_doc, discovered, contracted, problems)
+    exempted = _validate_exemptions(ex_doc, "exemptions", "const", discovered, contracted, problems)
+    contracted_flags: dict[tuple[str, str], str] = {}
+    for cid, flag in flag_entries:
+        key = (NODE_REL, flag)  # the list reads the node's own arguments
+        if key not in flags:
+            problems.append(f"flag! {cid}: {NODE_REL} has no numeric flag {flag}")
+        elif key in contracted_flags:
+            problems.append(f"duplicate flag! mapping for {flag} ({contracted_flags[key]} and {cid})")
+        contracted_flags[key] = cid
+    exempted_flags = _validate_exemptions(ex_doc, "flag_exemptions", "flag", flags, contracted_flags, problems)
 
     for rel, name in sorted(discovered - set(contracted) - exempted):
         problems.append(
@@ -402,9 +446,16 @@ def check_repository(root: pathlib.Path) -> tuple[list[str], str]:
             f"+ {CONTRACTS_JSON_REL}, or record an exemption in {EXEMPTIONS_JSON_REL}"
         )
 
+    for rel, flag in sorted(flags - set(contracted_flags) - exempted_flags):
+        problems.append(
+            f"uncovered numeric flag {rel}:{flag}: add flag!(..., args.…) to {CONTRACTS_TEST_REL} "
+            f"+ {CONTRACTS_JSON_REL}, or record a flag exemption in {EXEMPTIONS_JSON_REL}"
+        )
+
     summary = (
         f"ok   {len(discovered)} numeric constants checked "
-        f"({len(set(contracted) & discovered)} contracted, {len(exempted)} exempted, 0 uncovered)"
+        f"({len(set(contracted) & discovered)} contracted, {len(exempted)} exempted, 0 uncovered), "
+        f"{len(flags)} numeric flags ({len(contracted_flags)} contracted, {len(exempted_flags)} exempted)"
     )
     return problems, summary
 

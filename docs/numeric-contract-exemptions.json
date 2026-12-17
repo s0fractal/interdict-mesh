@@ -1,6 +1,6 @@
 {
   "format": "interdict.numeric-contract-exemptions@1",
-  "about": "Explicitly exempted non-test scalar numeric and Duration constants in common/src and orchestrator/src not contracted in docs/numeric-contracts.json (obligation 7a1a6196). Enforced together with nc! by scripts/check-numeric-contracts.py.",
+  "about": "Explicitly exempted non-test scalar numeric and Duration constants in common/src and orchestrator/src, and command-line flags that take a number (flag_exemptions), not contracted in docs/numeric-contracts.json (obligation 7a1a6196). Enforced together with nc! and flag! by scripts/check-numeric-contracts.py.",
   "exemptions": [
     {
       "path": "common/src/audit_log.rs",
@@ -745,6 +745,68 @@
       "const": "STATE_WRITE_BUFFER",
       "category": "internal-heuristic",
       "reason": "Internal 1 MiB BufWriter chunk size for state snapshot serialization"
+    }
+  ],
+  "flag_exemptions": [
+    {
+      "path": "orchestrator/src/bin/interdict-crowdsec.rs",
+      "flag": "--max-signals-per-sec",
+      "category": "adapter-local",
+      "reason": "How fast the CrowdSec adapter sends signals; the node's own bound is NC-IPC-LINE-RATE"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-crowdsec.rs",
+      "flag": "--poll-secs",
+      "category": "adapter-local",
+      "reason": "How often the CrowdSec adapter asks the Local API for decisions"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-suricata.rs",
+      "flag": "--cooldown-secs",
+      "category": "adapter-local",
+      "reason": "How long the Suricata adapter does not repeat a signal for the same target"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-suricata.rs",
+      "flag": "--ignore-sid",
+      "category": "identifier",
+      "reason": "A Suricata signature's number, not a bound"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-suricata.rs",
+      "flag": "--max-alert-age-secs",
+      "category": "adapter-local",
+      "reason": "Which alerts the Suricata adapter still forwards; described in docs/INTEGRATIONS.md"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-suricata.rs",
+      "flag": "--max-severity",
+      "category": "adapter-local",
+      "reason": "Which alerts the Suricata adapter forwards; described in docs/INTEGRATIONS.md"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-suricata.rs",
+      "flag": "--max-signals-per-sec",
+      "category": "adapter-local",
+      "reason": "How fast the Suricata adapter sends signals; the node's own bound is NC-IPC-LINE-RATE"
+    },
+    {
+      "path": "orchestrator/src/main.rs",
+      "flag": "--node-id",
+      "category": "identifier",
+      "reason": "The node's identity, not a bound"
+    },
+    {
+      "path": "orchestrator/src/main.rs",
+      "flag": "--trap-port",
+      "category": "identifier",
+      "reason": "A port number, not a bound"
+    },
+    {
+      "path": "orchestrator/src/main.rs",
+      "flag": "--xdp-trap-port",
+      "category": "identifier",
+      "reason": "A port number, not a bound; 0 turns the trap off"
     }
   ]
 }
