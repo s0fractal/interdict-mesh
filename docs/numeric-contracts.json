@@ -98,8 +98,8 @@
           "unit": "bytes",
           "scope": "one authenticated connection, token bucket capacity",
           "source": "compile-time constant",
-          "promises": "a whole snapshot (its frames at the frame limit) fits the burst",
-          "not": "a memory reservation: the bucket is a counter",
+          "promises": "this many bytes pass at once before pacing starts",
+          "not": "that a whole snapshot fits: a node's whole share at the bounds is about 58 MiB, paced at NC-PEER-BYTE-RATE past the burst (ADR-0013, amendment 2026-12-04). Nor a memory reservation: the bucket is a counter",
           "refs": [
             "ADR-0013"
           ]
@@ -132,7 +132,7 @@
           "scope": "one peer, snapshots this node sends it in answer to SyncRequest",
           "source": "compile-time constant",
           "promises": "a peer gets at most one snapshot per this time; a refused request is repeated by the peer at the next digest difference, so nothing is lost",
-          "not": "a bound on how soon two nodes converge",
+          "not": "a bound on how soon two nodes converge, or on the snapshot each new connection starts with",
           "refs": [
             "ADR-0013",
             "a_peer_gets_one_snapshot_per_cooldown"
@@ -141,7 +141,7 @@
         {
           "id": "NC-URGENT-QUEUE",
           "unit": "messages",
-          "scope": "one peer link, the urgent send queue (claims, retractions, snapshots, sync requests, keepalive)",
+          "scope": "one peer link, the urgent send queue (claims, retractions, digests, sync requests, keepalives)",
           "source": "compile-time constant",
           "promises": "the writer empties this queue before the bulk queue",
           "not": "that an urgent message is never dropped on a link that stays full",
@@ -154,10 +154,10 @@
         {
           "id": "NC-BULK-QUEUE",
           "unit": "messages",
-          "scope": "one peer link, the bulk send queue (telemetry, digests, notices)",
+          "scope": "one peer link, the bulk send queue (snapshots, telemetry, alerts, audit heads)",
           "source": "compile-time constant",
-          "promises": "on a full link the bulk queue loses first, and each loss is counted by class",
-          "not": "delivery of telemetry or digests",
+          "promises": "on a full link telemetry, alerts and audit heads are dropped first, and each loss is counted by class; a snapshot waits for room instead",
+          "not": "delivery of telemetry, alerts or audit heads, or how soon a snapshot arrives",
           "refs": [
             "ADR-0013",
             "claims_go_first_and_reports_are_dropped_first"
@@ -348,7 +348,7 @@
         {
           "id": "NC-KNOWN-CLAIMS",
           "unit": "claims",
-          "scope": "the node's block table, known claims and retraction records",
+          "scope": "the node's block table: its known claims, and apart from them its retraction records",
           "source": "derived: 4 x NC-BLOCKLIST-CAPACITY",
           "promises": "a claim past this bound is refused, so a flooding peer cannot exhaust memory",
           "not": "that every refused claim is remembered by id (see NC-REFUSED-CLAIMS)",
@@ -371,8 +371,8 @@
           "id": "NC-PEER-SHARE-DEFAULT",
           "unit": "claims",
           "scope": "one peer, its claims this node keeps, enforced or not",
-          "source": "compile-time default; a peer's envelope may say less",
-          "promises": "one peer cannot make this node keep more of its claims than this",
+          "source": "the default of --peer-max-known; the flag, or a peer's envelope in the peers file, sets another",
+          "promises": "unless configured otherwise, one peer cannot make this node keep more of its claims than this",
           "not": "how many of them this node enforces, which the peer's max_active bounds",
           "refs": [
             "ADR-0025",
@@ -493,7 +493,7 @@
           "scope": "targets whose reasons are remembered",
           "source": "derived: equal to NC-KNOWN-CLAIMS",
           "promises": "every own detector claim the table can hold can carry its reasons",
-          "not": "reasons for a target past this bound, whose claim then has none to retract",
+          "not": "reasons for a target past this bound, or for a new one once NC-SUPPORT-REASONS are taken: its claim then has none to retract and ends by its TTL",
           "refs": [
             "ADR-0019"
           ]
@@ -536,8 +536,8 @@
           "unit": "targets",
           "scope": "touched targets settled per tick by the mass-expiry pacer",
           "source": "compile-time constant",
-          "promises": "tens of thousands of claims expiring together spread kernel map updates across ticks within S7 without dropping outcomes",
-          "not": "that all expired kernel entries are removed in one single tick under mass expiry",
+          "promises": "tens of thousands of claims expiring together spread kernel map updates across ticks within S7; the expiries of one tick fit the outcomes kept until collected (MAX_OUTCOMES)",
+          "not": "that all expired kernel entries are removed in one single tick under mass expiry, or that no outcome is lost when retries (NC-RETRIES-PER-TICK) or lifts fall in the same tick: the oldest are then dropped and counted",
           "refs": [
             "mass_expiry_spreads_kernel_deletes_across_ticks_within_budget",
             "urgent_operator_lift_bypasses_mass_expiry_backlog"

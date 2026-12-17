@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::mesh_sync::{AlertLevel, MeshCommand};
+
 enum Value {
     Int(u128),
     Float(f64),
@@ -470,5 +472,105 @@ fn an_adapter_signal_line_is_exactly_as_long_as_the_node_admits() {
     assert_eq!(
         orchestrator::delivery::MAX_SIGNAL_BYTES as u64,
         super::MAX_IPC_LINE
+    );
+}
+
+/// What a queue's contract calls a command. No default arm: a new command does not compile until
+/// it has a word, and the test below then wants it in the scope of the queue that carries it.
+fn queue_word(command: &MeshCommand) -> &'static str {
+    match command {
+        MeshCommand::Claim { .. } => "claims",
+        MeshCommand::Retract { .. } => "retractions",
+        MeshCommand::Digest { .. } => "digests",
+        MeshCommand::SyncRequest { .. } => "sync requests",
+        MeshCommand::BlockSync { .. } => "snapshots",
+        MeshCommand::Telemetry { .. } => "telemetry",
+        MeshCommand::Alert { .. } => "alerts",
+        MeshCommand::AuditHead { .. } => "audit heads",
+    }
+}
+
+/// The words of a scope's parenthesis: "... queue (a, b, c)".
+fn scope_words(doc: &serde_json::Value, id: &str) -> BTreeSet<String> {
+    let scope = doc["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|g| g["contracts"].as_array().unwrap())
+        .find(|c| c["id"] == id)
+        .and_then(|c| c["scope"].as_str())
+        .unwrap();
+    let (_, list) = scope.split_once('(').unwrap();
+    list.trim_end_matches(')')
+        .split(", ")
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn each_queue_contract_names_the_commands_the_node_puts_in_that_queue() {
+    // Codex 21742b61 (2026-12-17): after snapshots and digests changed queues on 2026-12-04 the
+    // contracts still named the old ones, and nothing compared a scope with the code.
+    let (issuer, text) = (1, String::new);
+    let commands = [
+        MeshCommand::Claim {
+            claim: crate::block_table::Claim {
+                issuer,
+                kind: crate::block_table::ClaimKind::Detector,
+                target: text(),
+                issued_ms: 0,
+                expires_ms: None,
+                reason: text(),
+            },
+        },
+        MeshCommand::Retract {
+            issuer,
+            claims: vec![],
+        },
+        MeshCommand::Digest {
+            issuer,
+            digest: text(),
+        },
+        MeshCommand::SyncRequest { issuer },
+        MeshCommand::BlockSync {
+            issuer,
+            claims: vec![],
+            retracted: vec![],
+        },
+        MeshCommand::Telemetry {
+            node_id: issuer,
+            rx_pps: 0,
+            drops_per_sec: 0,
+            under_attack: false,
+            blocks_active: 0,
+        },
+        MeshCommand::Alert {
+            level: AlertLevel::Info,
+            message: text(),
+        },
+        MeshCommand::AuditHead {
+            issuer,
+            records: 0,
+            head: text(),
+        },
+    ];
+    let mut want = [BTreeSet::new(), BTreeSet::new()];
+    for c in &commands {
+        want[usize::from(c.urgent())].insert(queue_word(c).to_string());
+    }
+    want[1].insert("keepalives".to_string()); // no command: the writer's own frame, sent as urgent
+    let text = std::fs::read_to_string(docs().join("numeric-contracts.json")).unwrap();
+    let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(scope_words(&doc, "NC-BULK-QUEUE"), want[0]);
+    assert_eq!(scope_words(&doc, "NC-URGENT-QUEUE"), want[1]);
+}
+
+#[test]
+fn a_peers_default_share_is_the_flags_default() {
+    use clap::Parser;
+    let args = super::Args::try_parse_from(["orchestrator"]).unwrap();
+    assert_eq!(
+        args.peer_max_known,
+        crate::block_table::PEER_MAX_KNOWN_DEFAULT
     );
 }

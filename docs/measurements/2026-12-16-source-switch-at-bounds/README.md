@@ -15,7 +15,7 @@ enforced 65 536 targets after 5.9 s.
 sudo docs/measurements/2026-12-16-source-switch-at-bounds/source-switch.sh target/release/orchestrator OUT
 ```
 
-One run (`r1`), build `906f481619e8`, reference VM `sokol-lab` (Lima vz, aarch64, 10 vCPU, 16 GiB), both
+The first run (`r1`), build `906f481619e8`, reference VM `sokol-lab` (Lima vz, aarch64, 10 vCPU, 16 GiB), both
 nodes on one host over loopback, sampled four times a second by `samples.py`.
 
 | | expected before the run | measured |
@@ -30,10 +30,28 @@ nodes on one host over loopback, sampled four times a second by `samples.py`.
 - **The delay is the pace.** 4 096 targets a tick: a node with 65 536 claims takes 16 s, one with a full
   table 64 s. Until its turn a target is still blocked on the peers, though the node itself stopped
   dropping it at the switch.
-- **The two resends were not expected.** They ended by themselves. Likely cause, not checked: B had no
-  room for a quarter of A's claims, and each retraction frees some, so B's view of what it was refused
-  changes while the claims go (`digest_ids_of`). A peer with room for all of them would show whether
-  that is it.
+- **The two resends came from the peer's full share, by design.** B had room for 196 608 of A's
+  262 144 claims. While A has no room at B, B counts the refused claims in its view of A; once the
+  retractions free some, it stops (`digest_ids_of`), the digests differ, and B asks for the table to
+  fill the room. Checked by a control run (`r2`, below). Left as it is: B cannot know that the claims it
+  asks for are also about to go, and requests are limited by the cooldown.
+
+## Control: a peer with room for every claim (`r2`)
+
+```
+sudo docs/measurements/2026-12-16-source-switch-at-bounds/source-switch.sh target/release/orchestrator OUT 49152
+```
+
+Build `d67d779be735`, 196 608 claims at A, all of them held by B. Expected before the run: no resend
+while A takes its claims back.
+
+| | r1, 262 144 claims | r2, 196 608 claims |
+|---|---|---|
+| whole tables sent while taking back | 2 | **0** |
+| after the switch back to drop | 1 | 1 |
+| A's longest tick while taking back | 0.286 s | 0.183 s |
+| B enforces nothing of A's after | 64.5 s | 48.5 s |
+| B enforces 65 536 again after | 5.9 s | 2.0 s |
 
 ## Not covered
 
