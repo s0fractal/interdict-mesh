@@ -85,8 +85,9 @@ pub const MAX_PENDING_HANDSHAKES: usize = 16;
 pub const MAX_PENDING_PER_ADDRESS: usize = 2;
 /// Authenticated connections one node may hold here: one it dialled, one this node dialled.
 pub const MAX_CONNECTIONS_PER_NODE: usize = 2;
-/// Frames and bytes an authenticated peer may send, per second and as a burst (a full snapshot
-/// fits the burst). Past that the reader waits: the peer is slowed by TCP, nothing is dropped.
+/// Frames and bytes an authenticated peer may send, per second and as a burst. Past that the
+/// reader waits: the peer is slowed by TCP, nothing is dropped. A whole share at the bounds is
+/// about 58 MiB, so such a snapshot is paced over seconds (ADR-0013, amendment 2026-12-04).
 pub const FRAMES_PER_SEC: f64 = 500.0;
 pub const FRAME_BURST: f64 = 5_000.0;
 pub const BYTES_PER_SEC: f64 = 4.0 * 1024.0 * 1024.0;
