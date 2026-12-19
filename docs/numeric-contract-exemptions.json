@@ -413,7 +413,7 @@
       "const": "DELIVERY_BUDGET",
       "value": "Duration::from_secs(3)",
       "category": "adapter-local",
-      "reason": "FastNetMon notification IPC send+ack total deadline"
+      "reason": "How long the FastNetMon hook tries to deliver one report; past it the report is lost, which the hook says and exits 1"
     },
     {
       "path": "orchestrator/src/bin/interdict-fastnetmon-notify.rs",

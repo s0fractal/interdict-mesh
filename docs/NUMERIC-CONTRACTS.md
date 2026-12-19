@@ -246,7 +246,7 @@ As the code declares them (`docs/numeric-contract-exemptions.json`, held to the 
 | orchestrator/src/bin/interdict-ctl.rs | `TELEMETRY_IDLE` | `Duration::from_secs(10)` | cli-display | CTL telemetry listener idle client timeout |
 | orchestrator/src/bin/interdict-ctl.rs | `TELEMETRY_MAX_CONNS` | `32` | cli-display | CTL telemetry listener concurrent client cap |
 | orchestrator/src/bin/interdict-ctl.rs | `TELEMETRY_MAX_LINE` | `8192` | cli-display | CTL telemetry JSON line read cap |
-| orchestrator/src/bin/interdict-fastnetmon-notify.rs | `DELIVERY_BUDGET` | `Duration::from_secs(3)` | adapter-local | FastNetMon notification IPC send+ack total deadline |
+| orchestrator/src/bin/interdict-fastnetmon-notify.rs | `DELIVERY_BUDGET` | `Duration::from_secs(3)` | adapter-local | How long the FastNetMon hook tries to deliver one report; past it the report is lost, which the hook says and exits 1 |
 | orchestrator/src/bin/interdict-fastnetmon-notify.rs | `EXIT_NOT_ACTED_ON` | `2` | exit-code | CLI exit status when daemon rejects notification |
 | orchestrator/src/bin/interdict-fastnetmon-notify.rs | `EXIT_NOT_DELIVERED` | `1` | exit-code | CLI exit status when IPC delivery fails |
 | orchestrator/src/bin/interdict-fastnetmon-notify.rs | `RETRY_POLL` | `Duration::from_millis(100)` | adapter-local | Poll sleep between transient IPC reconnect attempts |
