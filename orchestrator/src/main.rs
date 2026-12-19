@@ -2686,13 +2686,12 @@ async fn main() -> Result<(), anyhow::Error> {
                 if flowspec_worker.is_some() {
                     flowspec::update_wanted(&flowspec_tx, blocks.lock().await.acting_ips());
                 }
-                let shadow_sample = common::load::LoadSample {
+                let shadow_state = load_shadow.observe_reading(common::load::TickReading {
                     tick_us: tick_started.elapsed().as_micros().min(u64::MAX as u128) as u64,
                     pending_blocks: snapshot.blocks_pending as u64,
                     rss_kb: metrics::resident_kb(),
-                    dropped_urgent: snapshot.mesh_dropped_urgent,
-                };
-                let shadow_state = load_shadow.observe_tick(shadow_sample);
+                    dropped_urgent_total: snapshot.mesh_dropped_urgent,
+                });
                 snapshot.shadow_load_enabled = shadow_state.enabled;
                 snapshot.load_regime = shadow_state.regime.code();
                 snapshot.shadow_telemetry_interval_ms = shadow_state.proposed_interval_ms;

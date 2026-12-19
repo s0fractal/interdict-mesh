@@ -51,6 +51,28 @@
           "refs": [
             "ADR-0013"
           ]
+        },
+        {
+          "id": "NC-DIAL-BACKOFF-MIN",
+          "unit": "s",
+          "scope": "each seed peer this node dials",
+          "source": "compile-time constant",
+          "promises": "the pause before the next dial starts at this, doubles after each failed dial or dropped connection, and starts over after a connection that lived at least NC-DIAL-BACKOFF-MAX",
+          "not": "that a peer is reached within it: the dial itself comes after the pause",
+          "refs": [
+            "backoff_grows_to_a_cap_and_resets_after_a_stable_connection"
+          ]
+        },
+        {
+          "id": "NC-DIAL-BACKOFF-MAX",
+          "unit": "s",
+          "scope": "each seed peer this node dials",
+          "source": "compile-time constant",
+          "promises": "the pause between two dials never grows past this, so a peer that came back is dialled within it",
+          "not": "how long the dial and the handshake take (NC-HANDSHAKE-TIMEOUT bounds an inbound one)",
+          "refs": [
+            "backoff_grows_to_a_cap_and_resets_after_a_stable_connection"
+          ]
         }
       ]
     },
@@ -161,6 +183,17 @@
           "refs": [
             "ADR-0013",
             "claims_go_first_and_reports_are_dropped_first"
+          ]
+        },
+        {
+          "id": "NC-DIGEST-INTERVAL",
+          "unit": "s",
+          "scope": "this node's digest of its own claims, to every connected peer",
+          "source": "compile-time constant",
+          "promises": "a digest is queued on the first one-second tick this long after the last one that was queued, so a peer whose view differs can ask for a snapshot",
+          "not": "that a peer received it, or that a difference is repaired within it: the answer is bounded by NC-SYNC-COOLDOWN and the queues",
+          "refs": [
+            "ADR-0013"
           ]
         }
       ]
@@ -554,6 +587,42 @@
           "refs": [
             "ADR-0013"
           ]
+        },
+        {
+          "id": "NC-RETRACTORS",
+          "unit": "nodes",
+          "scope": "each retracted claim id, the nodes remembered as having retracted it",
+          "source": "compile-time constant",
+          "promises": "at most this many nodes are remembered per id; with the set full this node's own detector retraction of that claim is refused and the claim's support kept, not dropped without a record",
+          "not": "that a further peer's retraction is remembered: its name is not kept",
+          "refs": [
+            "ADR-0019",
+            "a_full_retractor_set_preserves_support_until_its_owner_fits"
+          ]
+        },
+        {
+          "id": "NC-OUTCOMES",
+          "unit": "outcomes",
+          "scope": "outcomes of removed kernel entries waiting for the one-second tick to record them",
+          "source": "compile-time constant",
+          "promises": "at most this many wait; past it the oldest is dropped and counted, and the count is an audit record",
+          "not": "that every outcome reaches the audit log",
+          "refs": [
+            "every_removed_block_leaves_its_outcome",
+            "uncollected_outcomes_are_bounded_and_counted",
+            "dropped_outcomes_are_recorded_and_none_is_no_record"
+          ]
+        },
+        {
+          "id": "NC-CAPACITY-WARNING",
+          "unit": "share",
+          "scope": "each blocklist family, of NC-BLOCKLIST-CAPACITY",
+          "source": "compile-time constant",
+          "promises": "the operator is told once when the entries in use reach this share, and once when they fall below it",
+          "not": "that anything is refused at this share: new blocks fail only at the capacity itself",
+          "refs": [
+            "counts_by_family_and_reports_watermark_crossings_once"
+          ]
         }
       ]
     },
@@ -607,6 +676,18 @@
           "refs": [
             "detector_blocks_escalate_and_are_capped",
             "a_source_duration_is_the_ttl_within_the_ceiling_and_adds_no_strike"
+          ]
+        },
+        {
+          "id": "NC-PROTECTED-REFRESH",
+          "unit": "s",
+          "scope": "this host's own addresses and default gateways, which are never blocked",
+          "source": "compile-time constant",
+          "promises": "they are read again at this interval; when they changed, the never-block policy is replaced and every claim checked against it, so an address that became protected is released then and not only refused afterwards",
+          "not": "a deadline for the release: the read, the table's lock and the kernel's answer come after the interval; while the read fails the last known addresses stay in force and the node reports itself DEGRADED",
+          "refs": [
+            "POLICY-L1",
+            "a_target_that_becomes_protected_is_released_and_its_waiting_claims_stay_out"
           ]
         }
       ]
@@ -756,6 +837,29 @@
             "a_rate_is_compared_with_the_threshold",
             "a_rate_alert_reports_crossings_only"
           ]
+        },
+        {
+          "id": "NC-LOAD-REPORT",
+          "unit": "ms",
+          "scope": "this node's load reports, to itself and its peers",
+          "source": "compile-time constant",
+          "promises": "a report is made on the first one-second tick this long after the last one",
+          "not": "that a peer receives it: reports are the first thing a full queue drops",
+          "refs": [
+            "claims_go_first_and_reports_are_dropped_first"
+          ]
+        },
+        {
+          "id": "NC-PEER-SILENCE",
+          "unit": "ms",
+          "scope": "each peer in this node's view of the cluster",
+          "source": "compile-time constant",
+          "promises": "a peer not heard for longer than this leaves the view, and with it the share of nodes under attack that NC-STORM-THRESHOLD is compared with; it is three report intervals, so one lost report does not remove a node",
+          "not": "that the peer is down: only its reports are missing",
+          "refs": [
+            "ADR-0006",
+            "no_proposed_interval_takes_the_node_out_of_its_peers_view"
+          ]
         }
       ]
     },
@@ -802,6 +906,17 @@
           "source": "compile-time constant",
           "promises": "a copy starts at least this many times its predecessor's duration after that one started, so copies hold the table lock at most a quarter of the time",
           "not": "a wall-clock period between copies",
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-STATE-RETRY",
+          "unit": "s",
+          "scope": "a state write that failed",
+          "source": "compile-time constant",
+          "promises": "it is tried again after this pause, or at once when a newer state is handed over, which then takes its place",
+          "not": "that the next write succeeds: a file that stays old is reported by NC-STALE-AFTER",
           "refs": [
             "ADR-0013"
           ]
@@ -875,6 +990,52 @@
           "not": "a timestamp: a separate process stamps the statements. Without --anchor-dir nothing is written",
           "refs": [
             "ADR-0022"
+          ]
+        },
+        {
+          "id": "NC-AUDIT-QUEUE",
+          "unit": "records",
+          "scope": "records waiting for the thread that writes the audit log",
+          "source": "compile-time constant",
+          "promises": "at most this many wait; one more is dropped and counted, and the writer records the count as AUDIT_QUEUE_OVERFLOW, so a block decision never waits for the disk",
+          "not": "that every record is kept",
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-AUDIT-SYNC-INTERVAL",
+          "unit": "ms",
+          "scope": "records the writer has taken and not yet fsynced",
+          "source": "compile-time constant",
+          "promises": "the next fsync starts this long after the last one started, whatever the pace of records, or as soon as that one ended if it took longer",
+          "not": "how long the fsync takes, or anything about a record still in the queue: a power loss before the fsync loses both",
+          "refs": [
+            "AUDIT-W2"
+          ]
+        },
+        {
+          "id": "NC-AUDIT-SYNC-BATCH",
+          "unit": "records",
+          "scope": "records the writer has taken and not yet fsynced",
+          "source": "compile-time constant",
+          "promises": "when this many are waiting they are fsynced without waiting for NC-AUDIT-SYNC-INTERVAL",
+          "not": "a smaller loss on power failure than the records written since the last fsync and those still queued",
+          "refs": [
+            "AUDIT-W2"
+          ]
+        },
+        {
+          "id": "NC-WITNESS-INTERVAL",
+          "unit": "s",
+          "scope": "audit heads each peer offers to this node",
+          "source": "compile-time constant",
+          "promises": "at most one head of a peer is recorded in this node's log in this time, so a peer cannot grow the log by sending faster; the refused ones are counted",
+          "not": "that every head a peer offered is witnessed",
+          "refs": [
+            "AUDIT-W2",
+            "ADR-0021",
+            "a_peers_audit_head_is_witnessed_once_per_interval"
           ]
         }
       ]
@@ -985,6 +1146,17 @@
           "refs": [
             "ADR-0020"
           ]
+        },
+        {
+          "id": "NC-FLOWSPEC-ROUND-PAUSE",
+          "unit": "s",
+          "scope": "reconciliation with the BGP speaker while the node runs",
+          "source": "compile-time constant",
+          "promises": "after each round, successful, superseded or failed, the next one waits this long; a change of the wanted rules does not shorten it",
+          "not": "a bound on how old the rules upstream are: a round takes up to NC-FLOWSPEC-CALL-TIMEOUT per call",
+          "refs": [
+            "ADR-0020"
+          ]
         }
       ]
     },
@@ -1009,6 +1181,40 @@
           "source": "compile-time constant: room for an echoed invalid field and the diagnostic prefix of a final ERR",
           "promises": "a longer answer is not read whole and does not settle the signal",
           "not": "a bound on the time the answer takes",
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-ANSWER-TIMEOUT",
+          "unit": "s",
+          "scope": "one answer of the node, read by a detector adapter",
+          "source": "compile-time constant",
+          "promises": "the whole answer must arrive within this time, however its parts are spread; a late one leaves the signal in the outbox and the adapter connects again",
+          "not": "a bound on connecting, or on sending several signals; nor that the node did not act on a signal whose answer was late",
+          "refs": [
+            "ADR-0013",
+            "a_silent_open_peer_hits_the_deadline_in_handshake_and_signal_reads"
+          ]
+        },
+        {
+          "id": "NC-DELIVERY-BACKOFF-MIN",
+          "unit": "ms",
+          "scope": "a detector adapter whose signal got no answer",
+          "source": "compile-time constant",
+          "promises": "the first retry waits this long, and the pause doubles after each failure and starts over after an answer",
+          "not": "that the signal is delivered: an outbox that is full drops its oldest",
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-DELIVERY-BACKOFF-MAX",
+          "unit": "s",
+          "scope": "a detector adapter whose signal got no answer",
+          "source": "compile-time constant",
+          "promises": "the pause between retries never grows past this, so a node that came back is sent its signals again within it and one connection",
+          "not": "that nothing was lost while the node was away",
           "refs": [
             "ADR-0013"
           ]

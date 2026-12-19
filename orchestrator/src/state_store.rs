@@ -31,7 +31,7 @@ pub const STALE_AFTER: Duration = Duration::from_secs(5);
 /// and a maintenance tick shorter than the gap waits behind at most one (RC-2, ROADMAP 0a).
 pub const COPY_SPACING: u32 = 4;
 /// Retry timeout while no wake arrives; a buffered wake can cause an earlier retry.
-const RETRY_AFTER: Duration = Duration::from_secs(1);
+pub const RETRY_AFTER: Duration = Duration::from_secs(1);
 
 pub type WriteFn = dyn Fn(&Path, &Persisted) -> std::io::Result<()> + Send + Sync;
 

@@ -4,7 +4,9 @@
 //! setting of the peers file from what a peer gets when its entry leaves the field out.
 //! The test holds the file's ids to this list both ways and renders docs/NUMERIC-CONTRACTS.md,
 //! compared byte for byte (`NUMERIC_CONTRACTS_WRITE=1 cargo test -p orchestrator numeric_contracts`
-//! rewrites it). Nothing is parsed out of Rust source and no value is written twice.
+//! rewrites it). Nothing is parsed out of Rust source and no value is written twice. The table ends
+//! with the numbers that have no contract, from docs/numeric-contract-exemptions.json, whose `value`
+//! scripts/check-numeric-contracts.py holds to the code.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -274,6 +276,33 @@ fn constants() -> Vec<(&'static str, &'static str, Value)> {
         nc!("NC-FLOWSPEC-SHUTDOWN", crate::flowspec::SHUTDOWN_BUDGET),
         nc!("NC-SIGNAL-BYTES", orchestrator::delivery::MAX_SIGNAL_BYTES),
         nc!("NC-ANSWER-BYTES", orchestrator::delivery::MAX_ANSWER_BYTES),
+        nc!("NC-DIAL-BACKOFF-MIN", crate::p2p::DIAL_BACKOFF_MIN),
+        nc!("NC-DIAL-BACKOFF-MAX", crate::p2p::DIAL_BACKOFF_MAX),
+        nc!("NC-DIGEST-INTERVAL", crate::mesh_sync::DIGEST_INTERVAL),
+        nc!("NC-RETRACTORS", crate::block_table::MAX_RETRACTORS),
+        nc!("NC-OUTCOMES", crate::block_table::MAX_OUTCOMES),
+        nc!("NC-CAPACITY-WARNING", crate::block_table::WATERMARK),
+        nc!("NC-PROTECTED-REFRESH", super::PROTECTED_REFRESH),
+        nc!("NC-LOAD-REPORT", common::load::TELEMETRY_INTERVAL_MS),
+        nc!("NC-PEER-SILENCE", common::load::PEER_SILENCE_MS),
+        nc!("NC-STATE-RETRY", crate::state_store::RETRY_AFTER),
+        nc!("NC-AUDIT-QUEUE", super::SentinelDb::QUEUE_CAPACITY),
+        nc!("NC-AUDIT-SYNC-INTERVAL", super::SentinelDb::SYNC_INTERVAL),
+        nc!("NC-AUDIT-SYNC-BATCH", super::SentinelDb::SYNC_BATCH),
+        nc!(
+            "NC-WITNESS-INTERVAL",
+            crate::mesh_sync::WITNESS_MIN_INTERVAL
+        ),
+        nc!("NC-FLOWSPEC-ROUND-PAUSE", crate::flowspec::ROUND_PAUSE),
+        nc!("NC-ANSWER-TIMEOUT", orchestrator::delivery::ANSWER_TIMEOUT),
+        nc!(
+            "NC-DELIVERY-BACKOFF-MIN",
+            orchestrator::delivery::BACKOFF_MIN
+        ),
+        nc!(
+            "NC-DELIVERY-BACKOFF-MAX",
+            orchestrator::delivery::BACKOFF_MAX
+        ),
     ]
 }
 
@@ -429,15 +458,49 @@ fn check_and_render(
     (problems, out)
 }
 
-fn load() -> serde_json::Value {
-    let text = std::fs::read_to_string(docs().join("numeric-contracts.json"))
-        .expect("docs/numeric-contracts.json");
-    serde_json::from_str(&text).expect("docs/numeric-contracts.json is JSON")
+fn load(file: &str) -> serde_json::Value {
+    let text = std::fs::read_to_string(docs().join(file)).expect(file);
+    serde_json::from_str(&text).expect(file)
+}
+
+/// The numbers without a contract, as the exemptions list them: none is left out of the document
+/// because somebody judged it not critical.
+fn render_exempted(doc: &serde_json::Value) -> String {
+    let mut out = String::from(
+        "\n## Numbers without a contract\n\n\
+         As the code declares them (`docs/numeric-contract-exemptions.json`, held to the code by\n\
+         `scripts/check-numeric-contracts.py`). One that behaviour comes to depend on gets a contract above.\n\n\
+         | File | Constant, flag or setting | Declared as | Kind | What it is |\n|---|---|---|---|---|\n",
+    );
+    for (list, name) in [
+        ("exemptions", "const"),
+        ("flag_exemptions", "flag"),
+        ("setting_exemptions", "setting"),
+    ] {
+        for e in doc[list].as_array().into_iter().flatten() {
+            let f = |k: &str| cell(e[k].as_str().unwrap_or(""));
+            let value = f("value");
+            out.push_str(&format!(
+                "| {} | `{}` | {} | {} | {} |\n",
+                f("path"),
+                f(name),
+                if value.is_empty() {
+                    "read from the file".to_string()
+                } else {
+                    format!("`{value}`")
+                },
+                f("category"),
+                f("reason"),
+            ));
+        }
+    }
+    out
 }
 
 #[test]
 fn every_numeric_contract_names_its_constant_and_the_table_is_its_rendering() {
-    let (problems, rendered) = check_and_render(&load(), &constants());
+    let (problems, mut rendered) = check_and_render(&load("numeric-contracts.json"), &constants());
+    rendered.push_str(&render_exempted(&load("numeric-contract-exemptions.json")));
     assert!(problems.is_empty(), "numeric contracts: {problems:#?}");
     let table = docs().join("NUMERIC-CONTRACTS.md");
     if std::env::var_os("NUMERIC_CONTRACTS_WRITE").is_some() {
@@ -492,7 +555,7 @@ fn a_peers_envelope_sets_what_it_names_and_leaves_the_rest_at_the_default() {
 
 #[test]
 fn a_contract_without_its_constant_or_a_constant_without_its_contract_is_refused() {
-    let doc = load();
+    let doc = load("numeric-contracts.json");
     let mut consts = constants();
     let dropped = consts.pop().expect("at least one constant");
     let (problems, _) = check_and_render(&doc, &consts);

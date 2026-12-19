@@ -415,6 +415,19 @@ pub struct LoadShadowRuntime {
     transitions: u64,
     rollbacks: u64,
     total_tick_us: u64,
+    /// The dropped-urgent total the last tick was given.
+    dropped_seen: u64,
+}
+
+/// What the node has at hand at the end of a tick. Its loss counter only grows; the runtime takes
+/// the interval's part of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TickReading {
+    pub tick_us: u64,
+    pub pending_blocks: u64,
+    pub rss_kb: u64,
+    /// Urgent events dropped since the process started.
+    pub dropped_urgent_total: u64,
 }
 
 impl LoadShadowRuntime {
@@ -464,6 +477,7 @@ impl LoadShadowRuntime {
             transitions: 0,
             rollbacks: 0,
             total_tick_us: 0,
+            dropped_seen: 0,
         }
     }
 
@@ -488,11 +502,25 @@ impl LoadShadowRuntime {
             transitions: 0,
             rollbacks: 0,
             total_tick_us: 0,
+            dropped_seen: 0,
         })
     }
 
-    /// Observe one completed tick and update shadow proposal state without altering live policy.
-    pub fn observe_tick(&mut self, sample: LoadSample) -> LoadShadowSnapshot {
+    /// Observe one completed tick of the node. A total given as the interval's count kept the regime
+    /// above Calm for ever after one drop (Codex, 2026-12-19), so this is the one way in.
+    pub fn observe_reading(&mut self, r: TickReading) -> LoadShadowSnapshot {
+        let dropped_urgent = r.dropped_urgent_total.saturating_sub(self.dropped_seen);
+        self.dropped_seen = r.dropped_urgent_total;
+        self.observe_tick(LoadSample {
+            tick_us: r.tick_us,
+            pending_blocks: r.pending_blocks,
+            rss_kb: r.rss_kb,
+            dropped_urgent,
+        })
+    }
+
+    /// Update the shadow proposal from one sample, without altering live policy.
+    fn observe_tick(&mut self, sample: LoadSample) -> LoadShadowSnapshot {
         let prev_regime = self.observer.regime();
         let next_regime = self.observer.observe(sample);
         self.total_tick_us = self.total_tick_us.saturating_add(sample.tick_us);
@@ -571,8 +599,8 @@ mod tests {
     use super::{
         evaluate_shadow_candidate, propose_telemetry_interval_ms, raw_regime, LoadConfig,
         LoadObserver, LoadRegime, LoadSample, LoadShadowRuntime, ObserveError, ProposalError,
-        RunSummary, ShadowEvalPolicy, ShadowProposalVerdict, TelemetryBounds, PEER_SILENCE_MS,
-        REPORT_TICK_MS, TELEMETRY_INTERVAL_MS,
+        RunSummary, ShadowEvalPolicy, ShadowProposalVerdict, TelemetryBounds, TickReading,
+        PEER_SILENCE_MS, REPORT_TICK_MS, TELEMETRY_INTERVAL_MS,
     };
 
     const CFG: LoadConfig = LoadConfig {
@@ -1305,6 +1333,34 @@ mod tests {
         assert_eq!(calm.regime, LoadRegime::Calm);
         assert_eq!(calm.recoveries, 1);
         assert_eq!(calm.proposed_interval_ms, BOUNDS.baseline_interval_ms);
+    }
+
+    /// The node's counter of dropped urgent events never goes back; the regime must.
+    #[test]
+    fn a_burst_that_dropped_an_urgent_event_ends_in_calm() {
+        let mut rt = LoadShadowRuntime::default_with_enabled(true);
+        let mut tick = |tick_us, pending_blocks, dropped_urgent_total| {
+            rt.observe_reading(TickReading {
+                tick_us,
+                pending_blocks,
+                rss_kb: 10_000,
+                dropped_urgent_total,
+            })
+        };
+        for _ in 0..3 {
+            tick(70_000, 512, 1);
+        }
+        assert_eq!(tick(1_000, 0, 1).regime, LoadRegime::Overloaded);
+        for _ in 0..4 {
+            tick(1_000, 0, 1);
+        }
+        let calm = tick(1_000, 0, 1);
+        assert_eq!((calm.regime, calm.recoveries), (LoadRegime::Calm, 1));
+        // A drop in every tick is a load of its own, and is seen again after the calm.
+        for total in 2..=4 {
+            tick(1_000, 0, total);
+        }
+        assert_eq!(tick(1_000, 0, 5).regime, LoadRegime::Elevated);
     }
 
     /// An overloaded node asks for the longest interval there is: with one report lost and each sent
