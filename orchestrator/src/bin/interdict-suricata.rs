@@ -1887,7 +1887,11 @@ mod tests {
         while f.position < length as u64 {
             let before = f.position;
             assert!(f.poll().unwrap().lines.is_empty());
-            assert!(f.position > before && f.position - before <= MAX_POLL_BYTES as u64);
+            assert_eq!(
+                f.position - before,
+                1 << 20,
+                "a poll spends its whole budget, 1 MiB"
+            );
             assert!(f.partial.len() <= MAX_EVE_LINE_BYTES);
             assert_eq!(
                 f.cursor().position,
