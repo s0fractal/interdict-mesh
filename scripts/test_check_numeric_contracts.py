@@ -256,10 +256,10 @@ class NumericContractsCheckerTest(unittest.TestCase):
             self.assertEqual([p.split("? ")[0] for p in problems], ["orchestrator/src/main.rs:6: is Secs a number"])
 
     SETTINGS = (
-        '#[derive(Deserialize, Clone)]\n#[serde(deny_unknown_fields)]\npub struct Envelope {\n'
+        '#[derive(Deserialize, Clone)]\n#[serde(deny_unknown_fields)]\n#[allow(dead_code)]\npub struct Envelope {\n'
         '    pub max_active: Option<usize>,\n    #[serde(default = "x")]\n    pub wait: std::time::Duration,\n'
         "    names: HashMap<u64, String>,\n    name: String,\n    pub min_prefix: Option<u8>,\n}\n"
-        "#[derive(Serialize, serde::Deserialize)]\n#[serde(default)]\n#[allow(dead_code)]\nstruct Wire {\n    seq: u64,\n}\n"
+        "#[derive(Serialize, serde::Deserialize)]\nstruct Wire {\n    seq: u64,\n}\n"
         "#[cfg(test)]\nmod t {\n    #[derive(Deserialize)]\n    struct Only {\n        in_tests: u8,\n    }\n}\n"
     )
 
