@@ -332,13 +332,6 @@
       "reason": "Minimum supported P2P wire protocol version"
     },
     {
-      "path": "orchestrator/src/bin/interdict-crowdsec.rs",
-      "const": "OUTBOX_CAP",
-      "value": "100_000",
-      "category": "adapter-local",
-      "reason": "Bounded retry outbox queue capacity inside CrowdSec adapter"
-    },
-    {
       "path": "orchestrator/src/bin/interdict-ctl.rs",
       "const": "BANS_REFRESH",
       "value": "Duration::from_secs(5)",
@@ -445,20 +438,6 @@
     },
     {
       "path": "orchestrator/src/bin/interdict-suricata.rs",
-      "const": "COOLDOWN_CAP",
-      "value": "100_000",
-      "category": "adapter-local",
-      "reason": "Suricata adapter per-target alert deduplication map cap"
-    },
-    {
-      "path": "orchestrator/src/bin/interdict-suricata.rs",
-      "const": "MAX_EVE_LINE_BYTES",
-      "value": "1024 * 1024",
-      "category": "adapter-local",
-      "reason": "Suricata EVE JSON line read cap"
-    },
-    {
-      "path": "orchestrator/src/bin/interdict-suricata.rs",
       "const": "MAX_POLL_BYTES",
       "value": "1024 * 1024",
       "category": "adapter-local",
@@ -470,13 +449,6 @@
       "value": "256",
       "category": "adapter-local",
       "reason": "Maximum EVE lines drained per poll iteration"
-    },
-    {
-      "path": "orchestrator/src/bin/interdict-suricata.rs",
-      "const": "OUTBOX_CAP",
-      "value": "10_000",
-      "category": "adapter-local",
-      "reason": "Bounded IPC outbox capacity in Suricata adapter"
     },
     {
       "path": "orchestrator/src/bin/monitor.rs",
@@ -522,38 +494,10 @@
     },
     {
       "path": "orchestrator/src/bin/trident_trap.rs",
-      "const": "MAX_CONCURRENT_CONNECTIONS",
-      "value": "256",
-      "category": "adapter-local",
-      "reason": "Trident TCP trap simultaneous connection cap"
-    },
-    {
-      "path": "orchestrator/src/bin/trident_trap.rs",
-      "const": "MAX_SESSION",
-      "value": "Duration::from_secs(300)",
-      "category": "adapter-local",
-      "reason": "Trident TCP trap maximum lifetime per decoy session"
-    },
-    {
-      "path": "orchestrator/src/bin/trident_trap.rs",
       "const": "NODE",
       "value": "OnceLock::new()",
       "category": "runtime-state",
       "reason": "The trap's link to its node, set once at start"
-    },
-    {
-      "path": "orchestrator/src/bin/trident_trap.rs",
-      "const": "OUTBOX_CAP",
-      "value": "1024",
-      "category": "adapter-local",
-      "reason": "Trident trap adapter bounded IPC outbox capacity"
-    },
-    {
-      "path": "orchestrator/src/bin/trident_trap.rs",
-      "const": "SUBMIT_QUEUE",
-      "value": "1024",
-      "category": "adapter-local",
-      "reason": "Trident trap internal detection submission channel cap"
     },
     {
       "path": "orchestrator/src/block_table.rs",
@@ -568,13 +512,6 @@
       "value": "u8::MAX",
       "category": "bit-layout",
       "reason": "Numeric fallback source id for unclassified detections"
-    },
-    {
-      "path": "orchestrator/src/block_table.rs",
-      "const": "MAX_SOURCE_NAMES",
-      "value": "16",
-      "category": "protocol-format",
-      "reason": "Maximum source name registrations mapped into fixed u8 source ids"
     },
     {
       "path": "orchestrator/src/block_table.rs",
@@ -666,13 +603,6 @@
       "value": "log_gate::LogGate::new(10_000)",
       "category": "cli-display",
       "reason": "At most one log line in 10 s about failed kernel inserts; the rest are counted in it"
-    },
-    {
-      "path": "orchestrator/src/main.rs",
-      "const": "LIST_BANS_MAX",
-      "value": "4096",
-      "category": "cli-display",
-      "reason": "Server cap matching NC / CTL list-bans query response size"
     },
     {
       "path": "orchestrator/src/main.rs",

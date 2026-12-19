@@ -37,6 +37,10 @@ use std::time::{Duration, Instant};
 use clap::Parser;
 
 use orchestrator::delivery;
+use orchestrator::limits::{
+    EVE_LINE_BYTES as MAX_EVE_LINE_BYTES, SURICATA_COOLDOWNS as COOLDOWN_CAP,
+    SURICATA_OUTBOX as OUTBOX_CAP,
+};
 
 #[derive(Parser, Debug)]
 #[command(about = "Forward Suricata alerts to interdictd as block signals")]
@@ -179,9 +183,6 @@ fn decide(line: &str, filter: &Filter) -> Option<Alert> {
         signature,
     })
 }
-
-/// Maximum distinct source addresses retained by the adapter cooldown policy.
-const COOLDOWN_CAP: usize = 100_000;
 
 /// The first failing policy owns one refusal; this is not a delivery outcome.
 enum AdmissionRefusal {
@@ -338,7 +339,6 @@ fn forwarding_deadline(
 
 // Operational quotas, not measured capacity: yield to delivery/checkpointing after either
 // budget. Line size includes LF; larger EVE records are deliberately skipped.
-const MAX_EVE_LINE_BYTES: usize = 1024 * 1024;
 const MAX_POLL_BYTES: usize = 1024 * 1024;
 const MAX_POLL_LINES: usize = 256;
 
@@ -663,9 +663,6 @@ impl Follower {
         ReadBatch { lines, error }
     }
 }
-
-/// Alerts kept while the node cannot be reached.
-const OUTBOX_CAP: usize = 10_000;
 
 /// Send pending alerts, reporting node answers and counted local freshness losses separately.
 fn deliver(outbox: &mut delivery::Outbox, socket: &Path) {
