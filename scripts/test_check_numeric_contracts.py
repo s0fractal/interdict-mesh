@@ -35,7 +35,7 @@ class NumericContractsCheckerTest(unittest.TestCase):
             common_rust if common_rust is not None else "pub const CAP: usize = 64;\n"
         )
         (r / "orchestrator/src/main.rs").write_text(
-            "mod numeric_contracts_tests;\nconst INTERNAL: u32 = 7;\n" + extra_rust
+            "#[cfg(test)]\nmod numeric_contracts_tests;\nconst INTERNAL: u32 = 7;\n" + extra_rust
         )
         (r / "orchestrator/src/numeric_contracts_tests.rs").write_text(
             'fn constants() {\n    nc!("NC-CAP", common::CAP);\n' + nc_extra + "}\n"
@@ -78,17 +78,55 @@ class NumericContractsCheckerTest(unittest.TestCase):
         self.assertIn("orchestrator/src/main.rs:NEW_BOUND", joined)
         self.assertIn("orchestrator/src/main.rs:WAIT", joined)
 
-    def test_const_in_impl_or_fn_is_caught_while_byte_arrays_and_strs_ignored(self):
+    def test_a_constant_of_any_type_but_words_is_asked_for(self):
+        """The first two passed as no constant at all (Codex on 603e06de64d7); the rest hid in the same way."""
+        for rust in ("pub const CAP:\n    usize = 128;", "type Cap = usize;\npub const CAP: Cap = 128;",
+                     "const CAP: core::primitive::usize = 128;", "const CAP /* entries */ : usize = 128;",
+                     "const\nCAP: usize = 128;", "static CAP: usize = 128;", "static mut CAP: u8 = 1;", "const r#CAP: u8 = 1;", "const cap: u8 = 1;", "const _cap: u8 = 1;",
+                     "const CAP: Quorum = Quorum { k: 1 };", "const CAP: [u16; 2] = [1, 2];", "const CAP: &[u8; 4] = b\"TEST\";",
+                     "const CAP: Option<NonZeroU8> = None;", "const CAP: (&str, u8) = (\"a\", 1);", "const CAP: fn(u8) -> u8 = f;",
+                     "const CAP: <X as Iterator<Item = u8>>::Y = 1;", "impl X {\n    const CAP: Self = X(3);\n}",
+                     "struct S {\n    #[cfg(test)]\n    seen: u8\n}\nconst CAP: u8 = 1;",
+                     "struct S {\n    #[cfg(test)]\n    seen: Vec<u8>,\n}\nconst CAP: u8 = 1;"):
+            problems, _ = CNC.check_repository(self._minimal_repo(extra_rust=rust + "\n"))
+            self.assertEqual(len(problems), 1, (rust, problems))
+            self.assertRegex(problems[0], r"uncovered bound constant orchestrator/src/main\.rs:(CAP|_?cap):")
+        problems, _ = CNC.check_repository(self._minimal_repo(extra_rust=(
+            "const A: &'static str = \"1\";\nconst B: [&str; 2] = [\"1\", \"2\"];\nconst C: &[&str] = &[];\n"
+            "const _: () = assert!(1 < 2);\ntrait T {\n    const N: usize;\n}\nfn f<const N: usize>(x: *const u8) {}\n")))
+        self.assertEqual(problems, [])
+
+    def test_the_whole_value_is_held_strings_and_arrays_with_it(self):
+        ex = [{"path": "orchestrator/src/main.rs", "const": n, "value": v, "category": "identifier", "reason": "r"}
+              for n, v in (("INTERNAL", "7"), ("MAGIC", 'b"SKM; // 1"'), ("ZEROS", "[0; 4]"))]
+        rust = 'const MAGIC: &[u8] = b"SKM; // 1"; // the frame\nconst ZEROS: [u8; 4] = [0; 4];\n'
+        self.assertEqual(CNC.check_repository(self._minimal_repo(extra_rust=rust, exemptions=ex))[0], [])
+        for old, new in (("// 1", "// 2"), ("[0; 4];", "[0; 5];")):
+            problems, _ = CNC.check_repository(self._minimal_repo(extra_rust=rust.replace(old, new), exemptions=ex))
+            self.assertEqual(len(problems), 1, problems)
+
+    def test_a_test_files_name_alone_excuses_nothing(self):
+        for mod, want in (("#[cfg(test)]\nmod more_tests;\n", 0), ("mod more_tests;\n", 1), ("", 1),
+                          ("#[cfg(test)]\nmod more_tests;\n#[cfg(not(test))]\nmod more_tests;\n", 1)):
+            r = self._minimal_repo(extra_rust=mod)
+            (r / "orchestrator/src/more_tests.rs").write_text("pub const CAP: usize = 128;\n")
+            problems, _ = CNC.check_repository(r)
+            self.assertEqual(len(problems), want, (mod, problems))
+
+    def test_a_macro_that_names_constants_is_a_problem(self):
+        problems, _ = CNC.check_repository(self._minimal_repo(extra_rust=(
+            "macro_rules! caps {\n    ($n:ident, $v:expr) => {\n        pub const $n: usize = $v;\n    };\n}\ncaps!(CAP, 128);\n")))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("main.rs:6: a macro that names constants", problems[0])
+
+    def test_const_in_impl_or_fn_is_caught_while_strs_are_ignored(self):
         r = self._minimal_repo(extra_rust=(
-            'const MAGIC: &[u8; 4] = b"TEST";\n'
-            'const MAGIC_ARR: [u8; 2] = [1, 2];\n'
             'const LABEL: &str = "ok";\n'
             "fn helper() {\n    const INNER_CAP: u64 = 99;\n}\n"
         ))
         problems, _ = CNC.check_repository(r)
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("orchestrator/src/main.rs:INNER_CAP", problems[0])
-        self.assertNotIn("MAGIC", problems[0])
         self.assertNotIn("LABEL", problems[0])
 
     def test_comments_strings_and_cfg_test_blocks_do_not_false_positive(self):
@@ -211,8 +249,14 @@ class NumericContractsCheckerTest(unittest.TestCase):
         self.assertIn("an #[arg] whose field cannot be read", joined)
         self.assertNotIn("only-in-tests", joined)
 
+    def test_a_flag_whose_type_may_hide_a_number_is_a_problem(self):
+        for rust in ("type Secs = u64;\nstruct A {\n    #[arg(long)]\n    wait: Secs,\n}\n",
+                     "struct Secs(u64);\nstruct A {\n    #[clap(long)]\n    wait: Option<Secs>,\n}\n"):
+            problems, _ = CNC.check_repository(self._minimal_repo(extra_rust=rust))
+            self.assertEqual([p.split("? ")[0] for p in problems], ["orchestrator/src/main.rs:6: is Secs a number"])
+
     SETTINGS = (
-        '#[derive(Deserialize, Clone)]\n#[serde(deny_unknown_fields)]\npub struct Envelope {\n'
+        '#[derive(Deserialize, Clone)]\n#[serde(deny_unknown_fields)]\n#[allow(dead_code)]\npub struct Envelope {\n'
         '    pub max_active: Option<usize>,\n    #[serde(default = "x")]\n    pub wait: std::time::Duration,\n'
         "    names: HashMap<u64, String>,\n    name: String,\n    pub min_prefix: Option<u8>,\n}\n"
         "#[derive(Serialize, serde::Deserialize)]\nstruct Wire {\n    seq: u64,\n}\n"
@@ -238,6 +282,13 @@ class NumericContractsCheckerTest(unittest.TestCase):
             **self._setting_contracts(("NC-WIDTH", "Envelope.min_prefix"))))
         self.assertEqual(problems, [])
         self.assertIn("3 numeric settings (1 contracted, 2 exempted)", summary)
+
+    def test_a_setting_under_an_alias_of_a_number_is_one(self):
+        problems, _ = CNC.check_repository(self._minimal_repo(
+            common_rust="pub const CAP: usize = 64;\npub type Secs = u64;\npub type Name = String;\n",
+            extra_rust="type Wait = common::Secs;\n#[derive(Deserialize)]\nstruct E {\n    a: Option<Wait>,\n    b: Secs,\n    c: Name,\n}\n"))
+        self.assertEqual([p.split(": ")[0] for p in problems], [
+            f"uncovered numeric setting orchestrator/src/main.rs:E.{f}" for f in "ab"])
 
     def test_a_setting_contract_or_exemption_names_what_exists_once(self):
         problems, _ = CNC.check_repository(self._minimal_repo(

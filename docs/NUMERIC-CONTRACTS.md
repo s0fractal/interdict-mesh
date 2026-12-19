@@ -181,7 +181,10 @@ As the code declares them (`docs/numeric-contract-exemptions.json`, held to the 
 | common/src/audit_log.rs | `CHAIN_LEN` | `32` | protocol-format | BLAKE3 audit hash chain digest width (32 bytes) |
 | common/src/audit_log.rs | `HEADER_LEN` | `4 + 4 + 8 + 8` | protocol-format | Fixed binary audit record frame header width (magic + len + seq + ts) |
 | common/src/audit_log.rs | `LOCK_SETTLE` | `Duration::from_millis(100)` | internal-heuristic | File lock retry sleep before next NonBlocking try_lock poll |
+| common/src/audit_log.rs | `MAGIC` | `*b"SAL2"` | protocol-format | The bytes that begin an audit record |
 | common/src/audit_log.rs | `SEGMENT_HEADER_LEN` | `4 + 8 + CHAIN_LEN` | protocol-format | Fixed audit segment header width (magic + seq + prev-chain digest) |
+| common/src/audit_log.rs | `SEGMENT_MAGIC` | `*b"SALS"` | protocol-format | The bytes that begin an audit log segment |
+| common/src/audit_record.rs | `ALL` | `&[$(Kind::$kind),*]` | identifier | Every kind of audit record, as the macro lists them; not a bound |
 | common/src/canonical.rs | `MAX_KEYS` | `32` | protocol-format | Fixed canonical JSON key limit per schema helper |
 | common/src/civil.rs | `DAY_MS` | `86_400_000` | time-unit | SI milliseconds per 24-hour UTC day |
 | common/src/lib.rs | `ACK` | `0x10` | bit-layout | TCP ACK header flag bitmask |
@@ -214,10 +217,12 @@ As the code declares them (`docs/numeric-contract-exemptions.json`, held to the 
 | common/src/lib.rs | `TRAP_INTERCEPTED` | `6` | bit-layout | XDP trap-intercept reason discriminator code |
 | common/src/lib.rs | `URG` | `0x20` | bit-layout | TCP URG header flag bitmask |
 | common/src/lib.rs | `VFR_ANOMALY` | `4` | bit-layout | XDP drop reason discriminator code |
+| common/src/lib.rs | `ZERO` | `Self { rx_packets: 0, rx_bytes: 0, dropped_packets: 0, drops_by_reason: [0; DROP_REASON_SLOTS], events_suppressed: 0, event_window_start_ns: 0, events_in_window: 0, events_lost: 0, observed_packets: 0, observed_by_reason: [0; DROP_REASON_SLOTS], }` | runtime-state | The counters of a packet-statistics slot before its first packet |
 | common/src/load.rs | `MAX_TELEMETRY_INTERVAL_MS` | `PEER_SILENCE_MS / 2 - REPORT_TICK_MS` | internal-heuristic | Derived from PEER_SILENCE_MS: the shadow proposal's upper bound, held by no_proposed_interval_takes_the_node_out_of_its_peers_view |
 | common/src/load.rs | `REPORT_TICK_MS` | `1_000` | internal-heuristic | The main loop's one-second tick, on which reports are sent |
 | common/src/storm.rs | `STORM_FLAGS` | `config_flags::STRICT_PARSE \| config_flags::DROP_IPV4_FRAGMENTS` | bit-layout | Static XDP config bitmask preset for storm defense |
 | common/src/wire.rs | `HEADER_LEN` | `3 + 1 + 8 + 8 + 8 + 4` | protocol-format | Fixed P2P wire envelope header byte length |
+| common/src/wire.rs | `MAGIC` | `b"SKM"` | protocol-format | The bytes that begin a mesh frame |
 | common/src/wire.rs | `VERSION_MAX` | `2` | protocol-format | Maximum supported P2P wire protocol version |
 | common/src/wire.rs | `VERSION_MIN` | `2` | protocol-format | Minimum supported P2P wire protocol version |
 | orchestrator/src/bin/interdict-crowdsec.rs | `OUTBOX_CAP` | `100_000` | adapter-local | Bounded retry outbox queue capacity inside CrowdSec adapter |
@@ -246,27 +251,42 @@ As the code declares them (`docs/numeric-contract-exemptions.json`, held to the 
 | orchestrator/src/bin/monitor.rs | `MAX_ENDS` | `16` | adapter-local | Bounded tail window of recent ended-claim timestamps in monitor |
 | orchestrator/src/bin/monitor.rs | `MAX_FLUSHES` | `4096` | adapter-local | Bounded ring of recent flush events tracked by monitor |
 | orchestrator/src/bin/monitor.rs | `RELAPSE_MS` | `10 * 60 * 1000` | adapter-local | Monitor relapse classification horizon for re-blocked prefixes |
+| orchestrator/src/bin/trident_trap.rs | `DEFAULT_TRAP_PORTS` | `[22, 80, 443, 3306, 6379, 8443]` | adapter-local | The ports the trap listens on when none are given; which ports, not how many |
 | orchestrator/src/bin/trident_trap.rs | `MAX_CONCURRENT_CONNECTIONS` | `256` | adapter-local | Trident TCP trap simultaneous connection cap |
 | orchestrator/src/bin/trident_trap.rs | `MAX_SESSION` | `Duration::from_secs(300)` | adapter-local | Trident TCP trap maximum lifetime per decoy session |
+| orchestrator/src/bin/trident_trap.rs | `NODE` | `OnceLock::new()` | runtime-state | The trap's link to its node, set once at start |
 | orchestrator/src/bin/trident_trap.rs | `OUTBOX_CAP` | `1024` | adapter-local | Trident trap adapter bounded IPC outbox capacity |
 | orchestrator/src/bin/trident_trap.rs | `SUBMIT_QUEUE` | `1024` | adapter-local | Trident trap internal detection submission channel cap |
+| orchestrator/src/block_table.rs | `ANCHOR` | `std::sync::OnceLock::new()` | runtime-state | The instant the node's monotonic clock counts from |
 | orchestrator/src/block_table.rs | `DEFAULT_SOURCE` | `u8::MAX` | bit-layout | Numeric fallback source id for unclassified detections |
 | orchestrator/src/block_table.rs | `MAX_SOURCE_NAMES` | `16` | protocol-format | Maximum source name registrations mapped into fixed u8 source ids |
+| orchestrator/src/block_table.rs | `OFF` | `Quorum { k: 1, wide_v4: 0, wide_v6: 0, }` | internal-heuristic | The quorum rule switched off: one witness is enough; --quorum sets the rule in force |
 | orchestrator/src/block_table.rs | `STATE_SCHEMA` | `1` | protocol-format | On-disk block_table state snapshot schema version |
 | orchestrator/src/defense.rs | `STORM_FLAGS` | `common::storm::STORM_FLAGS` | bit-layout | Re-export of common::storm::STORM_FLAGS preset |
 | orchestrator/src/delivery.rs | `ANSWER_READ_SLICE` | `Duration::from_millis(100)` | adapter-local | Non-blocking IPC read poll interval while awaiting answer line |
+| orchestrator/src/detections.rs | `DETECTIONS` | `Mutex::new(Detections { sources: Vec::new(), other: [0; RESULTS.len()], })` | runtime-state | Detection counters, empty at start |
+| orchestrator/src/detections.rs | `PEER_CLAIMS` | `Mutex::new(PeerClaims { issuers: Vec::new(), other: [0; PEER_RESULTS.len()], })` | runtime-state | Peer claim counters, empty at start |
 | orchestrator/src/flowspec.rs | `CLEANUP_PAUSE` | `Duration::from_millis(500)` | adapter-local | Shutdown delay waiting for gobgp rule cleanup process exit |
 | orchestrator/src/flowspec.rs | `DEFAULT_COMMUNITY_ASN` | `64512` | protocol-format | RFC 4360 / internal default AS number for FlowSpec traffic-rate communities |
 | orchestrator/src/flowspec.rs | `MAX_COMMAND_OUTPUT_BYTES` | `64 * 1024` | adapter-local | Bounded stdout/stderr read capture per gobgp CLI invocation |
 | orchestrator/src/flowspec.rs | `MAX_DIAGNOSTIC_BYTES` | `64 * 1024` | adapter-local | Bounded error diagnostic excerpt from gobgp stderr |
+| orchestrator/src/heap_count.rs | `LIVE` | `const { Cell::new(0) }` | runtime-state | Live heap bytes of one thread, zero at start |
+| orchestrator/src/kernel_events.rs | `MALFORMED` | `AtomicU64::new(0)` | runtime-state | Malformed kernel events counted so far |
+| orchestrator/src/main.rs | `INSERT_FAILED` | `log_gate::LogGate::new(10_000)` | cli-display | At most one log line in 10 s about failed kernel inserts; the rest are counted in it |
 | orchestrator/src/main.rs | `LIST_BANS_MAX` | `4096` | cli-display | Server cap matching NC / CTL list-bans query response size |
 | orchestrator/src/main.rs | `PEER_SILENCE` | `Duration::from_millis(common::load::PEER_SILENCE_MS)` | internal-heuristic | common::load::PEER_SILENCE_MS as a Duration, the cluster view's TTL |
+| orchestrator/src/main.rs | `REFUSED` | `log_gate::LogGate::new(10_000)` | cli-display | At most one log line in 10 s about refused detections; the rest are counted in it |
+| orchestrator/src/main.rs | `REPLAY_FLOORS` | `std::sync::OnceLock::new()` | runtime-state | The node's replay floors, set once at start |
 | orchestrator/src/main.rs | `TELEMETRY_INTERVAL` | `Duration::from_millis(common::load::TELEMETRY_INTERVAL_MS)` | internal-heuristic | Periodic telemetry summary broadcast interval |
+| orchestrator/src/mesh_dispatch.rs | `REFUSED` | `LogGate::new(10_000)` | cli-display | At most one log line in 10 s about refused mesh blocks; the rest are counted in it |
 | orchestrator/src/mesh_sync.rs | `AUDIT_HEAD_INTERVAL` | `std::time::Duration::from_secs(60)` | internal-heuristic | Periodic mesh broadcast cadence for signed audit log heads |
 | orchestrator/src/p2p.rs | `ENVELOPE_HEADER_LEN` | `common::wire::HEADER_LEN` | protocol-format | Alias of common::wire::HEADER_LEN for P2P envelope parsing |
+| orchestrator/src/p2p.rs | `KEY_FILE_MAGIC` | `b"SKK2"` | protocol-format | The bytes that begin a node's key file |
 | orchestrator/src/p2p.rs | `LEGACY_KEY_FILE_LEN` | `1952 + 4000` | protocol-format | Exact byte length of legacy Dilithium3 keypair file rejected on load |
+| orchestrator/src/p2p.rs | `NEXT_CONNECTION_ID` | `std::sync::atomic::AtomicU64::new(1)` | runtime-state | The next connection's number, counted from 1 |
 | orchestrator/src/p2p.rs | `REPLAY_PER_SENDER` | `2 * (FRAME_BURST as usize + FRAMES_PER_SEC as usize * (REPLAY_WINDOW_MS / 1000) as usize)` | internal-heuristic | Per-peer bounded nonce ring capacity computed from frame rate and replay window |
 | orchestrator/src/p2p.rs | `REPLAY_WINDOW_MS` | `common::replay::REPLAY_WINDOW_MS` | internal-heuristic | Local alias of contracted common::replay::REPLAY_WINDOW_MS (NC-REPLAY-WINDOW) |
+| orchestrator/src/p2p.rs | `SIGNATURE_CONTEXT` | `b"sokol-mesh-envelope"` | protocol-format | The bytes signed before each mesh message, which keep its signature from serving elsewhere |
 | orchestrator/src/p2p.rs | `VERIFY_SMALL_MICROS` | `25.0` | internal-heuristic | Calibration constant estimating small-frame ML-DSA verify CPU cost |
 | orchestrator/src/p2p.rs | `WIRE_VERSION_MAX` | `common::wire::VERSION_MAX` | protocol-format | Alias of common::wire::VERSION_MAX |
 | orchestrator/src/p2p.rs | `WIRE_VERSION_MIN` | `common::wire::VERSION_MIN` | protocol-format | Alias of common::wire::VERSION_MIN |
