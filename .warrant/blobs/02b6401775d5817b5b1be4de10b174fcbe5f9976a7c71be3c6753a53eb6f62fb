@@ -1,0 +1,27 @@
+Codex roadmap verdict: T4 recovery is not complete
+Base M: f37082b2574d5b78f5d56a34ac97208966ff53ae
+Duty D: 4c3e3c140a8d7124c6e25929952eb4143da9d5a27e5dbcca77ba6cbbc4f782c0
+Version T: 743e283c270861ce0e4c4a9a0d587c0dfa58d01b1923e69124568a92a305090c
+
+Blocking counterexample (P2): live observer cannot return to Calm after a burst which drops an urgent mesh event.
+
+orchestrator/src/p2p.rs:1371 increments stats.dropped_urgent with fetch_add; this is a lifetime cumulative counter. orchestrator/src/main.rs:2618 reads it into snapshot.mesh_dropped_urgent. main.rs:2693 passes that cumulative count directly into LoadSample.dropped_urgent, documented at common/src/load.rs:42 as events dropped during this sample interval. common/src/load.rs:87 treats any positive value as Elevated. Once the lifetime counter becomes positive, every future otherwise quiet tick is Elevated: common/src/load.rs:191 resets the calm streak whenever raw equals the current regime. Restarting clears the counter; quiet ticks do not. This violates the duty's recovery requirement in the live opt-in shadow path, despite the core's ability to recover given correctly formed interval samples.
+
+Reproduction on M using rustc directly on the unchanged load module (avoids Linux-only aya dependencies): substitute the checkout's absolute path for <CHECKOUT> below; save as recovery.rs outside the checkout; run rustc --edition=2021 -Awarnings recovery.rs -o recovery && ./recovery.
+
+#[path = "<CHECKOUT>/common/src/load.rs"] mod load;
+use load::{LoadShadowRuntime,LoadSample,LoadRegime};
+fn main() {
+ let mut rt = LoadShadowRuntime::default_with_enabled(true);
+ for _ in 0..3 { rt.observe_tick(LoadSample {tick_us:70000,pending_blocks:512,rss_kb:10000,dropped_urgent:1}); }
+ // Queue drained, ticks calm, cumulative urgent drop counter remains one.
+ for _ in 0..100 { rt.observe_tick(LoadSample {tick_us:1000,pending_blocks:0,rss_kb:10000,dropped_urgent:1}); }
+ let actual=rt.snapshot();
+ println!("after burst and 100 quiet ticks: {:?}",actual);
+ assert_eq!(actual.regime,LoadRegime::Calm,"F1: live observer must recover after the burst ends");
+}
+
+Observed: exit 101, assertion Elevated != Calm. Snapshot: enabled=true, proposed_interval_ms=6500, samples=103, transitions=2, burst_entries=1, recoveries=0. Extending quiet ticks cannot restore Calm because the raw regime remains Elevated.
+Control: change only dropped_urgent:1 to dropped_urgent:0 in the 100 quiet samples, representing interval deltas after the burst: exit 0, Calm, proposed_interval_ms=5000, recoveries=1. Neither run modified repository source.
+
+Validation: scripts/test_load_observer.py passed all 4 tests (TMPDIR under this review's work directory); rustc --edition=2021 --test -Awarnings common/src/load.rs passed all 9 module tests. These existing tests supply interval counts and miss the cumulative-counter integration. Current waker package roadmap due and MCP context independently confirmed T due, guard PENDING, no requirements, no prior Codex verdict, and Codex roadmap/acceptor role. Reviewed bounded Rust state, offline replay, live flag and metrics-only proposal consumers. Did not run the Linux daemon/XDP integration, full Cargo suites, Kani or mutation sweep on this macOS host. No claim of a block-authority defect; this challenge concerns recovery only.
