@@ -197,21 +197,17 @@ def _skip_cfg_item(code: str, j: int) -> int:
     n = len(code)
     while j < n:
         ch = code[j]
-        if not in_item and code[j:j + 2] == "#[":
+        if depth == 0 and not in_item and code[j:j + 2] == "#[":
             j = _skip_attr_brackets(code, j)
             continue
-        if ch in ")]}" and depth == 0:
-            return j                 # the end of what holds it: a field, an argument or an arm without a comma
-        if ch in "([{":
-            depth += 1
-            in_item = in_item or (ch == "{" and depth == 1)
-        elif ch in ")]}":
-            depth -= 1
-            if ch == "}" and depth == 0 and in_item:
-                return j + 1
-        elif ch == ";" and depth == 0:
-            return j + 1
+        change = (ch in "([{") - (ch in ")]}")
+        if depth == 0 and (change < 0 or ch == ";"):
+            return j + (ch == ";")   # a closer here ends what holds it: a field, an argument or an arm without a comma
+        depth += change
+        in_item = in_item or (ch == "{" and depth == 1)
         j += 1
+        if ch == "}" and depth == 0 and in_item:
+            return j
     return j
 
 
@@ -305,6 +301,32 @@ def discover_constants(root: pathlib.Path, problems: list[str]) -> tuple[Declare
     return non_test, all_consts, test_files
 
 
+def _after_attributes(code: str, i: int) -> int:
+    """The place after the attribute at `i` and those that follow it."""
+    end = _skip_attr_brackets(code, i)
+    while more := re.match(r"\s*#(?=\[)", code[end:]):
+        end = _skip_attr_brackets(code, end + more.end())
+    return end
+
+
+def _read_flag(source: str, code: str, start: int, at: tuple[str, str], flags: Declared, problems: list[str]) -> None:
+    """The flag whose attribute begins at `start`, into `flags`; or why it cannot be read, into `problems`."""
+    rel, where = at
+    end = _after_attributes(code, start)
+    field = _FLAG_FIELD_RE.match(code, end)
+    if not field:
+        problems.append(f"{where}: an #[arg] whose field cannot be read")
+    elif _NUMERIC_TYPE_RE.search(field.group(2)):
+        if re.search(r"\blong\s*=", code[start:end]):
+            problems.append(f"{where}: name the field as its flag; a numeric flag takes no `long = ...`")
+        # the default is in the attribute, at times as a string: read there, not in the blanked code
+        attrs = strip_comments_and_strings(source[start:end], preserve_strings=True)
+        _declare(flags, (rel, "--" + field.group(1).replace("_", "-")), attrs)
+    elif unknown := set(re.findall(r"\w+", field.group(2))) - _PLAIN_FLAG_TYPES:
+        problems.append(f"{where}: is {', '.join(sorted(unknown))} a number? Write the number's own type, or add "
+                        "the type to _PLAIN_FLAG_TYPES in scripts/check-numeric-contracts.py")
+
+
 def discover_flags(root: pathlib.Path, test_files: set[str], problems: list[str]) -> Declared:
     """`(rel_path, --flag)` of every clap argument whose type holds a number, with its attribute's
     text, where its default is.
@@ -320,22 +342,8 @@ def discover_flags(root: pathlib.Path, test_files: set[str], problems: list[str]
         source = path.read_text(encoding="utf-8")
         code = strip_cfg_test_items(strip_comments_and_strings(source))
         for m in re.finditer(r"#\[(?:arg|clap)\b", code):
-            end = _skip_attr_brackets(code, m.start())
-            while more := re.match(r"\s*#(?=\[)", code[end:]):
-                end = _skip_attr_brackets(code, end + more.end())
             where = f"{rel}:{code.count(chr(10), 0, m.start()) + 1}"
-            field = _FLAG_FIELD_RE.match(code, end)
-            if not field:
-                problems.append(f"{where}: an #[arg] whose field cannot be read")
-            elif _NUMERIC_TYPE_RE.search(field.group(2)):
-                if re.search(r"\blong\s*=", code[m.start():end]):
-                    problems.append(f"{where}: name the field as its flag; a numeric flag takes no `long = ...`")
-                # the default is in the attribute, at times as a string: read there, not in the blanked code
-                attrs = strip_comments_and_strings(source[m.start():end], preserve_strings=True)
-                _declare(flags, (rel, "--" + field.group(1).replace("_", "-")), attrs)
-            elif unknown := set(re.findall(r"\w+", field.group(2))) - _PLAIN_FLAG_TYPES:
-                problems.append(f"{where}: is {', '.join(sorted(unknown))} a number? Write the number's own type, or add "
-                                "the type to _PLAIN_FLAG_TYPES in scripts/check-numeric-contracts.py")
+            _read_flag(source, code, m.start(), (rel, where), flags, problems)
     return flags
 
 
@@ -359,7 +367,7 @@ def _without_attributes(code: str) -> str:
 
 def _number_aliases(codes: list[str]) -> set[str]:
     """Every name some `type` gives a scalar number, through other such names too."""
-    pairs = [m.groups() for c in codes for m in re.finditer(r"\btype\s+(\w+)\s*=\s*([^;]+);", c)]
+    pairs = [m.groups() for c in codes for m in re.finditer(r"\btype\s+(\w+)\s*=([^;]+);", c)]
     names: set[str] = set()
     while more := {n for n, t in pairs if n not in names and _is_number(t, names)}:
         names |= more
@@ -367,8 +375,29 @@ def _number_aliases(codes: list[str]) -> set[str]:
 
 
 def _is_number(declared: str, aliases: set[str]) -> bool:
-    bare = re.sub(r"\A(?:Option\s*<)?\s*(?:\w+::)*|\s*>?\s*\Z", "", declared.strip())
-    return _SCALAR_FIELD_RE.match(declared) is not None or bare in aliases or _SCALAR_FIELD_RE.match(bare) is not None
+    bare = "".join(declared.split()).removesuffix(",")
+    if bare.startswith("Option<"):
+        bare = bare[len("Option<"):].removesuffix(">")
+    return _SCALAR_FIELD_RE.match(bare) is not None or bare.split("::")[-1] in aliases
+
+
+def _read_numbers(code: str, start: int, where: str, aliases: set[str], problems: list[str]) -> list[str]:
+    """`Struct.field` of every number in the type whose derive begins at `start`; what has no such name is a problem."""
+    end = _after_attributes(code, start)
+    close = _skip_cfg_item(code, end)
+    item = re.match(r"\s*(?:pub(?:\([a-z]+\))?\s+)?struct\s+(\w+)\s*\{", code[end:])
+    if not item:
+        if _NUMERIC_TYPE_RE.search(code[end:close]):
+            problems.append(f"{where}: a number is read here by no field's name; give it a struct with named fields")
+        return []
+    names = []
+    for part in _fields(code[end + item.end():close - 1]):
+        field = _FLAG_FIELD_RE.match(" ".join(_without_attributes(part).split()))
+        if not field:
+            problems.append(f"{where}: a field of {item.group(1)} that cannot be read")
+        elif _is_number(field.group(2), aliases):
+            names.append(f"{item.group(1)}.{field.group(1)}")
+    return names
 
 
 def discover_settings(root: pathlib.Path, test_files: set[str], problems: list[str]) -> set[tuple[str, str]]:
@@ -391,22 +420,7 @@ def discover_settings(root: pathlib.Path, test_files: set[str], problems: list[s
             if "Deserialize" not in traits or "Serialize" in traits:
                 continue
             where = f"{rel}:{code.count(chr(10), 0, m.start()) + 1}"
-            end = m.end()
-            while more := re.match(r"\s*#(?=\[)", code[end:]):
-                end = _skip_attr_brackets(code, end + more.end())
-            item = re.match(r"\s*(?:pub(?:\([a-z]+\))?\s+)?struct\s+(\w+)\s*\{", code[end:])
-            if not item:
-                body = code[end:_skip_cfg_item(code, end)]
-                if _NUMERIC_TYPE_RE.search(body):
-                    problems.append(f"{where}: a number is read here by no field's name; give it a struct with named fields")
-                continue
-            close = _skip_cfg_item(code, end)
-            for part in _fields(code[end + item.end():close - 1]):
-                field = _FLAG_FIELD_RE.match(" ".join(_without_attributes(part).split()))
-                if not field:
-                    problems.append(f"{where}: a field of {item.group(1)} that cannot be read")
-                elif _is_number(field.group(2), aliases):
-                    settings.add((rel, f"{item.group(1)}.{field.group(1)}"))
+            settings.update((rel, name) for name in _read_numbers(code, m.start(), where, aliases, problems))
     return settings
 
 
