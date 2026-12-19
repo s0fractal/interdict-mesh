@@ -361,6 +361,17 @@
           "refs": [
             "ADR-0013"
           ]
+        },
+        {
+          "id": "NC-LISTED-BANS",
+          "unit": "targets",
+          "scope": "one LIST_BANS reply",
+          "source": "compile-time constant",
+          "promises": "a reply names at most this many operator bans, after the total number of them",
+          "not": "that every ban is named: past this the total in the reply is larger than its list",
+          "refs": [
+            "ADR-0013"
+          ]
         }
       ]
     },
@@ -670,12 +681,13 @@
           "id": "NC-BLOCK-TTL-MAX",
           "unit": "s",
           "scope": "every detector decision that expires: this node's own, and a peer's while it is enforced here",
-          "source": "the flag's default; for this node's own decisions a value below --block-ttl counts as --block-ttl",
+          "source": "the flag's default; a value below --block-ttl counts as --block-ttl, for this node's own decisions and for a peer's alike",
           "promises": "no expiring detector decision, escalated or with a duration its source named, is enforced here for longer",
           "not": "an end for --block, for operator bans, or for this node's own detector decisions under --block-ttl 0; and a new decision about the same target starts a new lifetime",
           "refs": [
             "detector_blocks_escalate_and_are_capped",
-            "a_source_duration_is_the_ttl_within_the_ceiling_and_adds_no_strike"
+            "a_source_duration_is_the_ttl_within_the_ceiling_and_adds_no_strike",
+            "the_peer_ttl_ceiling_is_raised_with_the_nodes_own"
           ]
         },
         {
@@ -688,6 +700,20 @@
           "refs": [
             "POLICY-L1",
             "a_target_that_becomes_protected_is_released_and_its_waiting_claims_stay_out"
+          ]
+        },
+        {
+          "id": "NC-SOURCE-MODES",
+          "unit": "sources",
+          "scope": "source names this node tells apart, each with its own mode (observe or drop)",
+          "source": "compile-time constant, equal to NC-SOURCE-LABELS (held equal at build)",
+          "promises": "a configuration or a reload that names more is refused whole and the modes in force stay; a name first seen in a signal takes a free place",
+          "not": "that every source gets its own mode: once the places are taken, a later name's reasons count as the default source's and follow --source-mode-default",
+          "refs": [
+            "ADR-0035",
+            "ADR-0037",
+            "source_names_are_bounded_and_later_ones_take_the_default_mode",
+            "a_source_modes_file_that_does_not_read_is_refused_whole"
           ]
         }
       ]
@@ -749,13 +775,14 @@
           "id": "NC-PEER-MAX-TTL",
           "unit": "s",
           "scope": "one claim of a peer, from the start of its enforcement here",
-          "source": "--block-ttl-max when --peer-max-ttl is not given; max_ttl_secs of a peer's envelope in the peers file sets that peer's own",
+          "source": "--block-ttl-max as it was given, not raised to --block-ttl, when --peer-max-ttl is not given; max_ttl_secs of a peer's envelope in the peers file sets that peer's own",
           "promises": "a peer's claim is enforced here for at most this long, whatever end it carries; 0 enforces none",
-          "not": "more than NC-BLOCK-TTL-MAX allows, which bounds it too; nor a bound on the peer making a new claim on the same target",
+          "not": "a lease past the node's ceiling: the smaller of the two holds, and that ceiling is never below --block-ttl (NC-BLOCK-TTL-MAX), so --block-ttl 900 --block-ttl-max 60 --peer-max-ttl 900 lets a peer's claim hold 900 s, not 60 s; nor a bound on the peer making a new claim on the same target",
           "refs": [
             "ADR-0007",
             "a_peers_envelope_bounds_what_it_can_block_here",
-            "the_special_values_of_the_policy_flags_are_the_ones_their_contracts_name"
+            "the_special_values_of_the_policy_flags_are_the_ones_their_contracts_name",
+            "the_peer_ttl_ceiling_is_raised_with_the_nodes_own"
           ]
         },
         {
@@ -1217,6 +1244,98 @@
           "not": "that nothing was lost while the node was away",
           "refs": [
             "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-CROWDSEC-OUTBOX",
+          "unit": "lines",
+          "scope": "signals the CrowdSec adapter holds for a node that has not answered",
+          "source": "compile-time constant",
+          "promises": "past this the oldest signal is dropped and counted, and the newer ones stay",
+          "not": "that no decision is lost in a long outage; the adapter's memory of it ends with its process",
+          "refs": [
+            "a_full_queue_drops_the_oldest_and_counts_it"
+          ]
+        },
+        {
+          "id": "NC-SURICATA-OUTBOX",
+          "unit": "lines",
+          "scope": "signals the Suricata adapter holds for a node that has not answered",
+          "source": "compile-time constant",
+          "promises": "past this the oldest signal is dropped and counted, and the newer ones stay",
+          "not": "that no alert is lost in a long outage; one older than --max-alert-age-secs is dropped sooner",
+          "refs": [
+            "a_full_queue_drops_the_oldest_and_counts_it"
+          ]
+        },
+        {
+          "id": "NC-SURICATA-COOLDOWNS",
+          "unit": "addresses",
+          "scope": "source addresses of the Suricata adapter in their --cooldown-secs",
+          "source": "compile-time constant",
+          "promises": "while this many are remembered, an alert about any other address is not signalled and is counted; no remembered one is forgotten to make room",
+          "not": "that every attacking address reaches the node: in an attack from more addresses than this the later ones wait for a place",
+          "refs": [
+            "SUR-G1",
+            "gate_cooldown_memory_has_a_hard_bound_without_eviction",
+            "gate_capacity_refusal_keeps_live_cooldowns_and_releases_only_expired_slots"
+          ]
+        },
+        {
+          "id": "NC-EVE-LINE-BYTES",
+          "unit": "bytes",
+          "scope": "one record of Suricata's EVE file, newline included",
+          "source": "compile-time constant",
+          "promises": "a longer record is skipped to its newline with a warning, and the next one is read",
+          "not": "that a skipped record held no alert",
+          "refs": [
+            "the_eve_line_limit_includes_the_newline",
+            "an_unterminated_oversized_line_has_bounded_work_and_does_not_leak_its_tail"
+          ]
+        },
+        {
+          "id": "NC-TRAP-SUBMIT-QUEUE",
+          "unit": "lines",
+          "scope": "signals of the trap waiting for its delivery thread",
+          "source": "compile-time constant",
+          "promises": "a signal that finds the queue full is lost and counted, and no connection handler waits for room",
+          "not": "delivery: what leaves this queue waits in the trap's outbox (NC-TRAP-OUTBOX)",
+          "refs": [
+            "a_signal_past_the_submit_queue_is_refused_without_waiting"
+          ]
+        },
+        {
+          "id": "NC-TRAP-OUTBOX",
+          "unit": "lines",
+          "scope": "signals the trap holds for a node that has not answered",
+          "source": "compile-time constant",
+          "promises": "past this the oldest signal is dropped and counted, and the newer ones stay",
+          "not": "that no ban is lost in a long outage",
+          "refs": [
+            "a_full_queue_drops_the_oldest_and_counts_it"
+          ]
+        },
+        {
+          "id": "NC-TRAP-CONNECTIONS",
+          "unit": "connections",
+          "scope": "connections the trap serves at once, over all its ports",
+          "source": "compile-time constant",
+          "promises": "one more is closed at once, so a flood cannot exhaust the host's memory or file descriptors",
+          "not": "a ban for a connection closed this way: it makes no signal",
+          "refs": [
+            "TRAP-S1"
+          ]
+        },
+        {
+          "id": "NC-TRAP-SESSION",
+          "unit": "s",
+          "scope": "one connection of the trap",
+          "source": "compile-time constant",
+          "promises": "a connection gives its place back by then, however slowly the client reads or writes",
+          "not": "a minimum: most sessions end with the client",
+          "refs": [
+            "TRAP-S1",
+            "a_trickling_client_cannot_hold_a_trap_slot_past_the_session_deadline"
           ]
         }
       ]

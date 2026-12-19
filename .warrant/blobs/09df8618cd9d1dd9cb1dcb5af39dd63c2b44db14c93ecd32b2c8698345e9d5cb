@@ -1,0 +1,59 @@
+Codex roadmap verdict at M d9aa20344090490542332183c934b12b0f66b3fb
+D 27722d4305b68d3790b5c59d568dd8c3ba15fbe75963167ec5953df00f3790d7
+T 9d06d859eb7ccb3eec33546143b40b3a58160d8d5ed05d369a6a938f0418009d
+
+G5 is not complete for two bounded reasons.
+
+1. A critical source-mode bound remains only an exemption. orchestrator/src/block_table.rs:64 declares MAX_SOURCE_NAMES=16. set_source_modes at :897-905 refuses more named modes, with nothing changed; source_index at :1017-1033 sends later dynamic sources to DEFAULT_SOURCE and its default mode. This bounds the ability to distinguish a source for observe/drop policy, not merely a numeric identifier's representation. docs/numeric-contract-exemptions.json exempts it as protocol-format ('Maximum source name registrations mapped into fixed u8 source ids'). There is no contract naming this constant or describing these admission/default-mode consequences. NC-SOURCE-LABELS contracts detections::MAX_SOURCES and describes metric labels, not source-mode admission or enforcement; equal counts do not establish the same fact. Existing test source_names_are_bounded_and_later_ones_take_the_default_mode at block_table.rs:8351 documents the concrete boundary. Give the source-mode bound its numeric contract (or explicitly include these semantics in an appropriate contract), with its generated value and witness.
+
+2. The peer TTL ceiling's special case is misstated. docs/numeric-contracts.json:670-675 (NC-BLOCK-TTL-MAX) scopes the ceiling to own and peer detector decisions but describes raising a ceiling below --block-ttl only for this node's own decisions. NC-PEER-MAX-TTL at :749-758 says NC-BLOCK-TTL-MAX also bounds a peer's claim. The global TtlPolicy actually uses max(block_ttl_max,block_ttl) at main.rs:1541-1544, and adoption uses min(self.policy.max,envelope.max_ttl) at block_table.rs:2471-2475. With --block-ttl 900 --block-ttl-max 60 --peer-max-ttl 900, a fresh peer claim lasting 3600 s gets a 900 s lease, not the 60 s peer ceiling the text describes. The same applies to an explicit per-peer max_ttl_secs=900 override. The contract must state the effective ceiling for peers too, and test that configuration. This finding concerns an inaccurate numeric contract; it does not assert that the intended runtime policy should be changed.
+
+Validation: roadmap due and MCP context confirmed D/T, pending guard, no requirements, at exact M; origin is s0fractal/interdict-mesh. The referenced 199220f65239... is a prior challenge record, not a Git commit. check-numeric-contracts.py passes: 206 constants (80 contracted,126 exempted),28 numeric flags (18 contracted,10 exempted),8 numeric settings (2 contracted,6 exempted). All 22 Python checker tests pass. Full Rust/orchestrator execution was unavailable: macOS host, sokol-lab VM broken and SSH refused. No CI or full Rust-suite pass is claimed.
+
+F1 below extracts the production policy initializer and lease-cap expression, compiles them with the actual common/src/lease.rs helper using rustc 1.100.0-nightly, and asserts the described raw peer ceiling. It fails on its assertion: peer lease=900s, raw max=60s. This is an arithmetic/wiring reproducer, not a live-node or kernel test. Stubs supply the configuration, envelope and fresh lease map; source-mode omission was established by reading and its existing named test, not by executing that Rust test here.
+
+Reproduce from M's repository root with Python 3 and rustc; adjust the work directory in the script if needed:
+
+import pathlib, re, subprocess, json
+root = pathlib.Path.cwd()
+work = pathlib.Path('/Users/s0fractal/.warrant/work/codex/9d06d859eb7c')
+main = (root/'orchestrator/src/main.rs').read_text()
+block = (root/'orchestrator/src/block_table.rs').read_text()
+# Extract the actual policy and lease-cap expressions, rather than restate their arithmetic.
+policy = re.search(r'let ttl_policy = (TtlPolicy \{.*?\n    \});', main, re.S).group(1)
+cap = re.search(r'let cap = (common::lease::cap\(.*?\n        \));', block, re.S).group(1)
+source = '''use std::time::Duration;
+mod common { #[path = "LEASE_PATH"] pub mod lease; }
+struct Args { block_ttl: u64, block_ttl_max: u64 }
+#[derive(Clone,Copy)] struct TtlPolicy { base: Duration, max: Duration }
+struct Envelope { max_ttl: Duration }
+struct Table { policy: TtlPolicy, lease_ends: std::collections::HashMap<u64,(u64,u64)> }
+fn ms(d: Duration) -> u64 { d.as_millis() as u64 }
+impl Table {
+ fn peer_end(&self, envelope: Envelope) -> u64 {
+  let now_ms = 0; let id = 1;
+  let cap = CAP_EXPR;
+  common::lease::until(Some(3_600_000), cap)
+ }
+}
+fn main() {
+ let args = Args { block_ttl: 900, block_ttl_max: 60 };
+ let ttl_policy = POLICY_EXPR;
+ let table = Table { policy: ttl_policy, lease_ends: Default::default() };
+ let end = table.peer_end(Envelope { max_ttl: Duration::from_secs(900) });
+ println!("--block-ttl=900 --block-ttl-max=60 --peer-max-ttl=900: peer lease={}s (policy base={}s)",end/1000,ttl_policy.base.as_secs());
+ assert!(end <= args.block_ttl_max * 1000, "FAIL F1: peer lease exceeds the raw --block-ttl-max that NC-PEER-MAX-TTL says bounds it");
+}
+'''.replace('LEASE_PATH',str(root/'common/src/lease.rs')).replace('POLICY_EXPR',policy).replace('CAP_EXPR',cap)
+rs = work/'ttl_contract.rs'; binary = work/'ttl_contract'
+rs.write_text(source)
+subprocess.run(['rustc','--edition=2021',str(rs),'-o',str(binary)],check=True)
+res=subprocess.run([str(binary)])
+assert res.returncode != 0, 'counterexample no longer reproduces'
+contracts = {c['id']:c for g in json.loads((root/'docs/numeric-contracts.json').read_text())['groups'] for c in g['contracts']}
+print('NC-PEER-MAX-TTL does not promise:',contracts['NC-PEER-MAX-TTL']['not'])
+print('NC-BLOCK-TTL-MAX source:',contracts['NC-BLOCK-TTL-MAX']['source'])
+
+Observed output:
+--block-ttl=900 --block-ttl-max=60 --peer-max-ttl=900: peer lease=900s (policy base=900s)
+FAIL F1: peer lease exceeds the raw --block-ttl-max that NC-PEER-MAX-TTL says bounds it

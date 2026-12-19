@@ -274,6 +274,25 @@ fn constants() -> Vec<(&'static str, &'static str, Value)> {
         nc!("NC-FLOWSPEC-CALL-TIMEOUT", crate::flowspec::CALL_TIMEOUT),
         nc!("NC-FLOWSPEC-RIB-BYTES", crate::flowspec::MAX_RIB_BYTES),
         nc!("NC-FLOWSPEC-SHUTDOWN", crate::flowspec::SHUTDOWN_BUDGET),
+        nc!("NC-SOURCE-MODES", crate::block_table::MAX_SOURCE_NAMES),
+        nc!("NC-LISTED-BANS", super::LIST_BANS_MAX),
+        nc!("NC-CROWDSEC-OUTBOX", orchestrator::limits::CROWDSEC_OUTBOX),
+        nc!("NC-SURICATA-OUTBOX", orchestrator::limits::SURICATA_OUTBOX),
+        nc!(
+            "NC-SURICATA-COOLDOWNS",
+            orchestrator::limits::SURICATA_COOLDOWNS
+        ),
+        nc!("NC-EVE-LINE-BYTES", orchestrator::limits::EVE_LINE_BYTES),
+        nc!(
+            "NC-TRAP-SUBMIT-QUEUE",
+            orchestrator::limits::TRAP_SUBMIT_QUEUE
+        ),
+        nc!("NC-TRAP-OUTBOX", orchestrator::limits::TRAP_OUTBOX),
+        nc!(
+            "NC-TRAP-CONNECTIONS",
+            orchestrator::limits::TRAP_CONNECTIONS
+        ),
+        nc!("NC-TRAP-SESSION", orchestrator::limits::TRAP_SESSION),
         nc!("NC-SIGNAL-BYTES", orchestrator::delivery::MAX_SIGNAL_BYTES),
         nc!("NC-ANSWER-BYTES", orchestrator::delivery::MAX_ANSWER_BYTES),
         nc!("NC-DIAL-BACKOFF-MIN", crate::p2p::DIAL_BACKOFF_MIN),
@@ -802,4 +821,77 @@ fn the_special_values_of_the_policy_flags_are_the_ones_their_contracts_name() {
         assert!(blockable(&[], pair) && !blockable(&[], wide));
         assert!(blockable(&[flag, "0"], wide));
     }
+}
+
+/// How long a table with `policy` enforces a peer's claim of an hour, the peer held to `envelope`.
+fn a_peers_lease_secs(
+    policy: crate::block_table::TtlPolicy,
+    envelope: crate::block_table::Envelope,
+) -> u64 {
+    use crate::block_table::{Adoption, BlockTable, ClaimKind, Quorum, TtlPolicy};
+    const T0: u64 = 1_000_000_000;
+    let hour = Duration::from_secs(3600);
+    let hour = TtlPolicy {
+        base: hour,
+        max: hour,
+    };
+    let target = "203.0.113.70/32".parse().unwrap();
+    let mut peer = BlockTable::with_lists(Lists, hour, 2);
+    let claim = peer
+        .add_local(target, ClaimKind::Detector, "test", T0)
+        .unwrap()
+        .claim;
+    let mut node = BlockTable::with_lists(Lists, policy, 1);
+    let one = Quorum {
+        k: 1,
+        wide_v4: 0,
+        wide_v6: 0,
+    };
+    node.configure_peers(envelope, Default::default(), one, T0);
+    assert_eq!(node.adopt(claim, true, T0), Adoption::Enforced);
+    (1..=3600)
+        .find(|s| {
+            node.tick(T0 + s * 1000);
+            !node.is_blocked(target)
+        })
+        .expect("the claim ends within its hour")
+}
+
+/// A kernel map that takes every entry.
+struct Lists;
+impl crate::block_table::Blocklist for Lists {
+    fn add(&mut self, _: ipnet::IpNet) -> Result<(), aya::maps::MapError> {
+        Ok(())
+    }
+    fn delete(&mut self, _: ipnet::IpNet) -> Result<(), aya::maps::MapError> {
+        Ok(())
+    }
+    fn hits(&self, _: ipnet::IpNet) -> Option<u64> {
+        Some(0)
+    }
+}
+
+/// Codex 2026-12-19 (f344f102): NC-BLOCK-TTL-MAX said a ceiling below --block-ttl is raised for
+/// this node's own decisions; the table raises it for a peer's claims too.
+#[test]
+fn the_peer_ttl_ceiling_is_raised_with_the_nodes_own() {
+    use clap::Parser;
+    let lease_secs = |flags: &[&str]| {
+        let args =
+            super::Args::try_parse_from(["interdictd"].iter().chain(flags).copied()).unwrap();
+        let policy = super::ttl_policy(&args);
+        a_peers_lease_secs(policy, super::PeerLimits::from_args(&args).default)
+    };
+    let low = ["--block-ttl", "900", "--block-ttl-max", "60"];
+    // Without --peer-max-ttl the peer's own bound is the 60 s as typed; it is the smaller.
+    assert_eq!(lease_secs(&low), 60);
+    // With one, the smaller of the two holds, and the node's ceiling counts as 900 s.
+    let with = |max| [&low[..], &["--peer-max-ttl", max]].concat();
+    assert_eq!(lease_secs(&with("900")), 900);
+    assert_eq!(lease_secs(&with("600")), 600);
+    assert_eq!(lease_secs(&with("3000")), 900);
+    // A ceiling above --block-ttl is taken as given.
+    let high = ["--block-ttl", "60", "--block-ttl-max", "300"];
+    let high = [&high[..], &["--peer-max-ttl", "3000"]].concat();
+    assert_eq!(lease_secs(&high), 300);
 }

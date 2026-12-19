@@ -45,6 +45,7 @@ use std::time::{Duration, Instant};
 use clap::Parser;
 
 use orchestrator::delivery;
+use orchestrator::limits::CROWDSEC_OUTBOX as OUTBOX_CAP;
 
 #[derive(Parser, Debug)]
 #[command(about = "Forward CrowdSec ban decisions to interdictd as block signals")]
@@ -283,9 +284,6 @@ fn poll(args: &Args, startup: bool) -> Result<String, String> {
         .into_string()
         .map_err(|e| e.to_string())
 }
-
-/// Decisions kept while the node cannot be reached.
-const OUTBOX_CAP: usize = 100_000;
 
 /// Sends what is queued at `pause` per signal; a decision leaves the queue only when the node
 /// has answered it. Returns on transport failure or active backoff so the main loop can poll

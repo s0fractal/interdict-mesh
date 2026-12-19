@@ -28,14 +28,14 @@ use tokio::sync::Semaphore;
 use tokio::time::{sleep, timeout, Duration};
 
 use orchestrator::delivery;
+use orchestrator::limits::{
+    TRAP_CONNECTIONS as MAX_CONCURRENT_CONNECTIONS, TRAP_OUTBOX as OUTBOX_CAP,
+    TRAP_SESSION as MAX_SESSION, TRAP_SUBMIT_QUEUE as SUBMIT_QUEUE,
+};
 
 fn ipc_socket_path() -> String {
     std::env::var("INTERDICT_IPC_SOCKET").unwrap_or_else(|_| "/run/interdict.sock".to_string())
 }
-
-/// Lines waiting for the delivery thread, and signals the node has not answered yet.
-const SUBMIT_QUEUE: usize = 1024;
-const OUTBOX_CAP: usize = 1024;
 
 /// The trap's only path to the node. Connection handlers hand lines to one thread that owns
 /// the IPC outbox (`delivery.rs`, ACK mode, as the Suricata and CrowdSec adapters use): a line
@@ -175,12 +175,6 @@ fn start_node_link(socket: PathBuf) {
 const DEFAULT_TRAP_PORTS: [u16; 6] = [22, 80, 443, 3306, 6379, 8443];
 // The XDP program always passes this port as the operator's real SSH (common::ADMIN_SSH_PORT).
 use common::ADMIN_SSH_PORT;
-const MAX_CONCURRENT_CONNECTIONS: usize = 256;
-
-/// No trap session holds one of those slots longer than this. A client trickling a byte per
-/// read (each read waits up to 8 s), or one that never reads a tarpit's writes, held its slot
-/// indefinitely, and the ban came only when the session ended.
-const MAX_SESSION: Duration = Duration::from_secs(300);
 
 pub struct TrapConfig {
     pub ports: Vec<u16>,
@@ -848,6 +842,17 @@ mod tests {
             reports
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_signal_past_the_submit_queue_is_refused_without_waiting() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(SUBMIT_QUEUE);
+        TEST_LINK.with(|l| *l.borrow_mut() = Some(tx));
+        for i in 0..SUBMIT_QUEUE {
+            assert!(submit(format!("line {i}")), "{i} fits");
+        }
+        assert!(!submit("one too many".into()));
+        assert_eq!(rx.try_iter().count(), SUBMIT_QUEUE);
     }
 
     #[test]

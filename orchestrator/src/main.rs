@@ -818,6 +818,15 @@ struct PeerLimits {
     quorum: Quorum,
 }
 
+/// The lifetimes the table runs with. A ceiling below --block-ttl is raised to it, for this
+/// node's own decisions and for what it enforces of a peer's.
+fn ttl_policy(args: &Args) -> TtlPolicy {
+    TtlPolicy {
+        base: Duration::from_secs(args.block_ttl),
+        max: Duration::from_secs(args.block_ttl_max.max(args.block_ttl)),
+    }
+}
+
 impl PeerLimits {
     fn from_args(args: &Args) -> Self {
         Self {
@@ -1415,13 +1424,14 @@ async fn main() -> Result<(), anyhow::Error> {
         keep: args.audit_keep,
     });
     let sntl_db = Arc::new(SentinelDb::init(&args.db_path, rotation)?);
+    let ttl_policy = ttl_policy(&args);
     // Opens this run in the audit log with what its decisions depend on (ADR-0016).
     sntl_db.append(
         replay::StartContext {
             build: env!("SOKOL_BUILD_ID").to_string(),
             node: args.node_id,
-            ttl_base_secs: args.block_ttl,
-            ttl_max_secs: args.block_ttl_max.max(args.block_ttl),
+            ttl_base_secs: ttl_policy.base.as_secs(),
+            ttl_max_secs: ttl_policy.max.as_secs(),
         }
         .record(),
     );
@@ -1538,10 +1548,6 @@ async fn main() -> Result<(), anyhow::Error> {
         .take_map("BLOCKLIST_V6")
         .ok_or_else(|| anyhow::anyhow!("BLOCKLIST_V6 missing"))?;
     let blocklist_v6_trie = LpmTrie::<MapData, [u8; 16], u32>::try_from(blocklist_v6_data)?;
-    let ttl_policy = TtlPolicy {
-        base: Duration::from_secs(args.block_ttl),
-        max: Duration::from_secs(args.block_ttl_max.max(args.block_ttl)),
-    };
     let block_hits = PerCpuArray::<MapData, u64>::try_from(
         bpf.take_map("BLOCK_HITS")
             .ok_or_else(|| anyhow::anyhow!("BLOCK_HITS missing"))?,
