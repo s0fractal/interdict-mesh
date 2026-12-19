@@ -2,7 +2,7 @@
 """Offline local load observer (G4 T4) and shadow telemetry-rate evaluator (G4 T5).
 
 Mirrors `common/src/load.rs` using exact integer/Decimal arithmetic and SHA-256 dataset
-provenance. Shadow-only: makes no block decision and changes no live parameter.
+provenance. The memory a replay takes does not depend on the length of its input. Shadow-only: makes no block decision and changes no live parameter.
 """
 import argparse
 import csv
@@ -15,6 +15,11 @@ import sys
 import tempfile
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+# What a replay holds does not grow with its input (T4: bounded state): the observer keeps its counters and the first
+# MAX_TRANSITIONS regime changes and counts the rest, and each file is read one line at a time.
+MAX_TRANSITIONS = 1024                       # the recorded runs hold at most 266
+MAX_LINE_BYTES = 64 * 1024
+MAX_VALUE = 2**64 - 1                        # what `common/src/load.rs` holds in a u64
 REGIME_ORDER = {"CALM": 0, "ELEVATED": 1, "OVERLOADED": 2, "BUDGET_EXCEEDED": 3}
 
 
@@ -86,7 +91,8 @@ def raw_regime(cfg: LoadConfig, sample: LoadSample) -> str:
 
 
 class LoadObserver:
-    """Fixed-state offline mirror of `common::load::LoadObserver`."""
+    """Offline mirror of `common::load::LoadObserver`: counters, and the first MAX_TRANSITIONS regime changes with the
+    number of all of them."""
 
     def __init__(self, cfg: LoadConfig):
         if not cfg.valid():
@@ -102,6 +108,7 @@ class LoadObserver:
         self.burst_entries = 0
         self.recoveries = 0
         self.transitions = []
+        self.transitions_total = 0
 
     def _escalate(self, raw: str) -> None:
         self.calm_streak = 0
@@ -143,7 +150,9 @@ class LoadObserver:
         else:
             self._recover(raw)
         if self.regime != prev:
-            self.transitions.append({"sample": self.samples_seen, "from": prev, "to": self.regime})
+            self.transitions_total += 1
+            if len(self.transitions) < MAX_TRANSITIONS:
+                self.transitions.append({"sample": self.samples_seen, "from": prev, "to": self.regime})
         return self.regime
 
 
@@ -202,14 +211,15 @@ def evaluate_shadow_candidate(
     return "SHADOW_HOLD_BETTER"
 
 
+def _dec_int(val: str, scale: int = 1) -> int:
+    d = Decimal((val or "0").strip())
+    if not d.is_finite() or d > MAX_VALUE // scale:
+        raise ValueError(f"Value out of range: {val[:40]!r}")
+    return int((d * scale).to_integral_value()) if d > 0 else 0      # -1e999999 is 0 before it is an integer
+
+
 def _dec_us(val: str) -> int:
-    text = (val or "0").strip()
-    return max(0, int((Decimal(text) * 1_000_000).to_integral_value()))
-
-
-def _dec_int(val: str) -> int:
-    text = (val or "0").strip()
-    return max(0, int(Decimal(text).to_integral_value()))
+    return _dec_int(val, 1_000_000)
 
 
 def _resolve_safe_path(raw: Path, allowed_roots: tuple[Path, ...] | None = None) -> Path:
@@ -224,13 +234,36 @@ def _resolve_safe_path(raw: Path, allowed_roots: tuple[Path, ...] | None = None)
     return resolved
 
 
-def _load_counters(path: Path, allowed_roots: tuple[Path, ...] | None = None) -> list[tuple[int, int]]:
-    safe_path = _resolve_safe_path(path, allowed_roots)
-    rows = []
-    with safe_path.open(newline="", encoding="utf-8") as f:
-        for row in csv.DictReader(f):
-            rows.append((_dec_us(row.get("t_s", "0")), _dec_int(row.get("dropped_urgent", "0"))))
-    return sorted(rows)
+def _rows(path: Path, digest=None):
+    """Each row of a CSV as {column: text}, one line held at a time; `digest` takes the same bytes. A line longer than
+    MAX_LINE_BYTES, and a row that goes on past its line, are refused."""
+    header = None
+    with path.open("rb") as f:
+        while line := f.readline(MAX_LINE_BYTES + 1):
+            if len(line) > MAX_LINE_BYTES:
+                raise ValueError(f"Line longer than {MAX_LINE_BYTES} bytes: {path}")
+            if digest is not None:
+                digest.update(line)
+            try:
+                cells = next(csv.reader([line.decode("utf-8")], strict=True))
+            except csv.Error as e:
+                raise ValueError(f"Not one CSV row in a line: {path}: {e}") from None
+            if header is None:
+                header = cells
+            elif cells:
+                yield dict(zip(header, cells))
+
+
+def _counters(path: Path, allowed_roots: tuple[Path, ...] | None = None):
+    """(time, dropped urgent events so far) of each row, in the order of time the recorder wrote them: another order is
+    refused, since sorting would hold the whole file."""
+    last = 0
+    for row in _rows(_resolve_safe_path(path, allowed_roots)):
+        t_us = _dec_us(row.get("t_s", "0"))
+        if t_us < last:
+            raise ValueError(f"Counters are not in order of time: {path}")
+        last = t_us
+        yield t_us, _dec_int(row.get("dropped_urgent", "0"))
 
 
 def replay_csv(
@@ -240,28 +273,24 @@ def replay_csv(
     allowed_roots: tuple[Path, ...] | None = None,
 ) -> dict:
     safe_samples = _resolve_safe_path(samples_path, allowed_roots)
-    raw_bytes = safe_samples.read_bytes()
-    dataset_sha = hashlib.sha256(raw_bytes).hexdigest()
-    counters = _load_counters(counters_path, allowed_roots) if counters_path else []
-    c_idx = 0
+    digest = hashlib.sha256()
+    counters = _counters(counters_path, allowed_roots) if counters_path else iter(())
+    ahead = next(counters, None)
     prev_dropped = 0
     obs = LoadObserver(cfg)
-    with safe_samples.open(newline="", encoding="utf-8") as f:
-        for row in csv.DictReader(f):
-            t_us = _dec_us(row.get("t_s", "0"))
-            dropped_delta = 0
-            while c_idx < len(counters) and counters[c_idx][0] <= t_us:
-                cur_d = counters[c_idx][1]
-                if cur_d > prev_dropped:
-                    dropped_delta += cur_d - prev_dropped
-                prev_dropped = cur_d
-                c_idx += 1
-            tick_us = _dec_us(row.get("interdict_tick_seconds", "0"))
-            pending = _dec_int(row.get("interdict_blocks_pending", "0"))
-            rss_kb = _dec_int(row.get("rss_kb", "0"))
-            obs.observe(LoadSample(tick_us=tick_us, pending_blocks=pending, rss_kb=rss_kb, dropped_urgent=dropped_delta))
+    for row in _rows(safe_samples, digest):
+        t_us = _dec_us(row.get("t_s", "0"))
+        dropped_delta = 0
+        while ahead is not None and ahead[0] <= t_us:
+            dropped_delta += max(0, ahead[1] - prev_dropped)
+            prev_dropped = ahead[1]
+            ahead = next(counters, None)
+        tick_us = _dec_us(row.get("interdict_tick_seconds", "0"))
+        pending = _dec_int(row.get("interdict_blocks_pending", "0"))
+        rss_kb = _dec_int(row.get("rss_kb", "0"))
+        obs.observe(LoadSample(tick_us=tick_us, pending_blocks=pending, rss_kb=rss_kb, dropped_urgent=dropped_delta))
     return {
-        "dataset_sha256": dataset_sha,
+        "dataset_sha256": digest.hexdigest(),
         "samples": obs.samples_seen,
         "peak_tick_us": obs.peak_tick_us,
         "total_tick_us": obs.total_tick_us,
@@ -271,6 +300,7 @@ def replay_csv(
         "final_regime": obs.regime,
         "recovered_without_restart": obs.regime != "BUDGET_EXCEEDED" and obs.samples_seen > 0,
         "transitions": obs.transitions,
+        "transitions_total": obs.transitions_total,
     }
 
 
