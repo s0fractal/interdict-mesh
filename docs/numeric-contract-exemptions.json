@@ -1,6 +1,6 @@
 {
   "format": "interdict.numeric-contract-exemptions@1",
-  "about": "Explicitly exempted non-test scalar numeric and Duration constants in common/src and orchestrator/src, and command-line flags that take a number (flag_exemptions), and numbers read from a file the node never writes (setting_exemptions; a per-peer-override names the contract of the bound it sets), not contracted in docs/numeric-contracts.json (obligation 7a1a6196). `value` is the number as the code declares it, for a flag its attribute: one changed in the code alone is refused, and the listing at the end of docs/NUMERIC-CONTRACTS.md shows it. Enforced together with nc!, flag! and setting! by scripts/check-numeric-contracts.py.",
+  "about": "Explicitly exempted non-test constants and statics of any type but words in common/src and orchestrator/src, and command-line flags that take a number (flag_exemptions), and numbers read from a file the node never writes (setting_exemptions; a per-peer-override names the contract of the bound it sets), not contracted in docs/numeric-contracts.json (obligation 7a1a6196). `value` is what the code declares, for a flag its attribute: one changed in the code alone is refused, and the listing at the end of docs/NUMERIC-CONTRACTS.md shows it. Enforced together with nc!, flag! and setting! by scripts/check-numeric-contracts.py.",
   "exemptions": [
     {
       "path": "common/src/audit_log.rs",
@@ -25,10 +25,31 @@
     },
     {
       "path": "common/src/audit_log.rs",
+      "const": "MAGIC",
+      "value": "*b\"SAL2\"",
+      "category": "protocol-format",
+      "reason": "The bytes that begin an audit record"
+    },
+    {
+      "path": "common/src/audit_log.rs",
       "const": "SEGMENT_HEADER_LEN",
       "value": "4 + 8 + CHAIN_LEN",
       "category": "protocol-format",
       "reason": "Fixed audit segment header width (magic + seq + prev-chain digest)"
+    },
+    {
+      "path": "common/src/audit_log.rs",
+      "const": "SEGMENT_MAGIC",
+      "value": "*b\"SALS\"",
+      "category": "protocol-format",
+      "reason": "The bytes that begin an audit log segment"
+    },
+    {
+      "path": "common/src/audit_record.rs",
+      "const": "ALL",
+      "value": "&[$(Kind::$kind),*]",
+      "category": "identifier",
+      "reason": "Every kind of audit record, as the macro lists them; not a bound"
     },
     {
       "path": "common/src/canonical.rs",
@@ -255,6 +276,13 @@
       "reason": "XDP drop reason discriminator code"
     },
     {
+      "path": "common/src/lib.rs",
+      "const": "ZERO",
+      "value": "Self { rx_packets: 0, rx_bytes: 0, dropped_packets: 0, drops_by_reason: [0; DROP_REASON_SLOTS], events_suppressed: 0, event_window_start_ns: 0, events_in_window: 0, events_lost: 0, observed_packets: 0, observed_by_reason: [0; DROP_REASON_SLOTS], }",
+      "category": "runtime-state",
+      "reason": "The counters of a packet-statistics slot before its first packet"
+    },
+    {
       "path": "common/src/load.rs",
       "const": "MAX_TELEMETRY_INTERVAL_MS",
       "value": "PEER_SILENCE_MS / 2 - REPORT_TICK_MS",
@@ -281,6 +309,13 @@
       "value": "3 + 1 + 8 + 8 + 8 + 4",
       "category": "protocol-format",
       "reason": "Fixed P2P wire envelope header byte length"
+    },
+    {
+      "path": "common/src/wire.rs",
+      "const": "MAGIC",
+      "value": "b\"SKM\"",
+      "category": "protocol-format",
+      "reason": "The bytes that begin a mesh frame"
     },
     {
       "path": "common/src/wire.rs",
@@ -480,6 +515,13 @@
     },
     {
       "path": "orchestrator/src/bin/trident_trap.rs",
+      "const": "DEFAULT_TRAP_PORTS",
+      "value": "[22, 80, 443, 3306, 6379, 8443]",
+      "category": "adapter-local",
+      "reason": "The ports the trap listens on when none are given; which ports, not how many"
+    },
+    {
+      "path": "orchestrator/src/bin/trident_trap.rs",
       "const": "MAX_CONCURRENT_CONNECTIONS",
       "value": "256",
       "category": "adapter-local",
@@ -491,6 +533,13 @@
       "value": "Duration::from_secs(300)",
       "category": "adapter-local",
       "reason": "Trident TCP trap maximum lifetime per decoy session"
+    },
+    {
+      "path": "orchestrator/src/bin/trident_trap.rs",
+      "const": "NODE",
+      "value": "OnceLock::new()",
+      "category": "runtime-state",
+      "reason": "The trap's link to its node, set once at start"
     },
     {
       "path": "orchestrator/src/bin/trident_trap.rs",
@@ -508,6 +557,13 @@
     },
     {
       "path": "orchestrator/src/block_table.rs",
+      "const": "ANCHOR",
+      "value": "std::sync::OnceLock::new()",
+      "category": "runtime-state",
+      "reason": "The instant the node's monotonic clock counts from"
+    },
+    {
+      "path": "orchestrator/src/block_table.rs",
       "const": "DEFAULT_SOURCE",
       "value": "u8::MAX",
       "category": "bit-layout",
@@ -519,6 +575,13 @@
       "value": "16",
       "category": "protocol-format",
       "reason": "Maximum source name registrations mapped into fixed u8 source ids"
+    },
+    {
+      "path": "orchestrator/src/block_table.rs",
+      "const": "OFF",
+      "value": "Quorum { k: 1, wide_v4: 0, wide_v6: 0, }",
+      "category": "internal-heuristic",
+      "reason": "The quorum rule switched off: one witness is enough; --quorum sets the rule in force"
     },
     {
       "path": "orchestrator/src/block_table.rs",
@@ -540,6 +603,20 @@
       "value": "Duration::from_millis(100)",
       "category": "adapter-local",
       "reason": "Non-blocking IPC read poll interval while awaiting answer line"
+    },
+    {
+      "path": "orchestrator/src/detections.rs",
+      "const": "DETECTIONS",
+      "value": "Mutex::new(Detections { sources: Vec::new(), other: [0; RESULTS.len()], })",
+      "category": "runtime-state",
+      "reason": "Detection counters, empty at start"
+    },
+    {
+      "path": "orchestrator/src/detections.rs",
+      "const": "PEER_CLAIMS",
+      "value": "Mutex::new(PeerClaims { issuers: Vec::new(), other: [0; PEER_RESULTS.len()], })",
+      "category": "runtime-state",
+      "reason": "Peer claim counters, empty at start"
     },
     {
       "path": "orchestrator/src/flowspec.rs",
@@ -570,6 +647,27 @@
       "reason": "Bounded error diagnostic excerpt from gobgp stderr"
     },
     {
+      "path": "orchestrator/src/heap_count.rs",
+      "const": "LIVE",
+      "value": "const { Cell::new(0) }",
+      "category": "runtime-state",
+      "reason": "Live heap bytes of one thread, zero at start"
+    },
+    {
+      "path": "orchestrator/src/kernel_events.rs",
+      "const": "MALFORMED",
+      "value": "AtomicU64::new(0)",
+      "category": "runtime-state",
+      "reason": "Malformed kernel events counted so far"
+    },
+    {
+      "path": "orchestrator/src/main.rs",
+      "const": "INSERT_FAILED",
+      "value": "log_gate::LogGate::new(10_000)",
+      "category": "cli-display",
+      "reason": "At most one log line in 10 s about failed kernel inserts; the rest are counted in it"
+    },
+    {
       "path": "orchestrator/src/main.rs",
       "const": "LIST_BANS_MAX",
       "value": "4096",
@@ -585,10 +683,31 @@
     },
     {
       "path": "orchestrator/src/main.rs",
+      "const": "REFUSED",
+      "value": "log_gate::LogGate::new(10_000)",
+      "category": "cli-display",
+      "reason": "At most one log line in 10 s about refused detections; the rest are counted in it"
+    },
+    {
+      "path": "orchestrator/src/main.rs",
+      "const": "REPLAY_FLOORS",
+      "value": "std::sync::OnceLock::new()",
+      "category": "runtime-state",
+      "reason": "The node's replay floors, set once at start"
+    },
+    {
+      "path": "orchestrator/src/main.rs",
       "const": "TELEMETRY_INTERVAL",
       "value": "Duration::from_millis(common::load::TELEMETRY_INTERVAL_MS)",
       "category": "internal-heuristic",
       "reason": "Periodic telemetry summary broadcast interval"
+    },
+    {
+      "path": "orchestrator/src/mesh_dispatch.rs",
+      "const": "REFUSED",
+      "value": "LogGate::new(10_000)",
+      "category": "cli-display",
+      "reason": "At most one log line in 10 s about refused mesh blocks; the rest are counted in it"
     },
     {
       "path": "orchestrator/src/mesh_sync.rs",
@@ -606,10 +725,24 @@
     },
     {
       "path": "orchestrator/src/p2p.rs",
+      "const": "KEY_FILE_MAGIC",
+      "value": "b\"SKK2\"",
+      "category": "protocol-format",
+      "reason": "The bytes that begin a node's key file"
+    },
+    {
+      "path": "orchestrator/src/p2p.rs",
       "const": "LEGACY_KEY_FILE_LEN",
       "value": "1952 + 4000",
       "category": "protocol-format",
       "reason": "Exact byte length of legacy Dilithium3 keypair file rejected on load"
+    },
+    {
+      "path": "orchestrator/src/p2p.rs",
+      "const": "NEXT_CONNECTION_ID",
+      "value": "std::sync::atomic::AtomicU64::new(1)",
+      "category": "runtime-state",
+      "reason": "The next connection's number, counted from 1"
     },
     {
       "path": "orchestrator/src/p2p.rs",
@@ -624,6 +757,13 @@
       "value": "common::replay::REPLAY_WINDOW_MS",
       "category": "internal-heuristic",
       "reason": "Local alias of contracted common::replay::REPLAY_WINDOW_MS (NC-REPLAY-WINDOW)"
+    },
+    {
+      "path": "orchestrator/src/p2p.rs",
+      "const": "SIGNATURE_CONTEXT",
+      "value": "b\"sokol-mesh-envelope\"",
+      "category": "protocol-format",
+      "reason": "The bytes signed before each mesh message, which keep its signature from serving elsewhere"
     },
     {
       "path": "orchestrator/src/p2p.rs",

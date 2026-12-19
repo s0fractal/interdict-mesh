@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Check G5 bound coverage across common/src and orchestrator/src (obligation 7a1a6196).
 
-Every non-test scalar numeric or Duration `const` declared under `common/src/` or
-`orchestrator/src/`, every command-line flag there that takes a number, and every number read from a
+Every non-test `const` and `static` declared under `common/src/` or `orchestrator/src/` whose type is
+more than words (`&str`, arrays of it, `()`), every command-line flag there that takes a number, and every number read from a
 file the node never writes (a setting: the peers file), must either be contracted in `orchestrator/src/numeric_contracts_tests.rs`
 (with a matching entry in `docs/numeric-contracts.json`) or explicitly exempted in
 `docs/numeric-contract-exemptions.json`, which carries the number as the code declares it
@@ -26,13 +26,6 @@ CONTRACTS_JSON_REL = "docs/numeric-contracts.json"
 EXEMPTIONS_JSON_REL = "docs/numeric-contract-exemptions.json"
 NODE_REL = "orchestrator/src/main.rs"
 
-SCALAR_TYPES = frozenset({
-    "usize", "u8", "u16", "u32", "u64", "u128",
-    "isize", "i8", "i16", "i32", "i64", "i128",
-    "f32", "f64",
-    "Duration", "std::time::Duration", "core::time::Duration",
-})
-
 OVERRIDE = "per-peer-override"  # a setting of a bound another entry contracts, which `contract` names
 
 VALID_CATEGORIES = frozenset({
@@ -44,13 +37,20 @@ VALID_CATEGORIES = frozenset({
     "adapter-local",
     "internal-heuristic",
     "identifier",
+    "runtime-state",
     OVERRIDE,
 })
 
 _CFG_ATTR_RE = re.compile(r"#\[[ \t]*cfg[ \t]*\(([^)]*)\)[ \t]*\]")
 _CFG_TOKEN_RE = re.compile(r"\b(?:test|kani)\b")
-_CONST_RE = re.compile(r"\bconst[ \t]+([A-Z][A-Z0-9_]*)[ \t]*:[ \t]*([A-Za-z0-9_:]+)[ \t]*=")
+_ITEM_RE = re.compile(r"\b(?:const|static)\s+(?:mut\s+)?(?:r#)?([A-Za-z]\w*|_\w+)\s*:(?!:)")  # `const _` names nothing
+_MACRO_ITEM_RE = re.compile(r"\b(?:const|static)\s+(?:mut\s+)?\$")
+_TEXT_RE = re.compile(r"\(\)|str|\[str(?:;.*)?\]", re.DOTALL)
 _NUMERIC_TYPE_RE = re.compile(r"\b(?:[ui](?:8|16|32|64|128|size)|f32|f64|NonZero\w*|Duration)\b")
+# What a flag may take besides a number. A type outside this list is a problem: an alias or a wrapper of a number
+# would not read as one.
+_PLAIN_FLAG_TYPES = frozenset({"Option", "Vec", "String", "bool", "std", "path", "PathBuf", "net", "SocketAddr",
+                               "Enforce", "defense", "StormMode", "XdpMode"})
 _FLAG_FIELD_RE = re.compile(r"\s*(?:pub(?:\([a-z]+\))?\s+)?([a-z_][a-z0-9_]*)\s*:\s*([^\n]+)")
 _FLAG_RE = re.compile(r'flag!\([ \t\r\n]*"([^"]+)"[ \t\r\n]*,[ \t\r\n]*args[ \t\r\n]*\.[ \t\r\n]*([a-z_0-9]+)')
 _SETTING_RE = re.compile(r'setting!\([ \t\r\n]*"([^"]+)"[ \t\r\n]*,[ \t\r\n]*([A-Za-z0-9_]+)[ \t\r\n]*\.[ \t\r\n]*([a-z_0-9]+)')
@@ -154,16 +154,15 @@ def _lex_step(src: str, i: int, preserve_strings: bool) -> tuple[int, str]:
     if src[i:i + 2] == "/*":
         pos, chunk = _skip_block_comment(src, i)
         return pos, "".join(chunk)
-    if not preserve_strings:
-        matched, nxt, raw = _skip_raw_string(src, i)
-        if matched:
-            return nxt, raw
+    matched, nxt, blank = _skip_raw_string(src, i)
+    if not matched:
         if src[i] == '"' or src[i:i + 2] == 'b"':
-            return _skip_quoted_string(src, i)
-        matched_c, nxt_c, char_blank = _skip_char_literal(src, i)
-        if matched_c:
-            return nxt_c, char_blank
-    return i + 1, src[i]
+            nxt, blank = _skip_quoted_string(src, i)
+        else:
+            matched, nxt, blank = _skip_char_literal(src, i)
+            if not matched:
+                return i + 1, src[i]
+    return nxt, src[i:nxt] if preserve_strings else blank
 
 
 def strip_comments_and_strings(src: str, preserve_strings: bool = False) -> str:
@@ -201,12 +200,14 @@ def _skip_cfg_item(code: str, j: int) -> int:
         if not in_item and code[j:j + 2] == "#[":
             j = _skip_attr_brackets(code, j)
             continue
-        if ch == "{":
+        if ch in ")]}" and depth == 0:
+            return j                 # the end of what holds it: a field, an argument or an arm without a comma
+        if ch in "([{":
             depth += 1
-            in_item = True
-        elif ch == "}":
+            in_item = in_item or (ch == "{" and depth == 1)
+        elif ch in ")]}":
             depth -= 1
-            if depth == 0 and in_item:
+            if ch == "}" and depth == 0 and in_item:
                 return j + 1
         elif ch == ";" and depth == 0:
             return j + 1
@@ -241,31 +242,70 @@ def _declare(target: Declared, key: tuple[str, str], text: str) -> None:
     target[key] = f"{target[key]}; {text}" if key in target else text
 
 
-def _extract_consts(code: str, rel: str, target: Declared) -> None:
-    for m in _CONST_RE.finditer(code):
-        if m.group(2) in SCALAR_TYPES:
-            _declare(target, (rel, m.group(1)), code[m.end():code.find(";", m.end())])
+def _until(code: str, i: int, stops: str, angles: bool) -> int:
+    """Where the first of `stops` stands outside every bracket, or what closes the surrounding one."""
+    opens, closes = ("([{<", ")]}>") if angles else ("([{", ")]}")
+    depth = 0
+    while i < len(code):
+        ch = code[i]
+        if angles and code[i:i + 2] == "->":
+            i += 2
+            continue
+        if depth == 0 and (ch in stops or ch in closes):
+            return i
+        depth += (ch in opens) - (ch in closes)
+        i += 1
+    return i
 
 
-def discover_constants(root: pathlib.Path) -> tuple[Declared, Declared]:
-    """Return `(non_test_consts, all_consts)`, each constant with its declared value."""
+def _is_text(declared: str) -> bool:
+    """A type of words alone, or `()`: the one kind of constant that bounds nothing."""
+    return _TEXT_RE.fullmatch(re.sub(r"'\w+|&|\bmut\b|\s", "", declared)) is not None
+
+
+def _extract_consts(code: str, text: str, rel: str, target: Declared) -> None:
+    """Every `const` and `static` with a value, whatever its type but words. A type is not judged by its name: an
+    alias, a path, a line break or a struct kept a bound out of the list before (Codex on 603e06de64d7). `code` finds it, `text`, with its strings, says it."""
+    for m in _ITEM_RE.finditer(code):
+        eq = _until(code, m.end(), "=;,", angles=True)
+        if code[eq:eq + 1] == "=" and not _is_text(code[m.end():eq]):
+            _declare(target, (rel, m.group(1)), text[eq + 1:_until(code, eq + 1, ";", angles=False)])
+
+
+def _test_files(sources: dict[str, str]) -> set[str]:
+    """The `*_tests.rs` files every `mod` of which stands under `#[cfg(test)]`; the name alone excuses nothing."""
+    built = {c: strip_cfg_test_items(c) for c in sources.values()}
+    out = set()
+    for rel in sources:
+        if rel.endswith("_tests.rs"):
+            mod = re.compile(rf"\bmod\s+{pathlib.PurePath(rel).stem}\s*;")
+            if any(mod.search(c) for c in built) and not any(mod.search(c) for c in built.values()):
+                out.add(rel)
+    return out
+
+
+def discover_constants(root: pathlib.Path, problems: list[str]) -> tuple[Declared, Declared, set[str]]:
+    """Return `(non_test_consts, all_consts, test_files)`, each constant with its declared value."""
+    texts = {path.relative_to(root).as_posix(): path.read_text(encoding="utf-8")
+             for base in SCAN_ROOTS for path in sorted((root / base).rglob("*.rs"))}
+    sources = {rel: strip_comments_and_strings(text) for rel, text in texts.items()}
+    test_files = _test_files(sources)
     non_test: Declared = {}
     all_consts: Declared = {}
-    for base in SCAN_ROOTS:
-        base_dir = root / base
-        if not base_dir.is_dir():
+    for rel, code in sources.items():
+        if rel in test_files:
             continue
-        for path in sorted(base_dir.rglob("*.rs")):
-            rel = path.relative_to(root).as_posix()
-            if rel.endswith("_tests.rs"):
-                continue
-            code = strip_comments_and_strings(path.read_text(encoding="utf-8"))
-            _extract_consts(code, rel, all_consts)
-            _extract_consts(strip_cfg_test_items(code), rel, non_test)
-    return non_test, all_consts
+        built = strip_cfg_test_items(code)
+        text = strip_comments_and_strings(texts[rel], preserve_strings=True)
+        _extract_consts(code, text, rel, all_consts)
+        _extract_consts(built, text, rel, non_test)
+        for m in _MACRO_ITEM_RE.finditer(built):
+            problems.append(f"{rel}:{code.count(chr(10), 0, m.start()) + 1}: a macro that names constants; write them out, "
+                            "so that each is contracted or exempted")
+    return non_test, all_consts, test_files
 
 
-def discover_flags(root: pathlib.Path, problems: list[str]) -> Declared:
+def discover_flags(root: pathlib.Path, test_files: set[str], problems: list[str]) -> Declared:
     """`(rel_path, --flag)` of every clap argument whose type holds a number, with its attribute's
     text, where its default is.
 
@@ -275,11 +315,11 @@ def discover_flags(root: pathlib.Path, problems: list[str]) -> Declared:
     flags: Declared = {}
     for path in sorted((root / "orchestrator/src").rglob("*.rs")):
         rel = path.relative_to(root).as_posix()
-        if rel.endswith("_tests.rs"):
+        if rel in test_files:
             continue
         source = path.read_text(encoding="utf-8")
         code = strip_cfg_test_items(strip_comments_and_strings(source))
-        for m in re.finditer(r"#\[arg\b", code):
+        for m in re.finditer(r"#\[(?:arg|clap)\b", code):
             end = _skip_attr_brackets(code, m.start())
             while more := re.match(r"\s*#(?=\[)", code[end:]):
                 end = _skip_attr_brackets(code, end + more.end())
@@ -293,6 +333,9 @@ def discover_flags(root: pathlib.Path, problems: list[str]) -> Declared:
                 # the default is in the attribute, at times as a string: read there, not in the blanked code
                 attrs = strip_comments_and_strings(source[m.start():end], preserve_strings=True)
                 _declare(flags, (rel, "--" + field.group(1).replace("_", "-")), attrs)
+            elif unknown := set(re.findall(r"\w+", field.group(2))) - _PLAIN_FLAG_TYPES:
+                problems.append(f"{where}: is {', '.join(sorted(unknown))} a number? Write the number's own type, or add "
+                                "the type to _PLAIN_FLAG_TYPES in scripts/check-numeric-contracts.py")
     return flags
 
 
@@ -314,7 +357,21 @@ def _without_attributes(code: str) -> str:
     return code
 
 
-def discover_settings(root: pathlib.Path, problems: list[str]) -> set[tuple[str, str]]:
+def _number_aliases(codes: list[str]) -> set[str]:
+    """Every name some `type` gives a scalar number, through other such names too."""
+    pairs = [m.groups() for c in codes for m in re.finditer(r"\btype\s+(\w+)\s*=\s*([^;]+);", c)]
+    names: set[str] = set()
+    while more := {n for n, t in pairs if n not in names and _is_number(t, names)}:
+        names |= more
+    return names
+
+
+def _is_number(declared: str, aliases: set[str]) -> bool:
+    bare = re.sub(r"\A(?:Option\s*<)?\s*(?:\w+::)*|\s*>?\s*\Z", "", declared.strip())
+    return _SCALAR_FIELD_RE.match(declared) is not None or bare in aliases or _SCALAR_FIELD_RE.match(bare) is not None
+
+
+def discover_settings(root: pathlib.Path, test_files: set[str], problems: list[str]) -> set[tuple[str, str]]:
     """`(rel_path, Struct.field)` of every number in a type that is read and never written (serde's
     Deserialize without Serialize): what a person writes for the node, such as a peer's envelope.
 
@@ -322,9 +379,11 @@ def discover_settings(root: pathlib.Path, problems: list[str]) -> set[tuple[str,
     read by name is a problem.
     """
     settings: set[tuple[str, str]] = set()
+    aliases = _number_aliases([strip_comments_and_strings(p.read_text(encoding="utf-8"))
+                               for base in SCAN_ROOTS for p in sorted((root / base).rglob("*.rs"))])
     for path in sorted((root / "orchestrator/src").rglob("*.rs")):
         rel = path.relative_to(root).as_posix()
-        if rel.endswith("_tests.rs"):
+        if rel in test_files:
             continue
         code = strip_cfg_test_items(strip_comments_and_strings(path.read_text(encoding="utf-8")))
         for m in re.finditer(r"#\[derive\(([^)]*)\)\]", code):
@@ -346,7 +405,7 @@ def discover_settings(root: pathlib.Path, problems: list[str]) -> set[tuple[str,
                 field = _FLAG_FIELD_RE.match(" ".join(_without_attributes(part).split()))
                 if not field:
                     problems.append(f"{where}: a field of {item.group(1)} that cannot be read")
-                elif _SCALAR_FIELD_RE.match(field.group(2)):
+                elif _is_number(field.group(2), aliases):
                     settings.add((rel, f"{item.group(1)}.{field.group(1)}"))
     return settings
 
@@ -481,7 +540,7 @@ def _load_json(path: pathlib.Path, rel: str, problems: list[str]) -> dict | None
 def check_repository(root: pathlib.Path) -> tuple[list[str], str]:
     """Run all G5 bound-constant checks on `root`; return `(problems, summary_line)`."""
     problems: list[str] = []
-    discovered, all_consts = discover_constants(root)
+    discovered, all_consts, test_files = discover_constants(root, problems)
     if not discovered:
         return [f"no numeric constants discovered under {', '.join(SCAN_ROOTS)}"], ""
 
@@ -496,7 +555,7 @@ def check_repository(root: pathlib.Path) -> tuple[list[str], str]:
     nc_entries = [(cid, " ".join(rp.split())) for cid, rp in _NC_RE.findall(nc_text)]
     flag_entries = [(cid, "--" + field.replace("_", "-")) for cid, field in _FLAG_RE.findall(nc_text)]
     setting_entries = _SETTING_RE.findall(nc_text)
-    flags = discover_flags(root, problems)
+    flags = discover_flags(root, test_files, problems)
     if not nc_entries:
         problems.append(f"{CONTRACTS_TEST_REL} declared 0 nc! entries")
 
@@ -520,7 +579,7 @@ def check_repository(root: pathlib.Path) -> tuple[list[str], str]:
         contracted_flags[key] = cid
     exempted_flags = _validate_exemptions(ex_doc, "flag_exemptions", "flag", flags, contracted_flags, problems)
 
-    settings = discover_settings(root, problems)
+    settings = discover_settings(root, test_files, problems)
     contracted_settings: dict[tuple[str, str], str] = {}
     for cid, struct, field in setting_entries:
         hits = [key for key in settings if key[1] == f"{struct}.{field}"]
