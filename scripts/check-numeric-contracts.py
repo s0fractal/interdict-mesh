@@ -5,7 +5,8 @@ Every non-test scalar numeric or Duration `const` declared under `common/src/` o
 `orchestrator/src/`, every command-line flag there that takes a number, and every number read from a
 file the node never writes (a setting: the peers file), must either be contracted in `orchestrator/src/numeric_contracts_tests.rs`
 (with a matching entry in `docs/numeric-contracts.json`) or explicitly exempted in
-`docs/numeric-contract-exemptions.json`.
+`docs/numeric-contract-exemptions.json`, which carries the number as the code declares it
+(`value`): an exempted number changed in the code alone is a problem, as an uncovered one is.
 
     python3 scripts/check-numeric-contracts.py [--root DIR]
 """
@@ -100,7 +101,7 @@ def _skip_raw_string(src: str, i: int) -> tuple[bool, int, str]:
         j += 1
     if j >= n or src[j] != '"':
         return False, i, ""
-    chunk = ['"']
+    chunk = [" " * (j - i), '"']
     j += 1
     closing = "#" * hashes
     while j < n:
@@ -109,7 +110,7 @@ def _skip_raw_string(src: str, i: int) -> tuple[bool, int, str]:
             break
         chunk.append("\n" if src[j] == "\n" else " ")
         j += 1
-    chunk.append('"')
+    chunk.append('"' + " " * hashes)
     return True, j, "".join(chunk)
 
 
@@ -166,7 +167,8 @@ def _lex_step(src: str, i: int, preserve_strings: bool) -> tuple[int, str]:
 
 
 def strip_comments_and_strings(src: str, preserve_strings: bool = False) -> str:
-    """Replace Rust comments (and string/char contents unless `preserve_strings`) with whitespace."""
+    """Replace Rust comments (and string/char contents unless `preserve_strings`) with whitespace,
+    each character in its place, so an offset here is an offset in `src`."""
     out: list[str] = []
     i = 0
     n = len(src)
@@ -213,7 +215,8 @@ def _skip_cfg_item(code: str, j: int) -> int:
 
 
 def strip_cfg_test_items(code: str) -> str:
-    """Remove items/modules annotated with `#[cfg(test)]` or `#[cfg(kani)]` via balanced braces."""
+    """Remove items/modules annotated with `#[cfg(test)]` or `#[cfg(kani)]` via balanced braces;
+    the rest keeps its place."""
     out: list[str] = []
     i = 0
     n = len(code)
@@ -221,7 +224,7 @@ def strip_cfg_test_items(code: str) -> str:
         m = _CFG_ATTR_RE.match(code, i)
         if m and _CFG_TOKEN_RE.search(m.group(1)):
             j = _skip_cfg_item(code, m.end())
-            out.append("\n" * code[i:j].count("\n"))
+            out.append("".join("\n" if ch == "\n" else " " for ch in code[i:j]))
             i = j
             continue
         out.append(code[i])
@@ -229,18 +232,25 @@ def strip_cfg_test_items(code: str) -> str:
     return "".join(out)
 
 
-def _extract_consts(code: str, rel: str, target: set[tuple[str, str]]) -> None:
+Declared = dict[tuple[str, str], str]  # (rel_path, name) -> the number as declared; all, if several
+
+
+def _declare(target: Declared, key: tuple[str, str], text: str) -> None:
+    """Each declaration of one name in a file counts: `impl A { const N } impl B { const N }`."""
+    text = " ".join(text.split())
+    target[key] = f"{target[key]}; {text}" if key in target else text
+
+
+def _extract_consts(code: str, rel: str, target: Declared) -> None:
     for m in _CONST_RE.finditer(code):
-        name = m.group(1)
-        ty = " ".join(m.group(2).split())
-        if ty in SCALAR_TYPES:
-            target.add((rel, name))
+        if m.group(2) in SCALAR_TYPES:
+            _declare(target, (rel, m.group(1)), code[m.end():code.find(";", m.end())])
 
 
-def discover_constants(root: pathlib.Path) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
-    """Return `(non_test_consts, all_consts)` as sets of `(rel_path, const_name)`."""
-    non_test: set[tuple[str, str]] = set()
-    all_consts: set[tuple[str, str]] = set()
+def discover_constants(root: pathlib.Path) -> tuple[Declared, Declared]:
+    """Return `(non_test_consts, all_consts)`, each constant with its declared value."""
+    non_test: Declared = {}
+    all_consts: Declared = {}
     for base in SCAN_ROOTS:
         base_dir = root / base
         if not base_dir.is_dir():
@@ -255,18 +265,20 @@ def discover_constants(root: pathlib.Path) -> tuple[set[tuple[str, str]], set[tu
     return non_test, all_consts
 
 
-def discover_flags(root: pathlib.Path, problems: list[str]) -> set[tuple[str, str]]:
-    """`(rel_path, --flag)` of every clap argument whose type holds a number.
+def discover_flags(root: pathlib.Path, problems: list[str]) -> Declared:
+    """`(rel_path, --flag)` of every clap argument whose type holds a number, with its attribute's
+    text, where its default is.
 
     The type decides, not the default, so a flag without one (`--peer-max-ttl`) is found too. What
     this cannot read is a problem, not a flag nobody looked at.
     """
-    flags: set[tuple[str, str]] = set()
+    flags: Declared = {}
     for path in sorted((root / "orchestrator/src").rglob("*.rs")):
         rel = path.relative_to(root).as_posix()
         if rel.endswith("_tests.rs"):
             continue
-        code = strip_cfg_test_items(strip_comments_and_strings(path.read_text(encoding="utf-8")))
+        source = path.read_text(encoding="utf-8")
+        code = strip_cfg_test_items(strip_comments_and_strings(source))
         for m in re.finditer(r"#\[arg\b", code):
             end = _skip_attr_brackets(code, m.start())
             while more := re.match(r"\s*#(?=\[)", code[end:]):
@@ -278,7 +290,9 @@ def discover_flags(root: pathlib.Path, problems: list[str]) -> set[tuple[str, st
             elif _NUMERIC_TYPE_RE.search(field.group(2)):
                 if re.search(r"\blong\s*=", code[m.start():end]):
                     problems.append(f"{where}: name the field as its flag; a numeric flag takes no `long = ...`")
-                flags.add((rel, "--" + field.group(1).replace("_", "-")))
+                # the default is in the attribute, at times as a string: read there, not in the blanked code
+                attrs = strip_comments_and_strings(source[m.start():end], preserve_strings=True)
+                _declare(flags, (rel, "--" + field.group(1).replace("_", "-")), attrs)
     return flags
 
 
@@ -362,13 +376,14 @@ def _nc_candidate_paths(mod_parts: list[str], super_files: list[str]) -> list[st
     return []
 
 
-def _resolve_nc_path(rust_path: str, discovered: set[tuple[str, str]],
+def _resolve_nc_path(rust_path: str, discovered: Declared,
                      super_files: list[str]) -> tuple[tuple[str, str] | None, str | None]:
     parts = [p.strip() for p in " ".join(rust_path.split()).split("::") if p.strip()]
     if len(parts) < 2:
         return None, f"malformed path {rust_path!r}"
     ident = parts[-1]
-    candidates = _nc_candidate_paths(parts[:-1], super_files)
+    module = parts[:-2] if len(parts) > 2 and parts[-2][0].isupper() else parts[:-1]  # Type::CONST
+    candidates = _nc_candidate_paths(module, super_files)
     hits = [(cand, ident) for cand in candidates if (cand, ident) in discovered]
     if len(hits) != 1:
         return None, f"path {rust_path!r} resolved to {len(hits)} discovered constants ({hits})"
@@ -392,7 +407,7 @@ def _check_contract_ids(contracts_doc: dict, nc_entries: list[tuple[str, str]],
 
 
 def _resolve_contracts(root: pathlib.Path, nc_entries: list[tuple[str, str]],
-                       all_consts: set[tuple[str, str]],
+                       all_consts: Declared,
                        problems: list[str]) -> dict[tuple[str, str], str]:
     super_files = _super_parents(root)
     contracted: dict[tuple[str, str], str] = {}
@@ -407,7 +422,7 @@ def _resolve_contracts(root: pathlib.Path, nc_entries: list[tuple[str, str]],
     return contracted
 
 
-def _validate_exemption_entry(where: str, field: str, entry: object, discovered: set[tuple[str, str]],
+def _validate_exemption_entry(where: str, field: str, entry: object, discovered: Declared | set[tuple[str, str]],
                               contracted: dict[tuple[str, str], str],
                               exempted: set[tuple[str, str]],
                               order_keys: list[tuple[str, str]],
@@ -433,9 +448,12 @@ def _validate_exemption_entry(where: str, field: str, entry: object, discovered:
         problems.append(f"{field} {rel}:{name} is both contracted ({contracted[key]}) and exempted")
     if key not in discovered:
         problems.append(f"stale exemption {rel}:{name}: {field} does not exist")
+    elif isinstance(discovered, dict) and entry.get("value") != discovered[key]:
+        problems.append(f"exempted {field} {rel}:{name} is {discovered[key]!r} in the code and {entry.get('value')!r} in "
+                        f"{EXEMPTIONS_JSON_REL}: a changed number is read again, and gets a contract if behaviour depends on it")
 
 
-def _validate_exemptions(ex_doc: dict, listing: str, field: str, discovered: set[tuple[str, str]],
+def _validate_exemptions(ex_doc: dict, listing: str, field: str, discovered: Declared | set[tuple[str, str]],
                          contracted: dict[tuple[str, str], str],
                          problems: list[str]) -> set[tuple[str, str]]:
     raw_exemptions = ex_doc.get(listing)
@@ -518,13 +536,13 @@ def check_repository(root: pathlib.Path) -> tuple[list[str], str]:
         if isinstance(entry, dict) and entry.get("category") == OVERRIDE and entry.get("contract") not in known:
             problems.append(f"exemption {entry.get('path')}:{entry.get('setting')}: no contract {entry.get('contract')!r} of the bound it sets")
 
-    for rel, name in sorted(discovered - set(contracted) - exempted):
+    for rel, name in sorted(set(discovered) - set(contracted) - exempted):
         problems.append(
             f"uncovered bound constant {rel}:{name}: add nc!(..., ...) to {CONTRACTS_TEST_REL} "
             f"+ {CONTRACTS_JSON_REL}, or record an exemption in {EXEMPTIONS_JSON_REL}"
         )
 
-    for rel, flag in sorted(flags - set(contracted_flags) - exempted_flags):
+    for rel, flag in sorted(set(flags) - set(contracted_flags) - exempted_flags):
         problems.append(
             f"uncovered numeric flag {rel}:{flag}: add flag!(..., args.…) to {CONTRACTS_TEST_REL} "
             f"+ {CONTRACTS_JSON_REL}, or record a flag exemption in {EXEMPTIONS_JSON_REL}"
@@ -538,7 +556,7 @@ def check_repository(root: pathlib.Path) -> tuple[list[str], str]:
 
     summary = (
         f"ok   {len(discovered)} numeric constants checked "
-        f"({len(set(contracted) & discovered)} contracted, {len(exempted)} exempted, 0 uncovered), "
+        f"({len(set(contracted) & set(discovered))} contracted, {len(exempted)} exempted, 0 uncovered), "
         f"{len(flags)} numeric flags ({len(contracted_flags)} contracted, {len(exempted_flags)} exempted), "
         f"{len(settings)} numeric settings ({len(contracted_settings)} contracted, {len(exempted_settings)} exempted)"
     )

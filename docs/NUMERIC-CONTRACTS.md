@@ -14,6 +14,8 @@ bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.
 | NC-PENDING-HANDSHAKES | `crate::p2p::MAX_PENDING_HANDSHAKES` | 16 | connections | the node, all inbound connections not yet authenticated | compile-time constant | at most this many unauthenticated connections are held at once; one more is refused at once | a bound on outbound connections to seed peers, which take no pending slot | ADR-0013, `pending_handshakes_are_bounded_per_address_and_in_total` |
 | NC-PENDING-PER-ADDRESS | `crate::p2p::MAX_PENDING_PER_ADDRESS` | 2 | connections | one remote IP address, unauthenticated inbound connections | compile-time constant | one address holds at most this many pending slots, so it cannot take the slots pinned peers need | protection against many addresses (a botnet), which only the total bound limits | ADR-0013, `pending_handshakes_are_bounded_per_address_and_in_total` |
 | NC-CONNECTIONS-PER-NODE | `crate::p2p::MAX_CONNECTIONS_PER_NODE` | 2 | connections | one authenticated peer node | compile-time constant | at most this many authenticated connections per node: the one it dialled and the one this node dialled | a bound on the number of peer nodes | ADR-0013 |
+| NC-DIAL-BACKOFF-MIN | `crate::p2p::DIAL_BACKOFF_MIN` | 1 | s | each seed peer this node dials | compile-time constant | the pause before the next dial starts at this, doubles after each failed dial or dropped connection, and starts over after a connection that lived at least NC-DIAL-BACKOFF-MAX | that a peer is reached within it: the dial itself comes after the pause | `backoff_grows_to_a_cap_and_resets_after_a_stable_connection` |
+| NC-DIAL-BACKOFF-MAX | `crate::p2p::DIAL_BACKOFF_MAX` | 30 | s | each seed peer this node dials | compile-time constant | the pause between two dials never grows past this, so a peer that came back is dialled within it | how long the dial and the handshake take (NC-HANDSHAKE-TIMEOUT bounds an inbound one) | `backoff_grows_to_a_cap_and_resets_after_a_stable_connection` |
 
 ## Mesh traffic of an authenticated peer (ADR-0013)
 
@@ -28,6 +30,7 @@ bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.
 | NC-SYNC-COOLDOWN | `super::SYNC_COOLDOWN` | 5 | s | one peer, snapshots this node sends it in answer to SyncRequest | compile-time constant | a peer gets at most one snapshot per this time; a refused request is repeated by the peer at the next digest difference, so nothing is lost | a bound on how soon two nodes converge, or on the snapshot each new connection starts with | ADR-0013, `a_peer_gets_one_snapshot_per_cooldown` |
 | NC-URGENT-QUEUE | `crate::p2p::URGENT_QUEUE` | 256 | messages | one peer link, the urgent send queue (claims, retractions, digests, sync requests, keepalives) | compile-time constant | the writer empties this queue before the bulk queue | that an urgent message is never dropped on a link that stays full | ADR-0013, `claims_go_first_and_reports_are_dropped_first`, `the_writer_empties_the_urgent_queue_first` |
 | NC-BULK-QUEUE | `crate::p2p::BULK_QUEUE` | 64 | messages | one peer link, the bulk send queue (snapshots, telemetry, alerts, audit heads) | compile-time constant | on a full link telemetry, alerts and audit heads are dropped first, and each loss is counted by class; a snapshot waits for room instead | delivery of telemetry, alerts or audit heads, or how soon a snapshot arrives | ADR-0013, `claims_go_first_and_reports_are_dropped_first` |
+| NC-DIGEST-INTERVAL | `crate::mesh_sync::DIGEST_INTERVAL` | 15 | s | this node's digest of its own claims, to every connected peer | compile-time constant | a digest is queued on the first one-second tick this long after the last one that was queued, so a peer whose view differs can ask for a snapshot | that a peer received it, or that a difference is repaired within it: the answer is bounded by NC-SYNC-COOLDOWN and the queues | ADR-0013 |
 
 ## Replay memory (ADR-0013, common::replay)
 
@@ -76,6 +79,9 @@ bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.
 | NC-RETRIES-PER-TICK | `crate::block_table::MAX_RETRIES_PER_TICK` | 256 | operations | pending kernel map operations retried in one tick | compile-time constant | a full map does not cost a system call per entry per tick | how soon a failed operation succeeds | ADR-0013 |
 | NC-TICK-SETTLES | `crate::block_table::MAX_TICK_SETTLES` | 4 096 | targets | touched targets settled per tick by the mass-expiry pacer | compile-time constant | tens of thousands of claims expiring together spread kernel map updates across ticks within S7; the expiries of one tick fit the outcomes kept until collected (MAX_OUTCOMES) | that all expired kernel entries are removed in one single tick under mass expiry, or that no outcome is lost when retries (NC-RETRIES-PER-TICK) or lifts fall in the same tick: the oldest are then dropped and counted | `mass_expiry_spreads_kernel_deletes_across_ticks_within_budget`, `urgent_operator_lift_bypasses_mass_expiry_backlog` |
 | NC-MESH-FLOORS | `crate::block_table::MAX_MESH_FLOORS` | 4 096 | floors | saved mesh replay floors in one state file | compile-time constant | a state file holds at most this many floors, one per trusted sender | a limit on how many senders the node trusts at run time | ADR-0013 |
+| NC-RETRACTORS | `crate::block_table::MAX_RETRACTORS` | 4 | nodes | each retracted claim id, the nodes remembered as having retracted it | compile-time constant | at most this many nodes are remembered per id; with the set full this node's own detector retraction of that claim is refused and the claim's support kept, not dropped without a record | that a further peer's retraction is remembered: its name is not kept | ADR-0019, `a_full_retractor_set_preserves_support_until_its_owner_fits` |
+| NC-OUTCOMES | `crate::block_table::MAX_OUTCOMES` | 4 096 | outcomes | outcomes of removed kernel entries waiting for the one-second tick to record them | compile-time constant | at most this many wait; past it the oldest is dropped and counted, and the count is an audit record | that every outcome reaches the audit log | `every_removed_block_leaves_its_outcome`, `uncollected_outcomes_are_bounded_and_counted`, `dropped_outcomes_are_recorded_and_none_is_no_record` |
+| NC-CAPACITY-WARNING | `crate::block_table::WATERMARK` | 0.8 | share | each blocklist family, of NC-BLOCKLIST-CAPACITY | compile-time constant | the operator is told once when the entries in use reach this share, and once when they fall below it | that anything is refused at this share: new blocks fail only at the capacity itself | `counts_by_family_and_reports_watermark_crossings_once` |
 
 ## What may be blocked, and for how long (flags; ADR-0007)
 
@@ -85,6 +91,7 @@ bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.
 | NC-MIN-BLOCK-PREFIX-V6 | `--min-block-prefix-v6` | 48 | bits | every IPv6 target, whoever asks for it: --block, the operator, a detector, a peer | the flag's default; a value above 128 counts as 128 | an IPv6 prefix shorter than this is refused; with 128 only single addresses can be blocked, with 0 no prefix is too wide | a limit on single addresses, which always pass it, or on how many prefixes are blocked; protected addresses are refused at any width | `prefixes_must_not_cover_protected_addresses_or_be_too_wide`, `the_special_values_of_the_policy_flags_are_the_ones_their_contracts_name` |
 | NC-BLOCK-TTL | `--block-ttl` | 900 | s | one target, this node's own detector decisions that name no duration | the flag's default | the first such block lasts this long and each repeat within NC-STRIKE-MEMORY twice the one before, up to the ceiling (NC-BLOCK-TTL-MAX); 0 makes every detector decision of this node permanent, also one that names a duration | a lower bound: a source's own duration is used as given, within the ceiling. --block and operator bans never expire, and a peer's claim keeps its own end | `detector_blocks_escalate_and_are_capped`, `zero_base_makes_detector_blocks_permanent`, `a_source_duration_is_the_ttl_within_the_ceiling_and_adds_no_strike` |
 | NC-BLOCK-TTL-MAX | `--block-ttl-max` | 86 400 | s | every detector decision that expires: this node's own, and a peer's while it is enforced here | the flag's default; for this node's own decisions a value below --block-ttl counts as --block-ttl | no expiring detector decision, escalated or with a duration its source named, is enforced here for longer | an end for --block, for operator bans, or for this node's own detector decisions under --block-ttl 0; and a new decision about the same target starts a new lifetime | `detector_blocks_escalate_and_are_capped`, `a_source_duration_is_the_ttl_within_the_ceiling_and_adds_no_strike` |
+| NC-PROTECTED-REFRESH | `super::PROTECTED_REFRESH` | 2 | s | this host's own addresses and default gateways, which are never blocked | compile-time constant | they are read again at this interval; when they changed, the never-block policy is replaced and every claim checked against it, so an address that became protected is released then and not only refused afterwards | a deadline for the release: the read, the table's lock and the kernel's answer come after the interval; while the read fails the last known addresses stay in force and the node reports itself DEGRADED | POLICY-L1, `a_target_that_becomes_protected_is_released_and_its_waiting_claims_stay_out` |
 
 ## What a peer may impose (flags and the peers file; ADR-0007)
 
@@ -106,6 +113,8 @@ bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.
 | NC-ATTACK-REPORT-TTL | `--attack-report-ttl-secs` | 600 | s | one attack report of an outside detector (ATTACK:), per source and victim | the flag's default | a report its detector neither repeats nor clears keeps this node under attack for this long; 0 ignores reports | a bound on the attack, or on a report its detector keeps repeating, which starts the time again | `reports_hold_until_cleared_or_expired` |
 | NC-STORM-THRESHOLD | `--storm-threshold` | 0.5 | share | the nodes this node has heard from lately, itself included | the flag's default; a value that is not finite or not in [0, 1) is refused at startup | the cluster is in a distributed storm when the share of these nodes under attack is above this, not equal to it | a smallest cluster: one node of one under attack is above any threshold | ADR-0006, `a_storm_threshold_outside_zero_to_one_is_refused` |
 | NC-RX-RATE-ALERT | `--rx-rate-alert-pps` | 500 | packets/s | this node, packets received between two ticks | the flag's default; no value is refused, and NaN never alerts | a rate above this is logged once when it is crossed and once when it falls back | a block, an attack report or an anomaly model: the threshold is fixed and steady traffic above it stays above it | `a_rate_is_compared_with_the_threshold`, `a_rate_alert_reports_crossings_only` |
+| NC-LOAD-REPORT | `common::load::TELEMETRY_INTERVAL_MS` | 5 000 | ms | this node's load reports, to itself and its peers | compile-time constant | a report is made on the first one-second tick this long after the last one | that a peer receives it: reports are the first thing a full queue drops | `claims_go_first_and_reports_are_dropped_first` |
+| NC-PEER-SILENCE | `common::load::PEER_SILENCE_MS` | 15 000 | ms | each peer in this node's view of the cluster | compile-time constant | a peer not heard for longer than this leaves the view, and with it the share of nodes under attack that NC-STORM-THRESHOLD is compared with; it is three report intervals, so one lost report does not remove a node | that the peer is down: only its reports are missing | ADR-0006, `no_proposed_interval_takes_the_node_out_of_its_peers_view` |
 
 ## State file and durability (RC-2)
 
@@ -115,6 +124,7 @@ bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.
 | NC-DURABLE-WAIT | `crate::state_store::DURABLE_WAIT` | 2 | s | one operator decision, its state write | compile-time constant | the decision waits at most this long for its write; past that its answer says the outcome is not yet known | that the write has failed when the wait ends | ADR-0013 |
 | NC-STALE-AFTER | `crate::state_store::STALE_AFTER` | 5 | s | a change waiting for its state write | compile-time constant | a change not durable after this long makes the node DEGRADED | a bound on when it becomes durable | ADR-0013 |
 | NC-COPY-SPACING | `crate::state_store::COPY_SPACING` | 4 | times the previous copy's duration | state copies handed to the writer | compile-time constant | a copy starts at least this many times its predecessor's duration after that one started, so copies hold the table lock at most a quarter of the time | a wall-clock period between copies | ADR-0013 |
+| NC-STATE-RETRY | `crate::state_store::RETRY_AFTER` | 1 | s | a state write that failed | compile-time constant | it is tried again after this pause, or at once when a newer state is handed over, which then takes its place | that the next write succeeds: a file that stays old is reported by NC-STALE-AFTER | ADR-0013 |
 
 ## Audit log
 
@@ -126,6 +136,10 @@ bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.
 | NC-AUDIT-KEEP | `--audit-keep` | 10 | segments | rotated audit segments beside the active file | the flag's default | after a rotation at most this many of the newest rotated segments remain and older ones are deleted; 0 keeps none | a period of time or a copy elsewhere: what was deleted can no longer be read or replayed here. Nothing is deleted while rotation is off | `rotation_keeps_one_chain_across_segments` |
 | NC-AUDIT-HEAD-INTERVAL | `--audit-head-secs` | 60 | s | this node's offers of its durable audit head to its peers | the flag's default; 0 counts as 1 | the head is offered at most once in this time, and only when the log has grown since the last offer | that a peer received or recorded it | ADR-0021 |
 | NC-ANCHOR-INTERVAL | `--anchor-secs` | 3 600 | s | head statements written to --anchor-dir | the flag's default; 0 counts as 1 | with --anchor-dir a statement is written at most once in this time, and only when the log has grown | a timestamp: a separate process stamps the statements. Without --anchor-dir nothing is written | ADR-0022 |
+| NC-AUDIT-QUEUE | `super::SentinelDb::QUEUE_CAPACITY` | 10 000 | records | records waiting for the thread that writes the audit log | compile-time constant | at most this many wait; one more is dropped and counted, and the writer records the count as AUDIT_QUEUE_OVERFLOW, so a block decision never waits for the disk | that every record is kept | ADR-0013 |
+| NC-AUDIT-SYNC-INTERVAL | `super::SentinelDb::SYNC_INTERVAL` | 100 | ms | records the writer has taken and not yet fsynced | compile-time constant | the next fsync starts this long after the last one started, whatever the pace of records, or as soon as that one ended if it took longer | how long the fsync takes, or anything about a record still in the queue: a power loss before the fsync loses both | AUDIT-W2 |
+| NC-AUDIT-SYNC-BATCH | `super::SentinelDb::SYNC_BATCH` | 64 | records | records the writer has taken and not yet fsynced | compile-time constant | when this many are waiting they are fsynced without waiting for NC-AUDIT-SYNC-INTERVAL | a smaller loss on power failure than the records written since the last fsync and those still queued | AUDIT-W2 |
+| NC-WITNESS-INTERVAL | `crate::mesh_sync::WITNESS_MIN_INTERVAL` | 30 | s | audit heads each peer offers to this node | compile-time constant | at most one head of a peer is recorded in this node's log in this time, so a peer cannot grow the log by sending faster; the refused ones are counted | that every head a peer offered is witnessed | AUDIT-W2, ADR-0021, `a_peers_audit_head_is_witnessed_once_per_interval` |
 
 ## Kernel events and labels
 
@@ -145,6 +159,7 @@ bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.
 | NC-FLOWSPEC-CALL-TIMEOUT | `crate::flowspec::CALL_TIMEOUT` | 5 | s | one gobgp call | compile-time constant | a call that takes longer is killed, and both RIB families are read again before the plan continues | a remote rollback of what the killed call did | ADR-0020 |
 | NC-FLOWSPEC-RIB-BYTES | `crate::flowspec::MAX_RIB_BYTES` | 67 108 864 (64 MiB) | bytes | one RIB family read from the gobgp CLI | compile-time constant | above it readback is unavailable, and a truncated RIB never authorises a write | that a larger RIB is read | ADR-0020 |
 | NC-FLOWSPEC-SHUTDOWN | `crate::flowspec::SHUTDOWN_BUDGET` | 10 | s | the attempt to withdraw the node's rules on shutdown | compile-time constant | the attempt ends by this deadline | that any number of rules is withdrawn in it | ADR-0020 |
+| NC-FLOWSPEC-ROUND-PAUSE | `crate::flowspec::ROUND_PAUSE` | 1 | s | reconciliation with the BGP speaker while the node runs | compile-time constant | after each round, successful, superseded or failed, the next one waits this long; a change of the wanted rules does not shorten it | a bound on how old the rules upstream are: a round takes up to NC-FLOWSPEC-CALL-TIMEOUT per call | ADR-0020 |
 
 ## Detector adapters (delivery)
 
@@ -152,3 +167,136 @@ bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.
 |---|---|---|---|---|---|---|---|---|
 | NC-SIGNAL-BYTES | `orchestrator::delivery::MAX_SIGNAL_BYTES` | 4 096 (4 KiB) | bytes | one signal line an adapter sends, newline included | compile-time constant, equal to NC-IPC-LINE-BYTES (held equal by a test) | an adapter never sends a line the node would refuse for its length | that the node accepts the line's content | ADR-0013 |
 | NC-ANSWER-BYTES | `orchestrator::delivery::MAX_ANSWER_BYTES` | 8 192 (8 KiB) | bytes | one acknowledgement an adapter reads, newline included | compile-time constant: room for an echoed invalid field and the diagnostic prefix of a final ERR | a longer answer is not read whole and does not settle the signal | a bound on the time the answer takes | ADR-0013 |
+| NC-ANSWER-TIMEOUT | `orchestrator::delivery::ANSWER_TIMEOUT` | 2 | s | one answer of the node, read by a detector adapter | compile-time constant | the whole answer must arrive within this time, however its parts are spread; a late one leaves the signal in the outbox and the adapter connects again | a bound on connecting, or on sending several signals; nor that the node did not act on a signal whose answer was late | ADR-0013, `a_silent_open_peer_hits_the_deadline_in_handshake_and_signal_reads` |
+| NC-DELIVERY-BACKOFF-MIN | `orchestrator::delivery::BACKOFF_MIN` | 500 | ms | a detector adapter whose signal got no answer | compile-time constant | the first retry waits this long, and the pause doubles after each failure and starts over after an answer | that the signal is delivered: an outbox that is full drops its oldest | ADR-0013 |
+| NC-DELIVERY-BACKOFF-MAX | `orchestrator::delivery::BACKOFF_MAX` | 10 | s | a detector adapter whose signal got no answer | compile-time constant | the pause between retries never grows past this, so a node that came back is sent its signals again within it and one connection | that nothing was lost while the node was away | ADR-0013 |
+
+## Numbers without a contract
+
+As the code declares them (`docs/numeric-contract-exemptions.json`, held to the code by
+`scripts/check-numeric-contracts.py`). One that behaviour comes to depend on gets a contract above.
+
+| File | Constant, flag or setting | Declared as | Kind | What it is |
+|---|---|---|---|---|
+| common/src/audit_log.rs | `CHAIN_LEN` | `32` | protocol-format | BLAKE3 audit hash chain digest width (32 bytes) |
+| common/src/audit_log.rs | `HEADER_LEN` | `4 + 4 + 8 + 8` | protocol-format | Fixed binary audit record frame header width (magic + len + seq + ts) |
+| common/src/audit_log.rs | `LOCK_SETTLE` | `Duration::from_millis(100)` | internal-heuristic | File lock retry sleep before next NonBlocking try_lock poll |
+| common/src/audit_log.rs | `SEGMENT_HEADER_LEN` | `4 + 8 + CHAIN_LEN` | protocol-format | Fixed audit segment header width (magic + seq + prev-chain digest) |
+| common/src/canonical.rs | `MAX_KEYS` | `32` | protocol-format | Fixed canonical JSON key limit per schema helper |
+| common/src/civil.rs | `DAY_MS` | `86_400_000` | time-unit | SI milliseconds per 24-hour UTC day |
+| common/src/lib.rs | `ACK` | `0x10` | bit-layout | TCP ACK header flag bitmask |
+| common/src/lib.rs | `ADMIN_SSH_PORT` | `2222` | protocol-format | Default trap admin SSH destination port selector |
+| common/src/lib.rs | `BLOCK_HIT_SLOTS` | `2 * BLOCKLIST_CAPACITY` | bit-layout | Per-CPU eBPF block-hit counters array size derived from BLOCKLIST_CAPACITY |
+| common/src/lib.rs | `DROP_EVENT_SIZE` | `300` | bit-layout | C ABI struct byte size verified by compile-time layout assertion |
+| common/src/lib.rs | `DROP_IPV4_FRAGMENTS` | `1 << 0` | bit-layout | eBPF XDP config bitflag enabling IPv4 fragment drops |
+| common/src/lib.rs | `DROP_REASON_SLOTS` | `16` | bit-layout | Per-CPU drop reason counter array slot count in eBPF ABI |
+| common/src/lib.rs | `ENTRY_SLOT_MASK` | `!OBSERVE_ENTRY` | bit-layout | Bitmask extracting slot index from eBPF value word |
+| common/src/lib.rs | `EVENT_RECORD_BYTES` | `(abi::DROP_EVENT_SIZE + 8).div_ceil(8) * 8` | bit-layout | 8-byte aligned ringbuf record size derived from DROP_EVENT_SIZE |
+| common/src/lib.rs | `FAST_PATH_HIT` | `2` | bit-layout | XDP drop reason discriminator code |
+| common/src/lib.rs | `FIN` | `0x01` | bit-layout | TCP FIN header flag bitmask |
+| common/src/lib.rs | `FRAGMENT_BLOCKED` | `9` | bit-layout | XDP drop reason discriminator code |
+| common/src/lib.rs | `HASH_SIZE` | `32` | protocol-format | SHA-256 / BLAKE3 digest size (32 bytes) |
+| common/src/lib.rs | `INVALID_TCP_FLAGS` | `10` | bit-layout | XDP drop reason discriminator code |
+| common/src/lib.rs | `MALFORMED_HEADER` | `5` | bit-layout | XDP drop reason discriminator code |
+| common/src/lib.rs | `MANUAL_BLOCK` | `8` | bit-layout | XDP drop reason discriminator code |
+| common/src/lib.rs | `MAX_PAYLOAD` | `256` | bit-layout | Fixed packet payload capture slice length in XDP DropEvent ABI |
+| common/src/lib.rs | `OBSERVE_ENTRY` | `1 << 31` | bit-layout | High-bit marker separating observe entries from enforced slots |
+| common/src/lib.rs | `OBSERVE_ONLY` | `1 << 2` | bit-layout | eBPF XDP global observe-only mode config bitflag |
+| common/src/lib.rs | `PACKET_STATS_SIZE` | `320` | bit-layout | C ABI struct byte size verified by compile-time layout assertion |
+| common/src/lib.rs | `PSH` | `0x08` | bit-layout | TCP PSH header flag bitmask |
+| common/src/lib.rs | `RST` | `0x04` | bit-layout | TCP RST header flag bitmask |
+| common/src/lib.rs | `SLOW_PATH_LPM_HIT` | `3` | bit-layout | XDP drop reason discriminator code |
+| common/src/lib.rs | `SOCK_REDIRECTED` | `7` | bit-layout | XDP pass/redirect reason discriminator code |
+| common/src/lib.rs | `STATIC_BLOCK` | `1` | bit-layout | XDP drop reason discriminator code |
+| common/src/lib.rs | `STRICT_PARSE` | `1 << 1` | bit-layout | eBPF XDP config bitflag enabling strict L3/L4 parsing |
+| common/src/lib.rs | `STRICT_PARSE_FAILED` | `11` | bit-layout | XDP drop reason discriminator code |
+| common/src/lib.rs | `SYN` | `0x02` | bit-layout | TCP SYN header flag bitmask |
+| common/src/lib.rs | `TRAP_INTERCEPTED` | `6` | bit-layout | XDP trap-intercept reason discriminator code |
+| common/src/lib.rs | `URG` | `0x20` | bit-layout | TCP URG header flag bitmask |
+| common/src/lib.rs | `VFR_ANOMALY` | `4` | bit-layout | XDP drop reason discriminator code |
+| common/src/load.rs | `MAX_TELEMETRY_INTERVAL_MS` | `PEER_SILENCE_MS / 2 - REPORT_TICK_MS` | internal-heuristic | Derived from PEER_SILENCE_MS: the shadow proposal's upper bound, held by no_proposed_interval_takes_the_node_out_of_its_peers_view |
+| common/src/load.rs | `REPORT_TICK_MS` | `1_000` | internal-heuristic | The main loop's one-second tick, on which reports are sent |
+| common/src/storm.rs | `STORM_FLAGS` | `config_flags::STRICT_PARSE \| config_flags::DROP_IPV4_FRAGMENTS` | bit-layout | Static XDP config bitmask preset for storm defense |
+| common/src/wire.rs | `HEADER_LEN` | `3 + 1 + 8 + 8 + 8 + 4` | protocol-format | Fixed P2P wire envelope header byte length |
+| common/src/wire.rs | `VERSION_MAX` | `2` | protocol-format | Maximum supported P2P wire protocol version |
+| common/src/wire.rs | `VERSION_MIN` | `2` | protocol-format | Minimum supported P2P wire protocol version |
+| orchestrator/src/bin/interdict-crowdsec.rs | `OUTBOX_CAP` | `100_000` | adapter-local | Bounded retry outbox queue capacity inside CrowdSec adapter |
+| orchestrator/src/bin/interdict-ctl.rs | `BANS_REFRESH` | `Duration::from_secs(5)` | cli-display | CTL live bans view refresh interval |
+| orchestrator/src/bin/interdict-ctl.rs | `BANS_STALE_AFTER` | `Duration::from_secs(15)` | cli-display | CTL live bans display staleness indicator threshold |
+| orchestrator/src/bin/interdict-ctl.rs | `CONTROL_ERROR_CHARS` | `512` | cli-display | CTL terminal error message truncation width |
+| orchestrator/src/bin/interdict-ctl.rs | `CONTROL_REPLY_BYTES` | `256 * 1024` | cli-display | CTL client socket read cap for control query responses |
+| orchestrator/src/bin/interdict-ctl.rs | `CONTROL_TIMEOUT` | `Duration::from_secs(3)` | cli-display | CTL client socket request timeout |
+| orchestrator/src/bin/interdict-ctl.rs | `MAX_LISTED_BANS` | `4096` | cli-display | Maximum rows displayed per CTL list-bans query |
+| orchestrator/src/bin/interdict-ctl.rs | `NODE_FORGET_AFTER` | `Duration::from_secs(3600)` | cli-display | CTL UI prune threshold for vanished nodes in watch view |
+| orchestrator/src/bin/interdict-ctl.rs | `NODE_STALE_AFTER` | `Duration::from_secs(15)` | cli-display | CTL UI staleness badge threshold for quiet nodes |
+| orchestrator/src/bin/interdict-ctl.rs | `TELEMETRY_IDLE` | `Duration::from_secs(10)` | cli-display | CTL telemetry listener idle client timeout |
+| orchestrator/src/bin/interdict-ctl.rs | `TELEMETRY_MAX_CONNS` | `32` | cli-display | CTL telemetry listener concurrent client cap |
+| orchestrator/src/bin/interdict-ctl.rs | `TELEMETRY_MAX_LINE` | `8192` | cli-display | CTL telemetry JSON line read cap |
+| orchestrator/src/bin/interdict-fastnetmon-notify.rs | `DELIVERY_BUDGET` | `Duration::from_secs(3)` | adapter-local | FastNetMon notification IPC send+ack total deadline |
+| orchestrator/src/bin/interdict-fastnetmon-notify.rs | `EXIT_NOT_ACTED_ON` | `2` | exit-code | CLI exit status when daemon rejects notification |
+| orchestrator/src/bin/interdict-fastnetmon-notify.rs | `EXIT_NOT_DELIVERED` | `1` | exit-code | CLI exit status when IPC delivery fails |
+| orchestrator/src/bin/interdict-fastnetmon-notify.rs | `RETRY_POLL` | `Duration::from_millis(100)` | adapter-local | Poll sleep between transient IPC reconnect attempts |
+| orchestrator/src/bin/interdict-suricata.rs | `COOLDOWN_CAP` | `100_000` | adapter-local | Suricata adapter per-target alert deduplication map cap |
+| orchestrator/src/bin/interdict-suricata.rs | `MAX_EVE_LINE_BYTES` | `1024 * 1024` | adapter-local | Suricata EVE JSON line read cap |
+| orchestrator/src/bin/interdict-suricata.rs | `MAX_POLL_BYTES` | `1024 * 1024` | adapter-local | Maximum EVE file bytes drained per poll iteration |
+| orchestrator/src/bin/interdict-suricata.rs | `MAX_POLL_LINES` | `256` | adapter-local | Maximum EVE lines drained per poll iteration |
+| orchestrator/src/bin/interdict-suricata.rs | `OUTBOX_CAP` | `10_000` | adapter-local | Bounded IPC outbox capacity in Suricata adapter |
+| orchestrator/src/bin/monitor.rs | `CORRECTION_HORIZON_MS` | `3_600_000` | adapter-local | Monitor regret lookahead window after source block emission |
+| orchestrator/src/bin/monitor.rs | `FLUSH_WINDOW_MS` | `3000` | adapter-local | Monitor false-positive burst coalescing window |
+| orchestrator/src/bin/monitor.rs | `MAX_ENDS` | `16` | adapter-local | Bounded tail window of recent ended-claim timestamps in monitor |
+| orchestrator/src/bin/monitor.rs | `MAX_FLUSHES` | `4096` | adapter-local | Bounded ring of recent flush events tracked by monitor |
+| orchestrator/src/bin/monitor.rs | `RELAPSE_MS` | `10 * 60 * 1000` | adapter-local | Monitor relapse classification horizon for re-blocked prefixes |
+| orchestrator/src/bin/trident_trap.rs | `MAX_CONCURRENT_CONNECTIONS` | `256` | adapter-local | Trident TCP trap simultaneous connection cap |
+| orchestrator/src/bin/trident_trap.rs | `MAX_SESSION` | `Duration::from_secs(300)` | adapter-local | Trident TCP trap maximum lifetime per decoy session |
+| orchestrator/src/bin/trident_trap.rs | `OUTBOX_CAP` | `1024` | adapter-local | Trident trap adapter bounded IPC outbox capacity |
+| orchestrator/src/bin/trident_trap.rs | `SUBMIT_QUEUE` | `1024` | adapter-local | Trident trap internal detection submission channel cap |
+| orchestrator/src/block_table.rs | `DEFAULT_SOURCE` | `u8::MAX` | bit-layout | Numeric fallback source id for unclassified detections |
+| orchestrator/src/block_table.rs | `MAX_SOURCE_NAMES` | `16` | protocol-format | Maximum source name registrations mapped into fixed u8 source ids |
+| orchestrator/src/block_table.rs | `STATE_SCHEMA` | `1` | protocol-format | On-disk block_table state snapshot schema version |
+| orchestrator/src/defense.rs | `STORM_FLAGS` | `common::storm::STORM_FLAGS` | bit-layout | Re-export of common::storm::STORM_FLAGS preset |
+| orchestrator/src/delivery.rs | `ANSWER_READ_SLICE` | `Duration::from_millis(100)` | adapter-local | Non-blocking IPC read poll interval while awaiting answer line |
+| orchestrator/src/flowspec.rs | `CLEANUP_PAUSE` | `Duration::from_millis(500)` | adapter-local | Shutdown delay waiting for gobgp rule cleanup process exit |
+| orchestrator/src/flowspec.rs | `DEFAULT_COMMUNITY_ASN` | `64512` | protocol-format | RFC 4360 / internal default AS number for FlowSpec traffic-rate communities |
+| orchestrator/src/flowspec.rs | `MAX_COMMAND_OUTPUT_BYTES` | `64 * 1024` | adapter-local | Bounded stdout/stderr read capture per gobgp CLI invocation |
+| orchestrator/src/flowspec.rs | `MAX_DIAGNOSTIC_BYTES` | `64 * 1024` | adapter-local | Bounded error diagnostic excerpt from gobgp stderr |
+| orchestrator/src/main.rs | `LIST_BANS_MAX` | `4096` | cli-display | Server cap matching NC / CTL list-bans query response size |
+| orchestrator/src/main.rs | `PEER_SILENCE` | `Duration::from_millis(common::load::PEER_SILENCE_MS)` | internal-heuristic | common::load::PEER_SILENCE_MS as a Duration, the cluster view's TTL |
+| orchestrator/src/main.rs | `TELEMETRY_INTERVAL` | `Duration::from_millis(common::load::TELEMETRY_INTERVAL_MS)` | internal-heuristic | Periodic telemetry summary broadcast interval |
+| orchestrator/src/mesh_sync.rs | `AUDIT_HEAD_INTERVAL` | `std::time::Duration::from_secs(60)` | internal-heuristic | Periodic mesh broadcast cadence for signed audit log heads |
+| orchestrator/src/p2p.rs | `ENVELOPE_HEADER_LEN` | `common::wire::HEADER_LEN` | protocol-format | Alias of common::wire::HEADER_LEN for P2P envelope parsing |
+| orchestrator/src/p2p.rs | `LEGACY_KEY_FILE_LEN` | `1952 + 4000` | protocol-format | Exact byte length of legacy Dilithium3 keypair file rejected on load |
+| orchestrator/src/p2p.rs | `REPLAY_PER_SENDER` | `2 * (FRAME_BURST as usize + FRAMES_PER_SEC as usize * (REPLAY_WINDOW_MS / 1000) as usize)` | internal-heuristic | Per-peer bounded nonce ring capacity computed from frame rate and replay window |
+| orchestrator/src/p2p.rs | `REPLAY_WINDOW_MS` | `common::replay::REPLAY_WINDOW_MS` | internal-heuristic | Local alias of contracted common::replay::REPLAY_WINDOW_MS (NC-REPLAY-WINDOW) |
+| orchestrator/src/p2p.rs | `VERIFY_SMALL_MICROS` | `25.0` | internal-heuristic | Calibration constant estimating small-frame ML-DSA verify CPU cost |
+| orchestrator/src/p2p.rs | `WIRE_VERSION_MAX` | `common::wire::VERSION_MAX` | protocol-format | Alias of common::wire::VERSION_MAX |
+| orchestrator/src/p2p.rs | `WIRE_VERSION_MIN` | `common::wire::VERSION_MIN` | protocol-format | Alias of common::wire::VERSION_MIN |
+| orchestrator/src/replay.rs | `MAX_DIAGNOSTIC_BYTES` | `512` | internal-heuristic | Bounded replay mismatch diagnostic string width |
+| orchestrator/src/replay.rs | `MAX_INSUFFICIENT_REASONS` | `32` | internal-heuristic | Maximum explanatory reasons collected per non-reproducible challenge |
+| orchestrator/src/replay.rs | `MAX_MISMATCH_EXAMPLES` | `128` | internal-heuristic | Maximum divergence samples attached to a replay diagnostic |
+| orchestrator/src/source_modes.rs | `MAX_CAUSE_BYTES` | `256` | protocol-format | Maximum UTF-8 byte length of a source-mode switch cause string |
+| orchestrator/src/source_modes.rs | `MAX_FILE_BYTES` | `64 * 1024` | adapter-local | Maximum byte size of signed source-modes table file read at startup/reload |
+| orchestrator/src/source_modes.rs | `MAX_NAME_BYTES` | `64` | protocol-format | Maximum UTF-8 byte length of a source identifier in source_modes |
+| orchestrator/src/state_input.rs | `MAX_EVENT_BYTES` | `32` | protocol-format | Maximum UTF-8 byte length of an event id parsed from state JSON |
+| orchestrator/src/state_input.rs | `MAX_ID_BYTES` | `64` | protocol-format | Maximum UTF-8 byte length of a generic record/node id in state JSON |
+| orchestrator/src/state_input.rs | `MAX_JSON_ATOM_BYTES` | `32` | protocol-format | Maximum token length for scalar JSON numbers/atoms in streaming reader |
+| orchestrator/src/state_input.rs | `MAX_JSON_STRING_BYTES` | `6 * block_table::MAX_REASON_BYTES` | protocol-format | JSON string cap derived from contracted MAX_REASON_BYTES |
+| orchestrator/src/state_input.rs | `MAX_SOURCE_BYTES` | `64` | protocol-format | Maximum UTF-8 byte length of a source label in state JSON |
+| orchestrator/src/state_input.rs | `MAX_TARGET_BYTES` | `43` | protocol-format | Maximum UTF-8 byte length of a canonical CIDR target in state JSON |
+| orchestrator/src/state_input.rs | `READ_BUFFER_BYTES` | `65_536` | adapter-local | Internal 64 KiB BufReader prefetch size independent of admission bounds |
+| orchestrator/src/state_store.rs | `STATE_WRITE_BUFFER` | `1 << 20` | internal-heuristic | Internal 1 MiB BufWriter chunk size for state snapshot serialization |
+| orchestrator/src/bin/interdict-crowdsec.rs | `--max-signals-per-sec` | `#[arg(long, default_value = "200")]` | adapter-local | How fast the CrowdSec adapter sends signals; the node's own bound is NC-IPC-LINE-RATE |
+| orchestrator/src/bin/interdict-crowdsec.rs | `--poll-secs` | `#[arg(long, default_value = "5")]` | adapter-local | How often the CrowdSec adapter asks the Local API for decisions |
+| orchestrator/src/bin/interdict-suricata.rs | `--cooldown-secs` | `#[arg(long, default_value = "60")]` | adapter-local | How long the Suricata adapter does not repeat a signal for the same target |
+| orchestrator/src/bin/interdict-suricata.rs | `--ignore-sid` | `#[arg(long, value_name = "SID")]` | identifier | A Suricata signature's number, not a bound |
+| orchestrator/src/bin/interdict-suricata.rs | `--max-alert-age-secs` | `#[arg(long, default_value = "600", value_parser = forwarding_age_secs)]` | adapter-local | Which alerts the Suricata adapter still forwards; described in docs/INTEGRATIONS.md |
+| orchestrator/src/bin/interdict-suricata.rs | `--max-severity` | `#[arg(long, default_value = "2")]` | adapter-local | Which alerts the Suricata adapter forwards; described in docs/INTEGRATIONS.md |
+| orchestrator/src/bin/interdict-suricata.rs | `--max-signals-per-sec` | `#[arg(long, default_value = "50")]` | adapter-local | How fast the Suricata adapter sends signals; the node's own bound is NC-IPC-LINE-RATE |
+| orchestrator/src/main.rs | `--node-id` | `#[arg(long, default_value = "1")]` | identifier | The node's identity, not a bound |
+| orchestrator/src/main.rs | `--trap-port` | `#[arg(long, value_name = "PORT")]` | identifier | A port number, not a bound |
+| orchestrator/src/main.rs | `--xdp-trap-port` | `#[arg(long, default_value_t = 44333)]` | identifier | A port number, not a bound; 0 turns the trap off |
+| orchestrator/src/p2p.rs | `EnvelopeSpec.max_active` | read from the file | per-peer-override | That bound for one peer |
+| orchestrator/src/p2p.rs | `EnvelopeSpec.max_known` | read from the file | per-peer-override | That bound for one peer |
+| orchestrator/src/p2p.rs | `EnvelopeSpec.max_ttl_secs` | read from the file | per-peer-override | That bound for one peer |
+| orchestrator/src/p2p.rs | `PeerEntry.node_id` | read from the file | identifier | Which node the entry pins |
+| orchestrator/src/state_input.rs | `State.saved_ms` | read from the file | protocol-format | When the node's own state file was written |
+| orchestrator/src/state_input.rs | `State.schema` | read from the file | protocol-format | Version of the node's own state file |

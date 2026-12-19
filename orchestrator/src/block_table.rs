@@ -357,7 +357,7 @@ fn horizon(expires: Option<u64>) -> u64 {
 pub const LEASE_ROOM_BATCH: usize = 1024;
 
 /// Distinct nodes remembered per retracted id (the issuer plus a few others).
-const MAX_RETRACTORS: usize = 4;
+pub const MAX_RETRACTORS: usize = 4;
 
 /// What one peer may impose on this node (ADR-7). Claims outside it are known and shared but
 /// not enforced here.

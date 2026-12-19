@@ -50,7 +50,7 @@ class NumericContractsCheckerTest(unittest.TestCase):
         }))
         ex = exemptions if exemptions is not None else [
             {"path": "orchestrator/src/main.rs", "const": "INTERNAL",
-             "category": "internal-heuristic", "reason": "local test fixture"}
+             "value": "7", "category": "internal-heuristic", "reason": "local test fixture"}
         ]
         (r / "docs/numeric-contract-exemptions.json").write_text(json.dumps({
             "format": CNC.EXEMPTIONS_FORMAT,
@@ -105,12 +105,40 @@ class NumericContractsCheckerTest(unittest.TestCase):
     def test_overlap_between_contract_and_exemption_fails(self):
         r = self._minimal_repo(exemptions=[
             {"path": "common/src/lib.rs", "const": "CAP",
-             "category": "internal-heuristic", "reason": "duplicate"},
+             "value": "64", "category": "internal-heuristic", "reason": "duplicate"},
             {"path": "orchestrator/src/main.rs", "const": "INTERNAL",
-             "category": "internal-heuristic", "reason": "ok"},
+             "value": "7", "category": "internal-heuristic", "reason": "ok"},
         ])
         problems, _ = CNC.check_repository(r)
         self.assertTrue(any("both contracted" in p and "CAP" in p for p in problems), problems)
+
+    def test_an_exempted_number_changed_in_the_code_alone_fails(self):
+        """PROTECTED_REFRESH, 2 s, was exempted: 3600 in its place passed (Codex on 6c0128cccdac)."""
+        wait = {"path": "orchestrator/src/main.rs", "const": "WAIT", "value": "Duration::from_secs(2)",
+                "category": "internal-heuristic", "reason": "r"}
+        def problems(rust, *more):
+            return CNC.check_repository(self._minimal_repo(
+                extra_rust=self.ARGS.replace("#[arg(long)]\n    peer", "#[arg(skip)]\n    peer") + rust,
+                exemptions=[dict(wait, const="INTERNAL", value="7"), wait],
+                flag_exemptions=[{"path": "orchestrator/src/main.rs", "flag": f, "value": v, "category": "identifier", "reason": "r"}
+                                 for f, v in (("--peer-max-ttl", "#[arg(skip)]"), ("--quorum", '#[arg(long, default_value = "2")]'),
+                                              ("--share", "#[arg(long)] #[allow(dead_code)]"))]))[0]
+        same = 'const NAME: &str = r#"a"b"#;\nconst WAIT: Duration =\n    Duration::from_secs(2); // two\n'
+        self.assertEqual(problems(same), [])
+        for changed in (same.replace("(2)", "(3600)"), same + "impl X {\n    const WAIT: Duration = Duration::ZERO;\n}\n"):
+            found = problems(changed)
+            self.assertEqual(len(found), 1, found)
+            self.assertIn("exempted const orchestrator/src/main.rs:WAIT is 'Duration::from_secs(", found[0])
+        before, self.ARGS = self.ARGS, self.ARGS.replace('"2"', '"9"')
+        self.addCleanup(setattr, self, "ARGS", before)
+        found = problems(same)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("exempted flag orchestrator/src/main.rs:--quorum", found[0])
+
+    def test_a_contract_may_name_a_constant_of_a_type(self):
+        r = self._minimal_repo(extra_rust="impl Log {\n    const QUEUE: usize = 5;\n}\n",
+                               nc_extra='    nc!("NC-Q", super::Log::QUEUE);\n', json_extra=[{"id": "NC-Q"}])
+        self.assertEqual(CNC.check_repository(r)[0], [])
 
     def test_stale_empty_reason_bad_category_duplicate_and_unsorted_exemption_fail(self):
         r = self._minimal_repo(exemptions=[
@@ -153,14 +181,14 @@ class NumericContractsCheckerTest(unittest.TestCase):
         problems, summary = CNC.check_repository(self._minimal_repo(
             extra_rust=self.ARGS,
             flag_exemptions=[{"path": "orchestrator/src/main.rs", "flag": "--share",
-                              "category": "identifier", "reason": "r"}],
+                              "value": "#[arg(long)] #[allow(dead_code)]", "category": "identifier", "reason": "r"}],
             **self._flag_contracts(("NC-QUORUM", "quorum"), ("NC-TTL", "peer_max_ttl"))))
         self.assertEqual(problems, [])
         self.assertIn("3 numeric flags (2 contracted, 1 exempted)", summary)
 
     def test_a_flag_contract_or_exemption_names_a_flag_that_exists_once(self):
         stale = {"path": "orchestrator/src/main.rs", "flag": "--gone", "category": "identifier", "reason": "r"}
-        both = dict(stale, flag="--quorum")
+        both = dict(stale, flag="--quorum", value='#[arg(long, default_value = "2")]')
         problems, _ = CNC.check_repository(self._minimal_repo(
             extra_rust=self.ARGS, flag_exemptions=[stale, both],
             **self._flag_contracts(("NC-Q", "quorum"), ("NC-Q2", "quorum"), ("NC-IF", "interface"),

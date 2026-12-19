@@ -40,7 +40,7 @@ pub const MAX_DIAGNOSTIC_BYTES: usize = 64 * 1024;
 pub const SHUTDOWN_BUDGET: Duration = Duration::from_secs(10);
 /// Work renews only after a completed round and this monotonic pause, regardless
 /// of CLI success, effect or intent changes. It is not a global call-rate limit.
-const ROUND_PAUSE: Duration = Duration::from_secs(1);
+pub const ROUND_PAUSE: Duration = Duration::from_secs(1);
 const CLEANUP_PAUSE: Duration = Duration::from_millis(500);
 
 /// One completed read of both local RIB families. Age starts before the first CLI

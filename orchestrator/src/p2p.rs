@@ -1509,15 +1509,19 @@ pub async fn connect_to_peer(
     run_connection(stream, peer_addr, node_id, crypto, cmd_tx, registry, None).await
 }
 
-/// Delay before the next dial: doubles from 1 s up to 30 s, and starts over after a connection
-/// that stayed up for at least 30 s.
+/// The first pause before a seed peer is dialled again.
+pub const DIAL_BACKOFF_MIN: Duration = Duration::from_secs(1);
+/// The longest pause between dials, and how long a connection must have lived for the pause to
+/// start over.
+pub const DIAL_BACKOFF_MAX: Duration = Duration::from_secs(30);
+
+/// Delay before the next dial: doubles from DIAL_BACKOFF_MIN up to DIAL_BACKOFF_MAX, and starts
+/// over after a connection that stayed up for at least DIAL_BACKOFF_MAX.
 pub fn next_backoff(previous: Duration, connection_lived: Duration) -> Duration {
-    const MIN: Duration = Duration::from_secs(1);
-    const MAX: Duration = Duration::from_secs(30);
-    if connection_lived >= MAX {
-        MIN
+    if connection_lived >= DIAL_BACKOFF_MAX {
+        DIAL_BACKOFF_MIN
     } else {
-        (previous * 2).clamp(MIN, MAX)
+        (previous * 2).clamp(DIAL_BACKOFF_MIN, DIAL_BACKOFF_MAX)
     }
 }
 

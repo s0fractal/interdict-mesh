@@ -38,8 +38,8 @@ pub const MAX_ANSWER_BYTES: usize = 8192;
 // A fixed short read timeout lets the loop check its total deadline without
 // changing socket options after a peer has closed (EINVAL on macOS).
 const ANSWER_READ_SLICE: Duration = Duration::from_millis(100);
-const BACKOFF_MIN: Duration = Duration::from_millis(500);
-const BACKOFF_MAX: Duration = Duration::from_secs(10);
+pub const BACKOFF_MIN: Duration = Duration::from_millis(500);
+pub const BACKOFF_MAX: Duration = Duration::from_secs(10);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
