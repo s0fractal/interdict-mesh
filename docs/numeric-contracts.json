@@ -774,7 +774,9 @@
             "ADR-0025",
             "ADR-0019",
             "a_peers_retractions_leave_room_for_this_nodes_own",
-            "a_peers_retraction_of_a_held_claim_lifts_it_with_the_records_full"
+            "a_peers_retraction_of_a_held_claim_lifts_it_with_the_records_full",
+            "an_own_retraction_refused_below_the_reserve_is_counted",
+            "interdict_own_retractions_refused_below_reserve_total"
           ]
         },
         {
