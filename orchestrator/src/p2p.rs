@@ -631,7 +631,7 @@ impl TrustStore {
 
 /// Nonces one sender can bring within the window: its frame limit (ADR-0013) over the window,
 /// for the two connections a pair of nodes holds when each lists the other as a seed.
-const REPLAY_PER_SENDER: usize =
+pub(crate) const REPLAY_PER_SENDER: usize =
     2 * (FRAME_BURST as usize + FRAMES_PER_SEC as usize * (REPLAY_WINDOW_MS / 1000) as usize);
 
 /// One sender's remembered nonces, in arrival order, and the floor its purged ones left

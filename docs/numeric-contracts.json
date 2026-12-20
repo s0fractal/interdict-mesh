@@ -224,6 +224,18 @@
             "replay_memory_expires_by_arrival_and_keeps_its_window",
             "one_sender_cannot_crowd_out_another_in_the_replay_memory"
           ]
+        },
+        {
+          "id": "NC-REPLAY-PER-SENDER",
+          "unit": "nonces",
+          "scope": "one sender, nonces remembered within NC-REPLAY-WINDOW",
+          "source": "derived: 2 connections x (NC-PEER-FRAME-BURST + NC-PEER-FRAME-RATE x NC-REPLAY-WINDOW)",
+          "promises": "past it that sender's frames are refused until older nonces expire, so a replay is never admitted for want of room, and no other sender loses room to it",
+          "not": "that a sender within its frame limits is always admitted if a pair of nodes ever held more than NC-CONNECTIONS-PER-NODE connections",
+          "refs": [
+            "ADR-0013",
+            "one_sender_cannot_crowd_out_another_in_the_replay_memory"
+          ]
         }
       ]
     },
@@ -713,6 +725,43 @@
             "ADR-0035",
             "ADR-0037",
             "source_names_are_bounded_and_later_ones_take_the_default_mode",
+            "a_source_modes_file_that_does_not_read_is_refused_whole"
+          ]
+        },
+        {
+          "id": "NC-SOURCE-MODES-FILE",
+          "unit": "bytes",
+          "scope": "the table of source modes the store's compiler writes (--source-modes-file), at start and at each reload",
+          "source": "compile-time constant",
+          "promises": "a larger file is refused whole: the node does not start on it, and a reload keeps the modes in force",
+          "not": "that a file under it is accepted: names, causes, modes and their number are checked after it is read",
+          "refs": [
+            "ADR-0037",
+            "a_source_modes_file_past_its_read_bound_is_refused_whole",
+            "the_largest_source_modes_file_fits_its_read_bound"
+          ]
+        },
+        {
+          "id": "NC-SOURCE-NAME-BYTES",
+          "unit": "bytes",
+          "scope": "one source's name in --source-mode and in the table of source modes",
+          "source": "compile-time constant",
+          "promises": "a longer name refuses the start, or the whole table at a reload, and the modes in force stay",
+          "not": "which names a detector may put in a signal: those are bounded apart from this",
+          "refs": [
+            "ADR-0035",
+            "a_source_modes_file_that_does_not_read_is_refused_whole"
+          ]
+        },
+        {
+          "id": "NC-SOURCE-CAUSE-BYTES",
+          "unit": "bytes",
+          "scope": "the cause beside one source in the table of source modes, as the audit log records it",
+          "source": "compile-time constant",
+          "promises": "a longer cause, an empty one, or one with a character the record's format reserves refuses the whole table",
+          "not": "that the cause is true: it is the compiler's word",
+          "refs": [
+            "ADR-0037",
             "a_source_modes_file_that_does_not_read_is_refused_whole"
           ]
         }
@@ -1336,6 +1385,57 @@
           "refs": [
             "TRAP-S1",
             "a_trickling_client_cannot_hold_a_trap_slot_past_the_session_deadline"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "The shadow gate's reading of the audit log (monitor; ADR-0036)",
+      "contracts": [
+        {
+          "id": "NC-GATE-FLUSHES",
+          "unit": "flushes",
+          "scope": "operator flushes monitor keeps while it reads one audit log",
+          "source": "compile-time constant",
+          "promises": "when one is dropped for room, the gate answers AUDIT_GAP for every source instead of judging without it",
+          "not": "a bound on the log's length or on how long reading it takes",
+          "refs": [
+            "ADR-0036"
+          ]
+        },
+        {
+          "id": "NC-GATE-ENDS",
+          "unit": "records",
+          "scope": "one target: ends that wait for their outcome, and, apart from them, corrections",
+          "source": "compile-time constant",
+          "promises": "when a correction still within NC-GATE-CORRECTIONS is dropped for room, the gate answers AUDIT_GAP for every source instead of judging without it",
+          "not": "that a target's every end is matched to its own block: an end dropped from the first list only leaves the human report's reason less exact",
+          "refs": [
+            "ADR-0036",
+            "ends_waiting_for_their_outcome_are_bounded_and_dated"
+          ]
+        },
+        {
+          "id": "NC-GATE-CORRECTIONS",
+          "unit": "ms",
+          "scope": "one target's operator lifts and protected releases, kept for outcomes still to come",
+          "source": "compile-time constant",
+          "promises": "a correction is kept at least this long, unless NC-GATE-ENDS drops it and the gate says AUDIT_GAP, so an outcome written within it is counted as regret where the correction covers it",
+          "not": "that a correction is known at all: harm nobody reported leaves no record",
+          "refs": [
+            "ADR-0036"
+          ]
+        },
+        {
+          "id": "NC-GATE-FLUSH-WINDOW",
+          "unit": "ms",
+          "scope": "an outcome that follows a flush with no record naming its end",
+          "source": "compile-time constant",
+          "promises": "within it the outcome counts as corrected by the flush, which is regret; later it is listed as other",
+          "not": "that an outcome past it was right: what its end was is not known",
+          "refs": [
+            "ADR-0036",
+            "a_flush_is_counted_only_for_what_it_can_have_released"
           ]
         }
       ]

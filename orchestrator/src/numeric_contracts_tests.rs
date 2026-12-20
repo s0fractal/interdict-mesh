@@ -203,6 +203,7 @@ fn constants() -> Vec<(&'static str, &'static str, Value)> {
         nc!("NC-BULK-QUEUE", crate::p2p::BULK_QUEUE),
         nc!("NC-CLOCK-SKEW", common::replay::MAX_CLOCK_SKEW_MS),
         nc!("NC-REPLAY-WINDOW", common::replay::REPLAY_WINDOW_MS),
+        nc!("NC-REPLAY-PER-SENDER", crate::p2p::REPLAY_PER_SENDER),
         nc!("NC-IPC-CONNECTIONS", super::IPC_MAX_CONNS),
         nc!("NC-IPC-IDLE", super::IPC_IDLE),
         nc!("NC-IPC-LINE-BYTES", super::MAX_IPC_LINE),
@@ -275,6 +276,22 @@ fn constants() -> Vec<(&'static str, &'static str, Value)> {
         nc!("NC-FLOWSPEC-RIB-BYTES", crate::flowspec::MAX_RIB_BYTES),
         nc!("NC-FLOWSPEC-SHUTDOWN", crate::flowspec::SHUTDOWN_BUDGET),
         nc!("NC-SOURCE-MODES", crate::block_table::MAX_SOURCE_NAMES),
+        nc!("NC-SOURCE-MODES-FILE", crate::source_modes::MAX_FILE_BYTES),
+        nc!("NC-SOURCE-NAME-BYTES", crate::source_modes::MAX_NAME_BYTES),
+        nc!(
+            "NC-SOURCE-CAUSE-BYTES",
+            crate::source_modes::MAX_CAUSE_BYTES
+        ),
+        nc!("NC-GATE-FLUSHES", orchestrator::limits::MAX_FLUSHES),
+        nc!("NC-GATE-ENDS", orchestrator::limits::MAX_ENDS),
+        nc!(
+            "NC-GATE-CORRECTIONS",
+            orchestrator::limits::CORRECTION_HORIZON_MS
+        ),
+        nc!(
+            "NC-GATE-FLUSH-WINDOW",
+            orchestrator::limits::FLUSH_WINDOW_MS
+        ),
         nc!("NC-LISTED-BANS", super::LIST_BANS_MAX),
         nc!("NC-CROWDSEC-OUTBOX", orchestrator::limits::CROWDSEC_OUTBOX),
         nc!("NC-SURICATA-OUTBOX", orchestrator::limits::SURICATA_OUTBOX),

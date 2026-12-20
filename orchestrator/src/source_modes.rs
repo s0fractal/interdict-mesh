@@ -279,6 +279,24 @@ mod tests {
     }
 
     #[test]
+    fn a_source_modes_file_past_its_read_bound_is_refused_whole() {
+        let text = format!(
+            r#"{{"format":"{FORMAT}","sources":[{{"source":"s","mode":"observe","cause":"c"}}]}}"#
+        );
+        let path = std::env::temp_dir().join(format!(
+            "interdict-smb-{}-{}.json",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        let padded = |len: u64| text.clone() + &" ".repeat(len as usize - text.len());
+        std::fs::write(&path, padded(MAX_FILE_BYTES)).unwrap();
+        assert_eq!(read(&path).unwrap().map(|e| e.len()), Some(1));
+        std::fs::write(&path, padded(MAX_FILE_BYTES + 1)).unwrap();
+        assert!(read(&path).unwrap_err().contains("is larger than"));
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
     fn the_largest_source_modes_file_fits_its_read_bound() {
         let names: Vec<String> = (0..MAX_SOURCE_NAMES)
             .map(|i| format!("{i:0>width$}", width = MAX_NAME_BYTES))

@@ -38,6 +38,7 @@ bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.
 |---|---|---|---|---|---|---|---|---|
 | NC-CLOCK-SKEW | `common::replay::MAX_CLOCK_SKEW_MS` | 30 000 | ms | an envelope's timestamp against this node's clock, both ways | compile-time constant | an envelope stamped further than this from the local clock is refused; the bound is inclusive | clock synchronisation: two nodes further apart than this refuse each other | ADR-0013 |
 | NC-REPLAY-WINDOW | `common::replay::REPLAY_WINDOW_MS` | 60 000 | ms | one sender, nonces remembered after arrival | derived: 2 x NC-CLOCK-SKEW | a nonce is remembered until a frame carrying it could no longer pass the skew check, inclusive | a memory bound by itself: the per-sender count bound follows from NC-PEER-FRAME-RATE and NC-PEER-FRAME-BURST over this window | ADR-0013, `replay_memory_expires_by_arrival_and_keeps_its_window`, `one_sender_cannot_crowd_out_another_in_the_replay_memory` |
+| NC-REPLAY-PER-SENDER | `crate::p2p::REPLAY_PER_SENDER` | 70 000 | nonces | one sender, nonces remembered within NC-REPLAY-WINDOW | derived: 2 connections x (NC-PEER-FRAME-BURST + NC-PEER-FRAME-RATE x NC-REPLAY-WINDOW) | past it that sender's frames are refused until older nonces expire, so a replay is never admitted for want of room, and no other sender loses room to it | that a sender within its frame limits is always admitted if a pair of nodes ever held more than NC-CONNECTIONS-PER-NODE connections | ADR-0013, `one_sender_cannot_crowd_out_another_in_the_replay_memory` |
 
 ## Local sockets (ADR-0013, F11)
 
@@ -94,6 +95,9 @@ bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.
 | NC-BLOCK-TTL-MAX | `--block-ttl-max` | 86 400 | s | every detector decision that expires: this node's own, and a peer's while it is enforced here | the flag's default; a value below --block-ttl counts as --block-ttl, for this node's own decisions and for a peer's alike | no expiring detector decision, escalated or with a duration its source named, is enforced here for longer | an end for --block, for operator bans, or for this node's own detector decisions under --block-ttl 0; and a new decision about the same target starts a new lifetime | `detector_blocks_escalate_and_are_capped`, `a_source_duration_is_the_ttl_within_the_ceiling_and_adds_no_strike`, `the_peer_ttl_ceiling_is_raised_with_the_nodes_own` |
 | NC-PROTECTED-REFRESH | `super::PROTECTED_REFRESH` | 2 | s | this host's own addresses and default gateways, which are never blocked | compile-time constant | they are read again at this interval; when they changed, the never-block policy is replaced and every claim checked against it, so an address that became protected is released then and not only refused afterwards | a deadline for the release: the read, the table's lock and the kernel's answer come after the interval; while the read fails the last known addresses stay in force and the node reports itself DEGRADED | POLICY-L1, `a_target_that_becomes_protected_is_released_and_its_waiting_claims_stay_out` |
 | NC-SOURCE-MODES | `crate::block_table::MAX_SOURCE_NAMES` | 16 | sources | source names this node tells apart, each with its own mode (observe or drop) | compile-time constant, equal to NC-SOURCE-LABELS (held equal at build) | a configuration or a reload that names more is refused whole and the modes in force stay; a name first seen in a signal takes a free place | that every source gets its own mode: once the places are taken, a later name's reasons count as the default source's and follow --source-mode-default | ADR-0035, ADR-0037, `source_names_are_bounded_and_later_ones_take_the_default_mode`, `a_source_modes_file_that_does_not_read_is_refused_whole` |
+| NC-SOURCE-MODES-FILE | `crate::source_modes::MAX_FILE_BYTES` | 65 536 (64 KiB) | bytes | the table of source modes the store's compiler writes (--source-modes-file), at start and at each reload | compile-time constant | a larger file is refused whole: the node does not start on it, and a reload keeps the modes in force | that a file under it is accepted: names, causes, modes and their number are checked after it is read | ADR-0037, `a_source_modes_file_past_its_read_bound_is_refused_whole`, `the_largest_source_modes_file_fits_its_read_bound` |
+| NC-SOURCE-NAME-BYTES | `crate::source_modes::MAX_NAME_BYTES` | 64 | bytes | one source's name in --source-mode and in the table of source modes | compile-time constant | a longer name refuses the start, or the whole table at a reload, and the modes in force stay | which names a detector may put in a signal: those are bounded apart from this | ADR-0035, `a_source_modes_file_that_does_not_read_is_refused_whole` |
+| NC-SOURCE-CAUSE-BYTES | `crate::source_modes::MAX_CAUSE_BYTES` | 256 | bytes | the cause beside one source in the table of source modes, as the audit log records it | compile-time constant | a longer cause, an empty one, or one with a character the record's format reserves refuses the whole table | that the cause is true: it is the compiler's word | ADR-0037, `a_source_modes_file_that_does_not_read_is_refused_whole` |
 
 ## What a peer may impose (flags and the peers file; ADR-0007)
 
@@ -181,6 +185,15 @@ bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.
 | NC-TRAP-CONNECTIONS | `orchestrator::limits::TRAP_CONNECTIONS` | 256 | connections | connections the trap serves at once, over all its ports | compile-time constant | one more is closed at once, so a flood cannot exhaust the host's memory or file descriptors | a ban for a connection closed this way: it makes no signal | TRAP-S1 |
 | NC-TRAP-SESSION | `orchestrator::limits::TRAP_SESSION` | 300 | s | one connection of the trap | compile-time constant | a connection gives its place back by then, however slowly the client reads or writes | a minimum: most sessions end with the client | TRAP-S1, `a_trickling_client_cannot_hold_a_trap_slot_past_the_session_deadline` |
 
+## The shadow gate's reading of the audit log (monitor; ADR-0036)
+
+| Id | Constant, flag or setting | Value | Unit | Scope | Source | Promises | Does not promise | Refs |
+|---|---|---|---|---|---|---|---|---|
+| NC-GATE-FLUSHES | `orchestrator::limits::MAX_FLUSHES` | 4 096 | flushes | operator flushes monitor keeps while it reads one audit log | compile-time constant | when one is dropped for room, the gate answers AUDIT_GAP for every source instead of judging without it | a bound on the log's length or on how long reading it takes | ADR-0036 |
+| NC-GATE-ENDS | `orchestrator::limits::MAX_ENDS` | 16 | records | one target: ends that wait for their outcome, and, apart from them, corrections | compile-time constant | when a correction still within NC-GATE-CORRECTIONS is dropped for room, the gate answers AUDIT_GAP for every source instead of judging without it | that a target's every end is matched to its own block: an end dropped from the first list only leaves the human report's reason less exact | ADR-0036, `ends_waiting_for_their_outcome_are_bounded_and_dated` |
+| NC-GATE-CORRECTIONS | `orchestrator::limits::CORRECTION_HORIZON_MS` | 3 600 000 | ms | one target's operator lifts and protected releases, kept for outcomes still to come | compile-time constant | a correction is kept at least this long, unless NC-GATE-ENDS drops it and the gate says AUDIT_GAP, so an outcome written within it is counted as regret where the correction covers it | that a correction is known at all: harm nobody reported leaves no record | ADR-0036 |
+| NC-GATE-FLUSH-WINDOW | `orchestrator::limits::FLUSH_WINDOW_MS` | 3 000 | ms | an outcome that follows a flush with no record naming its end | compile-time constant | within it the outcome counts as corrected by the flush, which is regret; later it is listed as other | that an outcome past it was right: what its end was is not known | ADR-0036, `a_flush_is_counted_only_for_what_it_can_have_released` |
+
 ## Numbers without a contract
 
 As the code declares them (`docs/numeric-contract-exemptions.json`, held to the code by
@@ -252,11 +265,7 @@ As the code declares them (`docs/numeric-contract-exemptions.json`, held to the 
 | orchestrator/src/bin/interdict-fastnetmon-notify.rs | `RETRY_POLL` | `Duration::from_millis(100)` | adapter-local | Poll sleep between transient IPC reconnect attempts |
 | orchestrator/src/bin/interdict-suricata.rs | `MAX_POLL_BYTES` | `1024 * 1024` | adapter-local | Maximum EVE file bytes drained per poll iteration |
 | orchestrator/src/bin/interdict-suricata.rs | `MAX_POLL_LINES` | `256` | adapter-local | Maximum EVE lines drained per poll iteration |
-| orchestrator/src/bin/monitor.rs | `CORRECTION_HORIZON_MS` | `3_600_000` | adapter-local | Monitor regret lookahead window after source block emission |
-| orchestrator/src/bin/monitor.rs | `FLUSH_WINDOW_MS` | `3000` | adapter-local | Monitor false-positive burst coalescing window |
-| orchestrator/src/bin/monitor.rs | `MAX_ENDS` | `16` | adapter-local | Bounded tail window of recent ended-claim timestamps in monitor |
-| orchestrator/src/bin/monitor.rs | `MAX_FLUSHES` | `4096` | adapter-local | Bounded ring of recent flush events tracked by monitor |
-| orchestrator/src/bin/monitor.rs | `RELAPSE_MS` | `10 * 60 * 1000` | adapter-local | Monitor relapse classification horizon for re-blocked prefixes |
+| orchestrator/src/bin/monitor.rs | `RELAPSE_MS` | `10 * 60 * 1000` | adapter-local | How soon a new decision after an operator's lift is shown as a relapse in monitor's report; the shadow gate does not read it |
 | orchestrator/src/bin/trident_trap.rs | `DEFAULT_TRAP_PORTS` | `[22, 80, 443, 3306, 6379, 8443]` | adapter-local | The ports the trap listens on when none are given; which ports, not how many |
 | orchestrator/src/bin/trident_trap.rs | `NODE` | `OnceLock::new()` | runtime-state | The trap's link to its node, set once at start |
 | orchestrator/src/block_table.rs | `ANCHOR` | `std::sync::OnceLock::new()` | runtime-state | The instant the node's monotonic clock counts from |
@@ -284,7 +293,6 @@ As the code declares them (`docs/numeric-contract-exemptions.json`, held to the 
 | orchestrator/src/p2p.rs | `KEY_FILE_MAGIC` | `b"SKK2"` | protocol-format | The bytes that begin a node's key file |
 | orchestrator/src/p2p.rs | `LEGACY_KEY_FILE_LEN` | `1952 + 4000` | protocol-format | Exact byte length of legacy Dilithium3 keypair file rejected on load |
 | orchestrator/src/p2p.rs | `NEXT_CONNECTION_ID` | `std::sync::atomic::AtomicU64::new(1)` | runtime-state | The next connection's number, counted from 1 |
-| orchestrator/src/p2p.rs | `REPLAY_PER_SENDER` | `2 * (FRAME_BURST as usize + FRAMES_PER_SEC as usize * (REPLAY_WINDOW_MS / 1000) as usize)` | internal-heuristic | Per-peer bounded nonce ring capacity computed from frame rate and replay window |
 | orchestrator/src/p2p.rs | `REPLAY_WINDOW_MS` | `common::replay::REPLAY_WINDOW_MS` | internal-heuristic | Local alias of contracted common::replay::REPLAY_WINDOW_MS (NC-REPLAY-WINDOW) |
 | orchestrator/src/p2p.rs | `SIGNATURE_CONTEXT` | `b"sokol-mesh-envelope"` | protocol-format | The bytes signed before each mesh message, which keep its signature from serving elsewhere |
 | orchestrator/src/p2p.rs | `VERIFY_SMALL_MICROS` | `25.0` | internal-heuristic | Calibration constant estimating small-frame ML-DSA verify CPU cost |
@@ -293,9 +301,6 @@ As the code declares them (`docs/numeric-contract-exemptions.json`, held to the 
 | orchestrator/src/replay.rs | `MAX_DIAGNOSTIC_BYTES` | `512` | internal-heuristic | Bounded replay mismatch diagnostic string width |
 | orchestrator/src/replay.rs | `MAX_INSUFFICIENT_REASONS` | `32` | internal-heuristic | Maximum explanatory reasons collected per non-reproducible challenge |
 | orchestrator/src/replay.rs | `MAX_MISMATCH_EXAMPLES` | `128` | internal-heuristic | Maximum divergence samples attached to a replay diagnostic |
-| orchestrator/src/source_modes.rs | `MAX_CAUSE_BYTES` | `256` | protocol-format | Maximum UTF-8 byte length of a source-mode switch cause string |
-| orchestrator/src/source_modes.rs | `MAX_FILE_BYTES` | `64 * 1024` | adapter-local | Maximum byte size of signed source-modes table file read at startup/reload |
-| orchestrator/src/source_modes.rs | `MAX_NAME_BYTES` | `64` | protocol-format | Maximum UTF-8 byte length of a source identifier in source_modes |
 | orchestrator/src/state_input.rs | `MAX_EVENT_BYTES` | `32` | protocol-format | Maximum UTF-8 byte length of an event id parsed from state JSON |
 | orchestrator/src/state_input.rs | `MAX_ID_BYTES` | `64` | protocol-format | Maximum UTF-8 byte length of a generic record/node id in state JSON |
 | orchestrator/src/state_input.rs | `MAX_JSON_ATOM_BYTES` | `32` | protocol-format | Maximum token length for scalar JSON numbers/atoms in streaming reader |
