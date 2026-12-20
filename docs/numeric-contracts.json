@@ -232,6 +232,21 @@
           ]
         },
         {
+          "id": "NC-SEND-WAIT",
+          "unit": "s",
+          "scope": "one message for one peer whose queue is full: a part of a snapshot, or the request for one",
+          "source": "written in the code",
+          "promises": "the sender waits at most this long for room on that peer's queue; then the message is given up. With a part of a snapshot every part after it is given up too, the log says so, and the snapshot is not counted as sent",
+          "not": "delivery: a message on the queue may still wait for the link (NC-FRAME-WRITE) or be lost with it. What was given up is not sent again by itself: the next digest that differs makes the peer ask for a new snapshot, at most one per NC-SYNC-COOLDOWN",
+          "quotes": {
+            "file": "orchestrator/src/p2p.rs",
+            "code": "timeout(Duration::from_secs(2), tx.send(envelope))"
+          },
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
           "id": "NC-DIGEST-INTERVAL",
           "unit": "s",
           "scope": "this node's digest of its own claims, to every connected peer",
@@ -1301,6 +1316,21 @@
           ]
         },
         {
+          "id": "NC-ANCHOR-FINAL-WAIT",
+          "unit": "s",
+          "scope": "a head statement still being written at shutdown",
+          "source": "written in the code",
+          "promises": "shutdown waits at most this long for it, so that its AUDIT_ANCHOR record stands before NODE_SHUTDOWN or not at all",
+          "not": "that the statement is recorded: past the wait its file may exist with no AUDIT_ANCHOR record, and the log says so",
+          "quotes": {
+            "file": "orchestrator/src/main.rs",
+            "code": "anchorer.finish(&sntl_db, Duration::from_secs(2))"
+          },
+          "refs": [
+            "ADR-0022"
+          ]
+        },
+        {
           "id": "NC-AUDIT-QUEUE",
           "unit": "records",
           "scope": "records waiting for the thread that writes the audit log",
@@ -1331,6 +1361,21 @@
           "not": "a smaller loss on power failure than the records written since the last fsync and those still queued",
           "refs": [
             "AUDIT-W2"
+          ]
+        },
+        {
+          "id": "NC-AUDIT-FINAL-FLUSH",
+          "unit": "s",
+          "scope": "the last fsync of the audit log, at shutdown",
+          "source": "written in the code",
+          "promises": "shutdown waits at most this long for the records still queued, NODE_SHUTDOWN among them, to be written and fsynced; one not confirmed by then is an error in the log",
+          "not": "that the last records are on disk when the node stops: without the confirmation some may be missing",
+          "quotes": {
+            "file": "orchestrator/src/main.rs",
+            "code": "sntl_db.flush(Duration::from_secs(2))"
+          },
+          "refs": [
+            "ADR-0013"
           ]
         },
         {
@@ -1450,6 +1495,21 @@
           "refs": [
             "ADR-0013"
           ]
+        },
+        {
+          "id": "NC-VLAN-TAGS",
+          "unit": "tags",
+          "scope": "one packet, the VLAN tags (802.1Q, 802.1ad) before its IP header",
+          "source": "written in the code",
+          "promises": "the kernel program looks for the IP header past at most this many, so the packet's source is checked against the blocklist, and the trap and the TCP flags are checked too",
+          "not": "anything about a packet with more: it passes as one of another protocol, from a blocked source too. A tag the card takes off before the program runs is not counted",
+          "quotes": {
+            "file": "ebpf/src/main.rs",
+            "code": "..2 { if eth_type"
+          },
+          "refs": [
+            "ADR-0013"
+          ]
         }
       ]
     },
@@ -1496,6 +1556,21 @@
           "source": "compile-time constant",
           "promises": "the attempt ends by this deadline",
           "not": "that any number of rules is withdrawn in it",
+          "refs": [
+            "ADR-0020"
+          ]
+        },
+        {
+          "id": "NC-FLOWSPEC-SHUTDOWN-GRACE",
+          "unit": "s",
+          "scope": "the worker that withdraws the node's rules on shutdown, past NC-FLOWSPEC-SHUTDOWN",
+          "source": "written in the code",
+          "promises": "a worker that has not ended this long after its own deadline is stopped, the log says so, and shutdown goes on",
+          "not": "that the rules are withdrawn: those left stay upstream until a speaker drops them or a later start of the node reconciles them",
+          "quotes": {
+            "file": "orchestrator/src/main.rs",
+            "code": "flowspec::SHUTDOWN_BUDGET + Duration::from_secs(2)"
+          },
           "refs": [
             "ADR-0020"
           ]
@@ -1803,6 +1878,21 @@
           "refs": [
             "forwarding_budget_ages_exactly_and_future_timestamps_cannot_enlarge_it",
             "cli_forwarding_age_accepts_zero_and_normal_intervals_but_rejects_bad_numbers"
+          ]
+        },
+        {
+          "id": "NC-SURICATA-CURSOR",
+          "unit": "s",
+          "scope": "the place in Suricata's log that the adapter saves to --cursor-file",
+          "source": "written in the code",
+          "promises": "it is saved at most once in this time, and only when it has changed, so an adapter that is killed reads again only what came since the last save",
+          "not": "a bound on how old the saved place is while nodes do not answer, or when it cannot be written (the log says so): it stays at the oldest signal with no answer. Nor that nothing is sent twice: what is read again is sent again",
+          "quotes": {
+            "file": "orchestrator/src/bin/interdict-suricata.rs",
+            "code": "last_save.elapsed() >= Duration::from_secs(1)"
+          },
+          "refs": [
+            "a_restart_resumes_at_the_cursor_or_reads_a_rotated_file_from_its_start"
           ]
         },
         {

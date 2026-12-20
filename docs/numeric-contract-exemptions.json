@@ -1,6 +1,6 @@
 {
   "format": "interdict.numeric-contract-exemptions@1",
-  "about": "Explicitly exempted non-test constants and statics of any type but words in common/src, ebpf/src and orchestrator/src, and command-line flags that take a number (flag_exemptions), and numbers read from a file the node never writes (setting_exemptions; a per-peer-override names the contract of the bound it sets), not contracted in docs/numeric-contracts.json (obligation 7a1a6196); and numbers of the scripts that decide a source's mode (script_exemptions; a mirror names the contract of the number it copies, and equals it); and the other numbers written in the code itself, by the function they stand in (in_place; 0, 1 and 2 are not asked for); and every function that reads a number from text by hand (readings; an operator-input names the contracts of what it reads). `value` is what the code declares, for a flag its attribute: one changed in the code alone is refused, and the listing at the end of docs/NUMERIC-CONTRACTS.md shows it. Enforced together with nc!, flag!, setting!, argument!, script! and the contracts that quote the code by scripts/check-numeric-contracts.py.",
+  "about": "Explicitly exempted non-test constants and statics of any type but words in common/src, ebpf/src and orchestrator/src, and command-line flags that take a number (flag_exemptions), and numbers read from a file the node never writes (setting_exemptions; a per-peer-override names the contract of the bound it sets), not contracted in docs/numeric-contracts.json (obligation 7a1a6196); and numbers of the scripts that decide a source's mode (script_exemptions; a mirror names the contract of the number it copies, and equals it); and the other numbers written in the code itself, by the function they stand in (in_place; a 0 that is no length of time and a 1 that is a step or an index are not asked for); and every function that reads a number from text by hand (readings; an operator-input names the contracts of what it reads). `value` is what the code declares, for a flag its attribute: one changed in the code alone is refused, and the listing at the end of docs/NUMERIC-CONTRACTS.md shows it. Enforced together with nc!, flag!, setting!, argument!, script! and the contracts that quote the code by scripts/check-numeric-contracts.py.",
   "exemptions": [
     {
       "path": "common/src/audit_log.rs",
@@ -1358,6 +1358,13 @@
     },
     {
       "path": "common/src/audit_log.rs",
+      "fn": "open_with",
+      "value": "1",
+      "category": "internal-heuristic",
+      "reason": "How often a start looks again whether the lock of the log is free, until LOCK_SETTLE"
+    },
+    {
+      "path": "common/src/audit_log.rs",
       "fn": "parse_record_header",
       "value": "4, 4, 4, 8, 8, 8, 16",
       "category": "bit-layout",
@@ -1385,23 +1392,37 @@
       "reason": "Where the fields of a segment's header stand"
     },
     {
+      "path": "common/src/audit_record.rs",
+      "fn": "protected_refusal",
+      "value": "2",
+      "category": "protocol-format",
+      "reason": "Which word of the record it is"
+    },
+    {
+      "path": "common/src/canonical.rs",
+      "fn": "skip_value",
+      "value": "1",
+      "category": "protocol-format",
+      "reason": "The depth at the first bracket"
+    },
+    {
       "path": "common/src/civil.rs",
       "fn": "civil_from_days",
-      "value": "719_468, 146_096, 146_097, 146_097, 1460, 36_524, 146_096, 365, 365, 4, 100, 5, 153, 153, 5, 10, 3, 9, 400",
+      "value": "719_468, 146_096, 146_097, 146_097, 1460, 36_524, 146_096, 365, 365, 4, 100, 5, 2, 153, 153, 2, 5, 10, 3, 9, 400, 2",
       "category": "time-unit",
       "reason": "Arithmetic of the calendar: days, hours, minutes and the places of a timestamp's fields"
     },
     {
       "path": "common/src/civil.rs",
       "fn": "days_from_civil",
-      "value": "399, 400, 400, 9, 12, 153, 5, 365, 4, 100, 146_097, 719_468",
+      "value": "2, 399, 400, 400, 9, 12, 153, 2, 5, 365, 4, 100, 146_097, 719_468",
       "category": "time-unit",
       "reason": "Arithmetic of the calendar: days, hours, minutes and the places of a timestamp's fields"
     },
     {
       "path": "common/src/civil.rs",
       "fn": "days_in_month",
-      "value": "4, 100, 400, 29, 28, 4, 6, 9, 11, 30, 31",
+      "value": "2, 4, 100, 400, 29, 2, 28, 4, 6, 9, 11, 30, 31",
       "category": "time-unit",
       "reason": "Arithmetic of the calendar: days, hours, minutes and the places of a timestamp's fields"
     },
@@ -1415,7 +1436,7 @@
     {
       "path": "common/src/civil.rs",
       "fn": "fields",
-      "value": "4, 7, 10, 13, 16, 4, 5, 8, 11, 14, 17, 12, 23, 59, 59, 19, 3, 10, 3, 10, 3, 4, 3, 6, 5, 23, 59, 3600, 60",
+      "value": "4, 7, 10, 13, 16, 4, 5, 2, 8, 2, 11, 2, 14, 2, 17, 2, 12, 23, 59, 59, 19, 3, 10, 3, 10, 2, 3, 4, 3, 2, 6, 5, 23, 59, 3600, 60",
       "category": "time-unit",
       "reason": "Arithmetic of the calendar: days, hours, minutes and the places of a timestamp's fields"
     },
@@ -1443,14 +1464,14 @@
     {
       "path": "common/src/lib.rs",
       "fn": "resource_estimate",
-      "value": "8, 1000",
+      "value": "8, 1000, 1",
       "category": "cli-display",
-      "reason": "Bytes in a counter and milliseconds in a second, for the estimate printed at start"
+      "reason": "Bytes in a counter and milliseconds in a second, for the estimate printed at start; and no rate below one is divided by"
     },
     {
       "path": "common/src/load.rs",
       "fn": "code",
-      "value": "3",
+      "value": "1, 2, 3",
       "category": "identifier",
       "reason": "The number of a load reason in the metrics"
     },
@@ -1467,6 +1488,34 @@
       "value": "100_000, 25_000, 60_000, 64, 512, 3, 5",
       "category": "internal-heuristic",
       "reason": "The thresholds of the shadow load estimate: it is measured and shown, and nothing acts on it"
+    },
+    {
+      "path": "common/src/load.rs",
+      "fn": "propose_telemetry_interval_ms",
+      "value": "2, 1, 1",
+      "category": "internal-heuristic",
+      "reason": "Under an elevated load the interval grows by half of the approved step, and by no less than 1 ms; the step itself is the caller's"
+    },
+    {
+      "path": "common/src/load.rs",
+      "fn": "valid_bounds",
+      "value": "1, 1",
+      "category": "internal-heuristic",
+      "reason": "The least a bound may be: 0 would never change anything, or report without a pause"
+    },
+    {
+      "path": "common/src/load.rs",
+      "fn": "valid_config",
+      "value": "1, 1, 1, 1, 1",
+      "category": "internal-heuristic",
+      "reason": "The least a threshold may be: 0 would be passed at every tick"
+    },
+    {
+      "path": "common/src/shadow.rs",
+      "fn": "valid_policy",
+      "value": "1, 1, 1",
+      "category": "internal-heuristic",
+      "reason": "The least NC-GATE-MIN-DECISIONS and NC-GATE-MIN-USEFUL may be, and the least denominator of NC-GATE-MAX-REGRET: a gate that asks for nothing is refused"
     },
     {
       "path": "common/src/wire.rs",
@@ -1506,16 +1555,37 @@
     {
       "path": "orchestrator/src/audit_anchor.rs",
       "fn": "parse",
-      "value": "16",
+      "value": "2, 2, 16",
       "category": "protocol-format",
-      "reason": "The base of hexadecimal digits"
+      "reason": "The base of hexadecimal digits and how many make a byte"
+    },
+    {
+      "path": "orchestrator/src/audit_anchor.rs",
+      "fn": "print_report",
+      "value": "2",
+      "category": "exit-code",
+      "reason": "The exit status of a check that failed (1) or could not be made (2)"
+    },
+    {
+      "path": "orchestrator/src/audit_witness.rs",
+      "fn": "exit_code",
+      "value": "1, 2",
+      "category": "exit-code",
+      "reason": "The exit status of a check that failed (1) or could not be made (2)"
     },
     {
       "path": "orchestrator/src/audit_witness.rs",
       "fn": "parse",
-      "value": "16",
+      "value": "2, 2, 16",
       "category": "protocol-format",
-      "reason": "The base of hexadecimal digits"
+      "reason": "The base of hexadecimal digits and how many make a byte"
+    },
+    {
+      "path": "orchestrator/src/audit_witness.rs",
+      "fn": "print_report",
+      "value": "2",
+      "category": "exit-code",
+      "reason": "The exit status of a check that failed (1) or could not be made (2)"
     },
     {
       "path": "orchestrator/src/bin/interdict-crowdsec.rs",
@@ -1526,10 +1596,17 @@
     },
     {
       "path": "orchestrator/src/bin/interdict-crowdsec.rs",
+      "fn": "deliver",
+      "value": "1",
+      "category": "adapter-local",
+      "reason": "Lines sent before the answer is waited for: one, so that NC-CROWDSEC-RATE paces each"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-crowdsec.rs",
       "fn": "duration_secs",
-      "value": "3600.0, 60.0, 1e-3, 1e-6, 1e-9",
+      "value": "3600.0, 60.0, 1.0, 1e-3, 1e-6, 1e-9, 1.0",
       "category": "time-unit",
-      "reason": "The units of a duration as the Local API writes it"
+      "reason": "The units of a duration as the Local API writes it; one shorter than a second is none"
     },
     {
       "path": "orchestrator/src/bin/interdict-crowdsec.rs",
@@ -1547,6 +1624,20 @@
     },
     {
       "path": "orchestrator/src/bin/interdict-ctl.rs",
+      "fn": "main",
+      "value": "1",
+      "category": "exit-code",
+      "reason": "The exit status of a command that failed"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-ctl.rs",
+      "fn": "metrics_stream",
+      "value": "1",
+      "category": "cli-display",
+      "reason": "How often the stream of metrics is printed"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-ctl.rs",
       "fn": "operator_token",
       "value": "32, 0xF",
       "category": "internal-heuristic",
@@ -1560,9 +1651,23 @@
       "reason": "The alerts the view keeps to show"
     },
     {
+      "path": "orchestrator/src/bin/interdict-ctl.rs",
+      "fn": "restrict_telemetry_socket",
+      "value": "0o660",
+      "category": "access-mode",
+      "reason": "Only the socket's owner and its group may write to it"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-fastnetmon-notify.rs",
+      "fn": "deliver",
+      "value": "1, 1",
+      "category": "adapter-local",
+      "reason": "The one line this call delivers; NC-HOOK-BUDGET bounds its time"
+    },
+    {
       "path": "orchestrator/src/bin/interdict-fastnetmon-notify.rs",
       "fn": "notify",
-      "value": "20",
+      "value": "1, 20",
       "category": "adapter-local",
       "reason": "The most of FastNetMon's details the hook reads (1 MiB); they are thrown away, and FastNetMon waits until they are read"
     },
@@ -1572,6 +1677,13 @@
       "value": "64",
       "category": "adapter-local",
       "reason": "The characters kept of each of the hook's four arguments; an address or a number is shorter"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-suricata.rs",
+      "fn": "admit",
+      "value": "1",
+      "category": "time-unit",
+      "reason": "The second in which NC-SURICATA-RATE counts"
     },
     {
       "path": "orchestrator/src/bin/interdict-suricata.rs",
@@ -1595,6 +1707,13 @@
       "reason": "The pause before the loop looks at the file again when there was nothing to read"
     },
     {
+      "path": "orchestrator/src/bin/interdict-suricata.rs",
+      "fn": "take",
+      "value": "1",
+      "category": "cli-display",
+      "reason": "The least time between two log lines on refused alerts; the counts are kept, not lost"
+    },
+    {
       "path": "orchestrator/src/bin/monitor.rs",
       "fn": "cause_key",
       "value": "80",
@@ -1610,6 +1729,13 @@
     },
     {
       "path": "orchestrator/src/bin/monitor.rs",
+      "fn": "dump",
+      "value": "1, 1",
+      "category": "exit-code",
+      "reason": "The exit status of a command that failed"
+    },
+    {
+      "path": "orchestrator/src/bin/monitor.rs",
       "fn": "get_ebpf_active_blocks",
       "value": "16, 4, 8",
       "category": "protocol-format",
@@ -1618,21 +1744,21 @@
     {
       "path": "orchestrator/src/bin/monitor.rs",
       "fn": "main",
-      "value": "78, 8",
+      "value": "2, 2, 2, 78, 8, 2",
       "category": "cli-display",
-      "reason": "The width of a line, and the latest events shown"
+      "reason": "The width of a line, and the latest events shown; the pause between two pictures; and the place of an argument"
     },
     {
       "path": "orchestrator/src/bin/monitor.rs",
       "fn": "outcomes",
-      "value": "100.0",
+      "value": "2, 100.0, 1",
       "category": "cli-display",
-      "reason": "Per cent"
+      "reason": "Per cent, of at least one block, and the middle of a list"
     },
     {
       "path": "orchestrator/src/bin/monitor.rs",
       "fn": "parse_regret_args",
-      "value": "3, 4",
+      "value": "2, 2, 3, 4",
       "category": "identifier",
       "reason": "Which argument after --shadow-gate is the share, and how many to step over"
     },
@@ -1646,9 +1772,23 @@
     {
       "path": "orchestrator/src/bin/monitor.rs",
       "fn": "run_regret_report",
-      "value": "100.0",
+      "value": "2, 1, 100.0, 1",
       "category": "cli-display",
-      "reason": "Per cent"
+      "reason": "Per cent, of at least one block; and the exit status: 1 for failed, 2 for not made"
+    },
+    {
+      "path": "orchestrator/src/bin/monitor.rs",
+      "fn": "run_shadow_verdicts",
+      "value": "2, 2, 1, 1",
+      "category": "exit-code",
+      "reason": "The exit status of a check that failed (1) or could not be made (2)"
+    },
+    {
+      "path": "orchestrator/src/bin/monitor.rs",
+      "fn": "verify",
+      "value": "1, 2",
+      "category": "exit-code",
+      "reason": "The exit status of a check that failed (1) or could not be made (2)"
     },
     {
       "path": "orchestrator/src/bin/trident_trap.rs",
@@ -1663,6 +1803,13 @@
       "value": "22, 4, 0.6, 128, 0.4, 16",
       "category": "internal-heuristic",
       "reason": "How the trap tells its visitors apart, and so how it keeps them busy; every one of them is blocked"
+    },
+    {
+      "path": "orchestrator/src/bin/trident_trap.rs",
+      "fn": "main",
+      "value": "1",
+      "category": "exit-code",
+      "reason": "The exit status of a command that failed"
     },
     {
       "path": "orchestrator/src/bin/trident_trap.rs",
@@ -1716,9 +1863,9 @@
     {
       "path": "orchestrator/src/block_policy.rs",
       "fn": "parse_ipv6_default_gateways",
-      "value": "16",
+      "value": "2, 16",
       "category": "protocol-format",
-      "reason": "The base of the addresses in the kernel's route table"
+      "reason": "The base of the addresses in the kernel's route table, and which column is the next hop"
     },
     {
       "path": "orchestrator/src/block_policy.rs",
@@ -1726,6 +1873,20 @@
       "value": "32, 128",
       "category": "protocol-format",
       "reason": "The bits of an address: a flag that asks for more means a whole one"
+    },
+    {
+      "path": "orchestrator/src/block_table.rs",
+      "fn": "add_claim",
+      "value": "1",
+      "category": "internal-heuristic",
+      "reason": "The first block's length, doubled with each strike: NC-BLOCK-TTL says so, and NC-BLOCK-TTL-MAX ends it"
+    },
+    {
+      "path": "orchestrator/src/block_table.rs",
+      "fn": "applies",
+      "value": "1",
+      "category": "internal-heuristic",
+      "reason": "NC-QUORUM: 1 disables it"
     },
     {
       "path": "orchestrator/src/block_table.rs",
@@ -1743,6 +1904,27 @@
     },
     {
       "path": "orchestrator/src/block_table.rs",
+      "fn": "first_schema",
+      "value": "1",
+      "category": "protocol-format",
+      "reason": "The schema of a state file that does not name one"
+    },
+    {
+      "path": "orchestrator/src/block_table.rs",
+      "fn": "next_strike",
+      "value": "1",
+      "category": "internal-heuristic",
+      "reason": "The first strike of a target"
+    },
+    {
+      "path": "orchestrator/src/block_table.rs",
+      "fn": "strike_order_due",
+      "value": "2",
+      "category": "internal-heuristic",
+      "reason": "The list of strikes in their order is written anew when it is twice NC-STRIKE-TARGETS long; no strike is lost by it"
+    },
+    {
+      "path": "orchestrator/src/block_table.rs",
       "fn": "update",
       "value": "100.0",
       "category": "cli-display",
@@ -1751,14 +1933,35 @@
     {
       "path": "orchestrator/src/cluster_state.rs",
       "fn": "code",
-      "value": "3",
+      "value": "1, 2, 3",
       "category": "identifier",
       "reason": "The number of a cluster state in the metrics"
     },
     {
+      "path": "orchestrator/src/defense.rs",
+      "fn": "under_attack",
+      "value": "1.0",
+      "category": "time-unit",
+      "reason": "A shorter window is read as one second, the unit of NC-ATTACK-DROPS"
+    },
+    {
+      "path": "orchestrator/src/delivery.rs",
+      "fn": "flush",
+      "value": "2",
+      "category": "internal-heuristic",
+      "reason": "The pause doubles: NC-DELIVERY-BACKOFF-MIN says so"
+    },
+    {
+      "path": "orchestrator/src/delivery.rs",
+      "fn": "new",
+      "value": "1",
+      "category": "internal-heuristic",
+      "reason": "An outbox holds at least one line, or it could deliver nothing"
+    },
+    {
       "path": "orchestrator/src/detections.rs",
       "fn": "peer_result",
-      "value": "3",
+      "value": "1, 2, 3",
       "category": "identifier",
       "reason": "The place of a result among the counters"
     },
@@ -1786,16 +1989,30 @@
     {
       "path": "orchestrator/src/flowspec.rs",
       "fn": "parse_rib",
-      "value": "8, 128",
+      "value": "8, 2, 128, 1",
       "category": "protocol-format",
-      "reason": "The number of BGP's community attribute, and the bits of an IPv6 address"
+      "reason": "The number of BGP's community attribute, and the bits of an IPv6 address; the number of the source prefix's component, the only one a rule of this node has"
+    },
+    {
+      "path": "orchestrator/src/main.rs",
+      "fn": "bind_private_socket",
+      "value": "0o660, 0o600",
+      "category": "access-mode",
+      "reason": "Who may command the node through the detector and the control socket: the owner alone, or the named group too"
     },
     {
       "path": "orchestrator/src/main.rs",
       "fn": "flush",
-      "value": "5",
+      "value": "1, 5",
       "category": "internal-heuristic",
-      "reason": "How often a caller tries again to queue its flush; how long in all is the caller's to say"
+      "reason": "How often a caller tries again to queue its flush; how long in all is the caller's to say; and the one answer its channel carries"
+    },
+    {
+      "path": "orchestrator/src/main.rs",
+      "fn": "from_args",
+      "value": "1",
+      "category": "internal-heuristic",
+      "reason": "NC-QUORUM: 0 counts as 1"
     },
     {
       "path": "orchestrator/src/main.rs",
@@ -1807,14 +2024,14 @@
     {
       "path": "orchestrator/src/main.rs",
       "fn": "main",
-      "value": "100, 100, 100, 1000.0, 1000, 0.001",
+      "value": "100, 100, 1.0, 1.0, 1.0, 100, 1, 1, 1000.0, 1000, 1.0, 0.001",
       "category": "internal-heuristic",
-      "reason": "The pause after a failed accept on the trap port, the control socket and the detector socket, so that an error does not spin; milliseconds in a second; and the shortest time a rate is divided by"
+      "reason": "The pause after a failed accept on the trap port, the control socket and the detector socket, so that an error does not spin; milliseconds in a second; and the shortest time a rate is divided by; one frame, line or command taken from a rate's budget; and NC-AUDIT-HEAD-INTERVAL and NC-ANCHOR-INTERVAL, where 0 counts as 1"
     },
     {
       "path": "orchestrator/src/main.rs",
       "fn": "result_index",
-      "value": "3",
+      "value": "1, 2, 3",
       "category": "identifier",
       "reason": "The place of a result among the counters"
     },
@@ -1849,7 +2066,7 @@
     {
       "path": "orchestrator/src/metrics.rs",
       "fn": "-",
-      "value": "3",
+      "value": "1, 2, 3",
       "category": "identifier",
       "reason": "The number of a worker's state"
     },
@@ -1863,23 +2080,30 @@
     {
       "path": "orchestrator/src/metrics.rs",
       "fn": "status_at",
-      "value": "3",
+      "value": "1, 2, 3",
       "category": "identifier",
       "reason": "The number of a worker's state"
     },
     {
       "path": "orchestrator/src/p2p.rs",
-      "fn": "classify_key",
-      "value": "1952",
+      "fn": "check_canonical",
+      "value": "2",
       "category": "protocol-format",
-      "reason": "The hex digits of an ML-DSA-65 public key"
+      "reason": "The two braces of an object"
+    },
+    {
+      "path": "orchestrator/src/p2p.rs",
+      "fn": "classify_key",
+      "value": "2, 1952",
+      "category": "protocol-format",
+      "reason": "The hex digits of an ML-DSA-65 public key, two for each of its bytes"
     },
     {
       "path": "orchestrator/src/p2p.rs",
       "fn": "from_hex",
-      "value": "16, 4",
+      "value": "16, 2, 2, 4",
       "category": "protocol-format",
-      "reason": "Hexadecimal digits: their base and their bits"
+      "reason": "Hexadecimal digits: their base and their bits; two make a byte"
     },
     {
       "path": "orchestrator/src/p2p.rs",
@@ -1890,10 +2114,17 @@
     },
     {
       "path": "orchestrator/src/p2p.rs",
+      "fn": "handle_reader_loop",
+      "value": "1.0",
+      "category": "identifier",
+      "reason": "One frame of NC-PEER-FRAME-RATE"
+    },
+    {
+      "path": "orchestrator/src/p2p.rs",
       "fn": "inbound_worst_case",
-      "value": "1_000_000.0",
+      "value": "2.0, 1_000_000.0",
       "category": "time-unit",
-      "reason": "Microseconds in a second"
+      "reason": "Microseconds in a second; and NC-CONNECTIONS-PER-NODE"
     },
     {
       "path": "orchestrator/src/p2p.rs",
@@ -1904,6 +2135,13 @@
     },
     {
       "path": "orchestrator/src/p2p.rs",
+      "fn": "load_or_create",
+      "value": "0o077, 0o777",
+      "category": "access-mode",
+      "reason": "A node key that group or others may open is refused, and the message shows the mode it has"
+    },
+    {
+      "path": "orchestrator/src/p2p.rs",
       "fn": "migrate_legacy",
       "value": "1000",
       "category": "internal-heuristic",
@@ -1911,8 +2149,15 @@
     },
     {
       "path": "orchestrator/src/p2p.rs",
+      "fn": "next_backoff",
+      "value": "2",
+      "category": "internal-heuristic",
+      "reason": "The pause doubles: NC-DIAL-BACKOFF-MIN says so"
+    },
+    {
+      "path": "orchestrator/src/p2p.rs",
       "fn": "slot",
-      "value": "3, 4, 5",
+      "value": "1, 2, 3, 4, 5",
       "category": "identifier",
       "reason": "The place of a refusal among the counters"
     },
@@ -1926,9 +2171,9 @@
     {
       "path": "orchestrator/src/p2p.rs",
       "fn": "to_hex",
-      "value": "10, 10, 4, 0x0f",
+      "value": "10, 10, 2, 4, 0x0f",
       "category": "protocol-format",
-      "reason": "Hexadecimal digits: their base and their bits"
+      "reason": "Hexadecimal digits: their base and their bits; two make a byte"
     },
     {
       "path": "orchestrator/src/p2p.rs",
@@ -1938,11 +2183,39 @@
       "reason": "The bytes of an ML-DSA-65 signature, so the buffer is made once"
     },
     {
+      "path": "orchestrator/src/p2p.rs",
+      "fn": "write_key",
+      "value": "0o600",
+      "category": "access-mode",
+      "reason": "The node key is the owner's alone"
+    },
+    {
       "path": "orchestrator/src/replay.rs",
       "fn": "digest",
       "value": "16",
       "category": "protocol-format",
       "reason": "The hex digits of a replay's digest"
+    },
+    {
+      "path": "orchestrator/src/replay.rs",
+      "fn": "exit_status",
+      "value": "1, 2",
+      "category": "exit-code",
+      "reason": "The exit status of a check that failed (1) or could not be made (2)"
+    },
+    {
+      "path": "orchestrator/src/replay.rs",
+      "fn": "insufficient",
+      "value": "1",
+      "category": "identifier",
+      "reason": "The first of its kind, counted"
+    },
+    {
+      "path": "orchestrator/src/replay.rs",
+      "fn": "print_report",
+      "value": "2",
+      "category": "exit-code",
+      "reason": "The exit status of a check that failed (1) or could not be made (2)"
     },
     {
       "path": "orchestrator/src/signal.rs",
@@ -1959,11 +2232,53 @@
       "reason": "The printable characters of ASCII"
     },
     {
+      "path": "orchestrator/src/state_input.rs",
+      "fn": "first_schema",
+      "value": "1",
+      "category": "protocol-format",
+      "reason": "The schema of a state file that does not name one"
+    },
+    {
+      "path": "orchestrator/src/state_store.rs",
+      "fn": "copy_for_writer",
+      "value": "1",
+      "category": "internal-heuristic",
+      "reason": "The one answer a channel carries"
+    },
+    {
       "path": "orchestrator/src/state_store.rs",
       "fn": "keep_aside",
       "value": "1000",
       "category": "internal-heuristic",
       "reason": "The names tried for a damaged state file that is kept aside; with all taken it keeps its place"
+    },
+    {
+      "path": "orchestrator/src/state_store.rs",
+      "fn": "left_uncopied",
+      "value": "1",
+      "category": "identifier",
+      "reason": "0 stands for nothing left, so a time of 0 is written as 1"
+    },
+    {
+      "path": "orchestrator/src/state_store.rs",
+      "fn": "save_state",
+      "value": "0o600",
+      "category": "access-mode",
+      "reason": "The state file is the owner's alone"
+    },
+    {
+      "path": "orchestrator/src/state_store.rs",
+      "fn": "submit",
+      "value": "1",
+      "category": "identifier",
+      "reason": "0 stands for nothing left, so a time of 0 is written as 1"
+    },
+    {
+      "path": "orchestrator/src/state_store.rs",
+      "fn": "with_writer",
+      "value": "1",
+      "category": "internal-heuristic",
+      "reason": "One wake-up waits for the writer, which then writes the newest state whatever their number"
     }
   ]
 }

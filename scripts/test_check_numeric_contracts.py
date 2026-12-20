@@ -84,7 +84,7 @@ class NumericContractsCheckerTest(unittest.TestCase):
     def test_a_function_that_reads_a_number_from_text_is_asked_for(self):
         """The shadow gate's policy was typed on a command line no check read (Codex on 5b17924f8557)."""
         for call in ("args[1].parse::<u64>()", "args[1]\n        .parse()", "args[1].parse::<std::num::NonZeroU8>()",
-                     "args.get(1).map(|a| str::parse::<u8>(a))", "u8::from_str_radix(&args[1], 2)", "f64::from_str(&args[1])",
+                     "args.get(1).map(|a| str::parse::<u8>(a))", "u8::from_str_radix(&args[1], BASE)", "f64::from_str(&args[1])",
                      "<u8 as FromStr>::from_str(&args[1])", "value.as_u64()"):
             rust = "impl Cli {\n    fn before() {}\n    fn gate(args: &[String]) {\n        let n = " + call + ";\n    }\n}\n"
             problems, _ = CNC.check_repository(self._minimal_repo(extra_rust=rust))
@@ -131,8 +131,8 @@ class NumericContractsCheckerTest(unittest.TestCase):
             for where in ("fn gate(n: u8) {\n        " + code + "\n}\n", "impl X {\n    fn gate(n: u8) {\n        " + code + "\n    }\n}\n"):
                 problems, _ = CNC.check_repository(self._minimal_repo(extra_rust=where))
                 self.assertEqual([p.split(";")[0] for p in problems], [f"numbers in the code of orchestrator/src/main.rs:gate: {seen}"], code)
-        for code in ("let a = [0u8; 16];", "let b: &[u8; 32] = k;", "n + 1 - 2;", "v6(x1, y_32);", 'say("30 s"); // 30', "#[cfg(any(a, b = 5))] f();",
-                     "const LATER: &str = x;\n        let n = t.0.1;", "matches!(x, 0 | 1);"):
+        for code in ("let a = [0u8; 16];", "let b: &[u8; 32] = k;", "n + 1 - 1;", "v6(x1, y_32);", 'say("30 s"); // 30', "#[cfg(any(a, b = 5))] f();",
+                     "const LATER: &str = x;\n        let n = t.0.1;", "matches!(x, 0 | 0);"):
             problems, _ = CNC.check_repository(self._minimal_repo(extra_rust="fn gate(n: u8) {\n        " + code + "\n}\n"))
             self.assertEqual(problems, [], code)
         problems, _ = CNC.check_repository(self._minimal_repo(extra_rust="#[cfg(test)]\nmod tests {\n    fn f() {\n        g(30);\n    }\n}\n"))
@@ -155,7 +155,24 @@ class NumericContractsCheckerTest(unittest.TestCase):
         self.assertEqual(said("wait(30, 5);"), [])
         for changed in ("wait(31, 5);", "wait(30, 5, 7);", "wait(5, 30);"):
             self.assertEqual(len(said(changed)), 1, changed)
-        self.assertIn("stale exemption", " ".join(said("wait(1);")))
+        self.assertIn("stale exemption", " ".join(said("wait(0);")))
+
+    def test_a_small_number_is_judged_by_its_place(self):
+        """The wait for room on a peer's queue was two seconds and no check asked for it: 0, 1 and 2 were let pass
+        wherever they stood (Codex's challenge of G5 on 2026-12-20)."""
+        def asked(code):
+            return CNC.check_repository(self._minimal_repo(extra_rust=f"fn gate() {{\n    {code}\n}}\n"))[0]
+
+        for code, number in (("timeout(Duration::from_secs(2), tx.send(e));", "2"), ("sleep(Duration::from_millis(1));", "1"),
+                             ("wait(Duration::from_secs(0));", "0"), ("wait(Duration::from_secs_f64(0.0));", "0.0"),
+                             ("let (tx, rx) = channel(1);", "1"), ("let q = cap * 2;", "2"), ("for _ in 0..2 {}", "2"), ("n += 2;", "2"),
+                             ("budget.take(1.0, now);", "1.0"), ("if n > 1 {}", "1"), ("let n: u8 = 0b10;", "0b10"), ("f(1_u64);", "1_"),
+                             ("f(0o17);", "0o17"), ("f(1E5);", "1E5"), ("f(2e+3_f64);", "2e+3_"), ("f(0x1f32);", "0x1f32"), ("for _ in 0..0x10 {}", "0x10"),
+                             ("if (1..=0b11).contains(&n) {}", "0b11"), ("f(1.5_0);", "1.5_0"), ("f(7parsecs);", "7parsecs")):
+            self.assertIn(f"gate: {number}", " ".join(asked(code)), code)
+        for code in ("n += 1;", "n - 1;", "n.saturating_sub(1);", "x.fetch_add(1, Relaxed);", "a[1];", "&a[1..];", "&a[..n - 1];", "a.get(1);",
+                     "if n == 0 {}", "n.unwrap_or(0);", "let a = [0u8; 2];"):
+            self.assertEqual(asked(code), [], code)
 
     def test_a_contract_that_quotes_the_code_covers_that_number_alone(self):
         rust = ("/// Tries for 3 s.\nconst BUDGET: Duration = Duration::from_secs(3);\nstruct Args {\n    #[arg(long, default_value = \"5\")]\n"
@@ -243,7 +260,7 @@ class NumericContractsCheckerTest(unittest.TestCase):
             self.assertRegex(problems[0], r"uncovered bound constant orchestrator/src/main\.rs:(CAP|_?cap):")
         problems, _ = CNC.check_repository(self._minimal_repo(extra_rust=(
             "const A: &'static str = \"1\";\nconst B: [&str; 2] = [\"1\", \"2\"];\nconst C: &[&str] = &[];\n"
-            "const _: () = assert!(1 < 2);\ntrait T {\n    const N: usize;\n}\nfn f<const N: usize>(x: *const u8) {}\n")))
+            "const _: () = assert!(N > 0);\ntrait T {\n    const N: usize;\n}\nfn f<const N: usize>(x: *const u8) {}\n")))
         self.assertEqual(problems, [])
 
     def test_the_whole_value_is_held_strings_and_arrays_with_it(self):
@@ -265,7 +282,7 @@ class NumericContractsCheckerTest(unittest.TestCase):
 
     def test_a_macro_that_names_constants_is_a_problem(self):
         problems, _ = CNC.check_repository(self._minimal_repo(extra_rust=(
-            "macro_rules! caps {\n    ($n:ident, $v:expr) => {\n        pub const $n: usize = $v;\n    };\n}\ncaps!(CAP, 2);\n")))
+            "macro_rules! caps {\n    ($n:ident, $v:expr) => {\n        pub const $n: usize = $v;\n    };\n}\ncaps!(CAP, 0);\n")))
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("main.rs:6: a macro that names constants", problems[0])
 
@@ -344,17 +361,17 @@ class NumericContractsCheckerTest(unittest.TestCase):
     def test_a_declaration_the_check_cannot_read_is_a_problem(self):
         """Codex on 812416127a24: a bound whose name began with a letter beyond ASCII was passed over in silence."""
         self.assertEqual(CNC.check_repository(self._minimal_repo(common_rust="pub const CAP: usize = 64;\n"))[0], [])
-        for text in ("pub const МЕЖА: usize = 2;", "pub static mut Ліміт: u64 = 1;", "const ÉTÉ: Duration = X;",
-                     "impl A { pub const ˆ: usize = 1; }", "const CAP2 usize = 1;"):
+        for text in ("pub const МЕЖА: usize = 0;", "pub static mut Ліміт: u64 = 0;", "const ÉTÉ: Duration = X;",
+                     "impl A { pub const ˆ: usize = 0; }", "const CAP2 usize = 0;"):
             problems, _ = CNC.check_repository(self._minimal_repo(common_rust="pub const CAP: usize = 64;\n" + text + "\n"))
             self.assertEqual(len(problems), 1, (text, problems))
             self.assertIn("common/src/lib.rs:2: ", problems[0])
             self.assertIn("cannot read", problems[0])
         # what only tests build is asked for nothing, and every other use of the two words is no declaration
-        for text in ("#[cfg(test)]\nconst МЕЖА: usize = 1;", "const _: () = assert!(CAP > 1);", "const _: usize = 2;",
+        for text in ("#[cfg(test)]\nconst МЕЖА: usize = 1;", "const _: () = assert!(CAP > 0);", "const _: usize = 0;",
                      "fn f(p: *const u8, s: &'static str) {}", "pub const fn g() {}", "const unsafe fn h() {}", "const async unsafe fn i() {}",
                      'pub const unsafe extern "C" fn j() {}', "const extern fn k() {}", "fn l() { const { assert!(true) } }",
-                     "fn m() { let c = static || 1; let d = const |x| x; let e = static move |x| x; }"):
+                     "fn m() { let c = static || 0; let d = const |x| x; let e = static move |x| x; }"):
             problems, _ = CNC.check_repository(self._minimal_repo(common_rust="pub const CAP: usize = 64;\n" + text + "\n"))
             self.assertEqual(problems, [], text)
 
@@ -370,7 +387,7 @@ class NumericContractsCheckerTest(unittest.TestCase):
         for none in ("trait T { const HID: [u8; 1 << 4]; }", "struct Z<const N: usize>;", "fn f<const N: usize, const M: usize>() {}",
                      'extern "C" { static HID: [u8; 1 << 4]; }'):
             self.assertEqual(CNC.check_repository(self._minimal_repo(common_rust=cap + none + "\n"))[0], [], none)
-        for broken in ("const HID: Foo<u8 = X;", "const HID: u8) = 1;", "const HID: u8"):
+        for broken in ("const HID: Foo<u8 = X;", "const HID: u8) = 0;", "const HID: u8"):
             problems, _ = CNC.check_repository(self._minimal_repo(common_rust=cap + broken + "\n"))
             self.assertEqual(problems, ["common/src/lib.rs:2: the type of HID cannot be read"], broken)
 

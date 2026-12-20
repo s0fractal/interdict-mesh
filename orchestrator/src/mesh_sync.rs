@@ -442,8 +442,8 @@ mod tests {
         assert!(c.allow(2, t0 + std::time::Duration::from_secs(5)));
     }
 
-    /// From load reports to the node's own defence: one attacked node is no storm, two are, and the
-    /// defence is lifted only once the calm has lasted the hold.
+    /// From load reports to the node's own defence: one attacked node of two is no storm, both are,
+    /// and the defence is lifted only once the calm has lasted the hold.
     #[tokio::test]
     async fn a_storm_in_the_reports_engages_the_defence_and_calm_past_the_hold_lifts_it() {
         use std::time::Duration;
@@ -498,8 +498,9 @@ mod tests {
             let running = tokio::spawn(async move { orchestrator.run_telemetry_processor().await });
             // The detection comes last: by then every report before it has been counted.
             for r in [
-                report(1, 1, 0),
+                report(1, 0, 0),
                 report(2, 1, 0),
+                report(1, 1, 0),
                 report(1, 0, 0),
                 report(2, 0, 0),
                 report(2, 0, 1),

@@ -42,6 +42,7 @@ VALID_CATEGORIES = frozenset({
     "bit-layout",
     "time-unit",
     "exit-code",
+    "access-mode",
     "cli-display",
     "adapter-local",
     "internal-heuristic",
@@ -84,8 +85,8 @@ _SCALAR_FIELD_RE = re.compile(r"(?:Option\s*<\s*)?(?:[ui](?:8|16|32|64|128|size)
 _READ_RE = re.compile(r"(?:\.\s*|\bstr\s*::\s*)parse\b|\bfrom_str_radix\b|(?<!serde_json::)(?<!fn )\bfrom_str\b|\bas_(?:[ui](?:64|128)|f64)\b")
 _READS_ADDRESS_RE = re.compile(r"\s*::\s*<\s*(?:\w+\s*::\s*)*(?:Ip(?:v[46])?Addr|SocketAddr(?:V[46])?|Ip(?:v[46])?Net)\s*>")
 # A number in the code: not a part of a name or of a longer number, nor of a range's dots
-_LITERAL_RE = re.compile(r"(?<![\w.])(0x[0-9a-fA-F_]+|[0-9][0-9_]*(?:\.[0-9]+)?(?:e-?[0-9]+)?)(?:_?(?:[ui](?:8|16|32|64|128|size)|f(?:32|64)))?\b"
-                         r"|(?<=\.\.)([0-9][0-9_]*)\b|(?<=\.\.=)([0-9][0-9_]*)\b")
+_LITERAL_RE = re.compile(r"(?<!\w)(?:(?<!\.)|(?<=\.\.))(?:(0x[0-9a-fA-F_]+|0[bo][0-7_]+|[0-9][0-9_]*(?:\.[0-9][0-9_]*)?(?:[eE][+-]?[0-9_]+)?)"
+                         r"(?:_?(?:[ui](?:8|16|32|64|128|size)|f(?:32|64)))?\b|([0-9]\w*))")
 _FN_RE = re.compile(r"\bfn\s+(\w+)")
 _SCRIPT_RE = re.compile(r'script!\([ \t\r\n]*"([^"]+)"[ \t\r\n]*,[ \t\r\n]*"([^"]+)"[ \t\r\n]*,[ \t\r\n]*"([^"]+)"')
 _PRODUCT_RE = re.compile(r"[0-9][0-9_]*(?:\s*\*\s*[0-9][0-9_]*)*")
@@ -636,13 +637,26 @@ def _unnamed(code: str, whole: str, quotes: list[str]) -> str:
     return code
 
 
+_STEP_RE = re.compile(r"(?:[+\-]=?|_(?:add|sub)\(|\.\.=?|\[|\b(?:get|nth|skip)\()\s*$")     # what is before a step or an index
+_OF_TIME_RE = re.compile(r"\bfrom_(?:secs|millis|micros|nanos|mins|hours)\w*\(\s*$")
+
+
+def _plain(number: str, before: str, after: str) -> bool:
+    """A number that decides nothing by itself, told by its place and not only by its size: a 0 that is no length of
+    time, and a 1 that is a step or an index. Every other 1, and every 2, is asked for like any number."""
+    if number in ("0", "0.0"):
+        return not _OF_TIME_RE.search(before)
+    return number in ("1", "1.0") and bool(_STEP_RE.search(before) or re.match(r"\s*(?:\.\.|\])", after))
+
+
 def _numbers(code: str) -> list[tuple[int, str]]:
-    """Every number in the code and where it stands, but for 0, 1 and 2 and the length in an array's type."""
+    """Every number in the code and where it stands, but for plain ones and the length in an array's type."""
     out = []
     for m in _LITERAL_RE.finditer(code):
         number = next(g for g in m.groups() if g)
-        if (number.replace("_", "") not in ("0", "1", "2", "0.0", "1.0", "2.0")
-                and not re.search(r"\[[^\[\];]*;\s*$", code[max(0, m.start() - 80):m.start()])):
+        before = code[max(0, m.start() - 80):m.start()]
+        if (not _plain(number.replace("_", ""), before, code[m.end():m.end() + 20])
+                and not re.search(r"\[[^\[\];]*;\s*$", before)):
             out.append((m.start(), number))
     return out
 
