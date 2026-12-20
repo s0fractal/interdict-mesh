@@ -208,6 +208,33 @@ class NumericContractsCheckerTest(unittest.TestCase):
             problems, _ = CNC.check_repository(self._minimal_repo(common_rust="pub const CAP: usize = 64;\n" + text + "\n"))
             self.assertEqual(problems, [], text)
 
+    def test_the_type_of_a_declaration_is_read_to_its_end(self):
+        """Codex on 06b7fca32839: `[u8; 1 << 4]` was read as two open generics, and the constant left out in silence."""
+        cap = "pub const CAP: usize = 64;\n"
+        for kind in ("[u8; 1 << 4]", "[u8; 16 >> 1]", "[u8; (1 < 2) as usize]", "[[u8; 1 << 2]; 3 >> 1]", "Foo<{ 1 < 2 }>", "Foo<{ 1 << 2 }, u8>",
+                     "&dyn Iterator<Item = u8>", "fn(u8) -> [u8; 1 << 2]", "(u8, [u8; 2 > 1])", "[u8; if 1 < 2 { 3 } else { 4 }]",
+                     "[u8; { let a = 1; a }]", "Foo<Bar<u8>>", "Foo<fn(u8) -> u8>", "Foo<[u8; 3 - 1]>"):
+            for equals in (" = ", "= "):
+                problems, _ = CNC.check_repository(self._minimal_repo(common_rust=f"{cap}const HID: {kind}{equals}X;\n"))
+                self.assertEqual([p.split(":")[1] for p in problems if p.startswith("uncovered")], ["HID"], (kind, problems))
+        for none in ("trait T { const HID: [u8; 1 << 4]; }", "struct Z<const N: usize>;", "fn f<const N: usize, const M: usize>() {}",
+                     'extern "C" { static HID: [u8; 1 << 4]; }'):
+            self.assertEqual(CNC.check_repository(self._minimal_repo(common_rust=cap + none + "\n"))[0], [], none)
+        for broken in ("const HID: Foo<u8 = X;", "const HID: u8) = 1;", "const HID: u8"):
+            problems, _ = CNC.check_repository(self._minimal_repo(common_rust=cap + broken + "\n"))
+            self.assertEqual(problems, ["common/src/lib.rs:2: the type of HID cannot be read"], broken)
+
+    def test_flags_and_settings_are_read_to_the_end_of_their_types_too(self):
+        problems, _ = CNC.check_repository(self._minimal_repo(
+            extra_rust="#[derive(Deserialize)]\nstruct E {\n    key: [u8; 1 << 4],\n    ttl: u64,\n    map: M<A, B>,\n    wait: Option<u32>,\n}\n"
+                       "struct Args {\n    #[arg(long)]\n    most: Option<\n        u64,\n    >,\n}\n"))
+        joined = "\n".join(problems)
+        for name in ("E.ttl", "E.wait", "--most"):
+            self.assertIn(name, joined)
+        for hidden in ("#[cfg_attr(unix, derive(Deserialize))]\nstruct E { ttl: u64 }\n", "struct A { #[cfg_attr(unix, arg(long))] most: u64 }\n"):
+            problems, _ = CNC.check_repository(self._minimal_repo(extra_rust=hidden))
+            self.assertTrue(any("under a cfg_attr" in p for p in problems), (hidden, problems))
+
     def test_code_from_a_file_it_does_not_read_is_a_problem(self):
         for text in ('#[path = "../../x.rs"]\nmod x;', 'include!("../../x.rs");', '#[cfg_attr(unix, path = "x.rs")]\nmod x;'):
             problems, _ = CNC.check_repository(self._minimal_repo(common_rust="pub const CAP: usize = 64;\n" + text))
@@ -224,6 +251,8 @@ class NumericContractsCheckerTest(unittest.TestCase):
             "pub struct P {\n #[cfg(test)]\n #[allow(dead_code)]\n pub(crate) t: HashMap<u8, u8>,\n pub s: [u8; %s],\n}" % bound,
             "pub struct P(#[cfg(test)] u8, [u8; %s]);" % bound,
             "enum E { #[cfg(test)] A, B([u8; %s]) }" % bound,
+            "pub struct P(#[cfg(test)] fn(u8) -> u8, [u8; %s]);" % bound,
+            "pub struct P(#[cfg(test)] pub unsafe extern \"C\" fn(u8), [u8; %s]);" % bound,
             "enum E { #[cfg(test)] A { x: u8 }, B([u8; %s]) }" % bound,
             "fn f(#[cfg(test)] a: u8, b: [u8; %s]) {}" % bound,
             "fn f(x: u8) -> usize { match x { #[cfg(test)] 1 => 2, _ => %s } }" % bound,
@@ -236,7 +265,7 @@ class NumericContractsCheckerTest(unittest.TestCase):
         for text in shipped:
             problems, _ = CNC.check_repository(self._minimal_repo(common_rust=cap + text + "\n"))
             self.assertEqual([p.split(":")[1] for p in problems if p.startswith("uncovered")], ["HID"], (text, problems))
-        for text in ("#[cfg(test)]\nfn f<A, B>(a: A, b: B) -> usize %s" % bound, "#[cfg(test)]\nimpl P<A, B> for C { const HID: usize = 9; }",
+        for text in ("#[cfg(test)]\nunsafe extern \"C\" fn f(a: A, b: [u8; %s]) {}" % bound, "#[cfg(test)]\nfn f<A, B>(a: A, b: B) -> usize %s" % bound, "#[cfg(test)]\nimpl P<A, B> for C { const HID: usize = 9; }",
                      "#[cfg(test)]\npub(crate) const HID: [u8; 2] = [1, 2];", "#[cfg(test)]\npub struct P<A, B> { a: [u8; %s], b: B }" % bound,
                      "pub struct P {\n #[cfg(test)]\n pub t: [u8; %s],\n}" % bound, "#[cfg(kani)]\nmod h { const HID: usize = 9; }",
                      "fn f() { #[cfg(test)] let a: M<A, B> = %s; }" % bound):
