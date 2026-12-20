@@ -906,13 +906,14 @@ use state_store::{Restore, StateStore};
 static REPLAY_FLOORS: std::sync::OnceLock<p2p::PeerRegistry> = std::sync::OnceLock::new();
 
 /// Hands the table's durable part to the state writer if it changed; never waits for the disk.
-async fn submit_state<B: block_table::Blocklist>(
+///
+/// The caller's lock comes back still held, for what must follow the copy without another wait.
+fn submit_state_of<B: block_table::Blocklist>(
     store: &StateStore,
-    blocks: &SharedBlockTable<B>,
-) -> Option<u64> {
-    let table = blocks.clone().lock_owned().await;
+    table: tokio::sync::OwnedMutexGuard<BlockTable<B>>,
+) -> (tokio::sync::OwnedMutexGuard<BlockTable<B>>, Option<u64>) {
     if !table.dirty() {
-        return None;
+        return (table, None);
     }
     // RC-2 (ROADMAP 0a): while the writer has not taken the snapshot handed over, a new copy
     // would only replace it unwritten, and copies are spaced (`COPY_SPACING`). The table stays
@@ -922,16 +923,26 @@ async fn submit_state<B: block_table::Blocklist>(
         || !store.copy_due_in(std::time::Instant::now()).is_zero()
     {
         store.left_uncopied(now_ms());
-        return None;
+        return (table, None);
     }
-    let (_table, mut state) = take_copy(store, table);
+    let (table, mut state) = take_copy(store, table);
     if let Some(registry) = REPLAY_FLOORS.get() {
         state.mesh_floors = registry.replay_floors();
     }
     // Clearing dirty, capturing the snapshot and assigning its generation are
     // one ordered handoff. Neither a newer capture nor a clean caller may pass
     // between them. submit does no filesystem work; wait_durable runs after unlock.
-    Some(store.submit(state, now_ms()))
+    let generation = store.submit(state, now_ms());
+    (table, Some(generation))
+}
+
+/// [`submit_state_of`] under a lock of its own.
+#[cfg(test)]
+async fn submit_state<B: block_table::Blocklist>(
+    store: &StateStore,
+    blocks: &SharedBlockTable<B>,
+) -> Option<u64> {
+    submit_state_of(store, blocks.clone().lock_owned().await).1
 }
 
 /// The durable part copied under the table lock for the writer, its start and length recorded.
@@ -1271,13 +1282,12 @@ async fn enforce_block_local<B: block_table::Blocklist>(
 /// retractions is in flight: that change is in the hash but not yet queued, and a peer reading
 /// the digest first would ask for a whole table (review of #99, F1). Returns whether it was
 /// queued; the tick tries again at its next turn.
-pub(crate) async fn queue_own_digest<B: block_table::Blocklist>(
-    blocks: &SharedBlockTable<B>,
+async fn queue_digest_of<B: block_table::Blocklist>(
+    table: &BlockTable<B>,
     registry: &PeerRegistry,
     node_id: u64,
     crypto: &NodeCrypto,
 ) -> bool {
-    let table = blocks.lock().await;
     if table.publication_in_flight() {
         return false;
     }
@@ -1287,8 +1297,42 @@ pub(crate) async fn queue_own_digest<B: block_table::Blocklist>(
         digest,
     };
     let _ = registry.broadcast(&cmd, node_id, crypto).await;
-    drop(table);
     true
+}
+
+/// [`queue_digest_of`] under a lock of its own.
+#[cfg(test)]
+pub(crate) async fn queue_own_digest<B: block_table::Blocklist>(
+    blocks: &SharedBlockTable<B>,
+    registry: &PeerRegistry,
+    node_id: u64,
+    crypto: &NodeCrypto,
+) -> bool {
+    let table = blocks.lock().await;
+    queue_digest_of(&table, registry, node_id, crypto).await
+}
+
+/// What the metrics say about the table, read in one pass under the caller's lock.
+fn read_table<B: block_table::Blocklist>(table: &BlockTable<B>, snapshot: &mut metrics::Snapshot) {
+    let now = block_table::local_ms();
+    (snapshot.blocks_active_v4, snapshot.blocks_active_v6) = table.active_by_family();
+    snapshot.blocks_capacity = common::BLOCKLIST_CAPACITY as usize;
+    snapshot.blocks_pending = table.pending();
+    snapshot.blocks_pending_oldest_secs = table.oldest_pending(now).as_secs_f64();
+    (snapshot.event_ids_remembered, snapshot.event_ids_evicted) = table.event_memory();
+    snapshot.detector_retractions = table.detector_retractions();
+    snapshot.peer_retraction_overflow = table.peer_retraction_overflow();
+    snapshot.retractions_refused_below_reserve = table.retractions_refused_below_reserve();
+    (
+        snapshot.retraction_records_own,
+        snapshot.retraction_records_peer,
+    ) = table.retraction_records_by_scope();
+    snapshot.lease_records = table.lease_records();
+    snapshot.settle_backlog = table.settle_backlog();
+    snapshot.detections = detections::rows();
+    snapshot.peer_claims = detections::peer_rows();
+    (snapshot.strikes_remembered, snapshot.strikes_evicted) = table.strike_memory();
+    snapshot.claims_waiting = table.waiting_claims(now);
 }
 
 /// The startup warning naming pinned peers the peers file binds to no address (ADR-0027).
@@ -2316,6 +2360,8 @@ async fn main() -> Result<(), anyhow::Error> {
 
     let mut ticker = tokio::time::interval(Duration::from_millis(common::load::REPORT_TICK_MS));
     let mut tick_max_secs = 0.0f64;
+    let mut digest_put_off = 0u64; // ticks in a row that left a due digest to the next
+    let mut tick_max_parts = metrics::TickParts::default();
     let mut load_shadow =
         common::load::LoadShadowRuntime::default_with_enabled(args.shadow_load_adapt);
     let mut outcome_stats = metrics::OutcomeStats::default();
@@ -2406,6 +2452,7 @@ async fn main() -> Result<(), anyhow::Error> {
 
             _ = ticker.tick() => {
                 let tick_started = std::time::Instant::now();
+                let mut laps = metrics::TickLaps::new(tick_started);
                 if let Some(step) = clock_watch.observe(now_ms(), tick_started) {
                     log::warn!(
                         "[Clock] Wall clock stepped {:+.1} s against the monotonic clock; blocks in force keep their length (ADR-0017), peers' envelopes and claims are now judged by the new time",
@@ -2414,8 +2461,11 @@ async fn main() -> Result<(), anyhow::Error> {
                     sntl_db.append(format!("CLOCK_STEP|By:{}ms|At:{}", step, now_ms()));
                 }
 
-                let (released, (outcomes, outcomes_dropped), withdrawn) = {
+                let mut snapshot = metrics::Snapshot::default();
+                let (released, (outcomes, outcomes_dropped), withdrawn, acting) = {
                     let mut table = blocks.lock().await;
+                    laps.to(metrics::TickPart::Lock, std::time::Instant::now());
+                    let _ = table.take_kernel_time(); // of the work between the ticks
                     // ADR-0017: held blocks keep their length in real time across wall-clock steps;
                     // the offset only converts what enters or leaves the table from now on.
                     table.set_clock_offset(block_table::wall_offset_ms());
@@ -2423,7 +2473,14 @@ async fn main() -> Result<(), anyhow::Error> {
                     let withdrawn = table.take_withdrawn();
                     // In flight until queued: no digest goes ahead of it (review of #99, F1).
                     let publication = (!withdrawn.is_empty()).then(|| table.begin_publication());
-                    (released, table.take_outcomes(), (withdrawn, publication))
+                    laps.to(metrics::TickPart::Table, std::time::Instant::now());
+                    laps.shift(metrics::TickPart::Table, metrics::TickPart::Kernel, table.take_kernel_time());
+                    // Read here, not under a lock of their own: the lock is fair, so each time
+                    // the tick asks for it again it waits for everyone who asked meanwhile.
+                    read_table(&table, &mut snapshot);
+                    let acting = flowspec_worker.is_some().then(|| table.acting_ips());
+                    laps.to(metrics::TickPart::Gauges, std::time::Instant::now());
+                    (released, table.take_outcomes(), (withdrawn, publication), acting)
                 };
                 // ADR-0035: claims only observing sources hold now are taken back from the mesh.
                 let (withdrawn, publication) = withdrawn;
@@ -2482,7 +2539,12 @@ async fn main() -> Result<(), anyhow::Error> {
                 // writes for detector decisions; operator decisions are written before they are
                 // answered). Never waits for the disk (R27-03): a slow write must not hold up
                 // expiry; while the writer has not taken the last handoff this skips (RC-2).
-                let _ = submit_state(&state_store, &blocks).await;
+                laps.to(metrics::TickPart::Events, std::time::Instant::now());
+                // The copy and the digest are made under one lock: one wait for it, not two.
+                let table = blocks.clone().lock_owned().await;
+                laps.to(metrics::TickPart::Lock, std::time::Instant::now());
+                let (table, _) = submit_state_of(&state_store, table);
+                laps.to(metrics::TickPart::State, std::time::Instant::now());
 
                 // ADR-3 anti-entropy: a peer whose digest differs answers with its state. The
                 // digest is hashed and queued under the table lock, in the urgent queue with
@@ -2491,11 +2553,15 @@ async fn main() -> Result<(), anyhow::Error> {
                 // view differed from it (docs/measurements/2026-12-04-resend-behind-live, r14
                 // queued after the lock, r15 under it). The registry lock comes after the table
                 // lock here as in a reload (CONTROL-R1), and `broadcast` never waits for a queue.
-                if last_digest.elapsed() >= mesh_sync::DIGEST_INTERVAL
-                    && queue_own_digest(&blocks, &registry_tick, node_id_tick, &crypto_tick).await
+                let since = last_digest.elapsed();
+                if !mesh_sync::digest_due(since, tick_started.elapsed(), digest_put_off) {
+                    digest_put_off += u64::from(since >= mesh_sync::DIGEST_INTERVAL);
+                } else if queue_digest_of(&table, &registry_tick, node_id_tick, &crypto_tick).await
                 {
-                    last_digest = std::time::Instant::now();
+                    (last_digest, digest_put_off) = (std::time::Instant::now(), 0);
                 }
+                drop(table);
+                laps.to(metrics::TickPart::Digest, std::time::Instant::now());
 
                 // ADR-0022 (opt-in): the durable head as a statement for an external stamp.
                 // The write runs off the tick; its audit record is made here (or at shutdown).
@@ -2534,39 +2600,14 @@ async fn main() -> Result<(), anyhow::Error> {
                 push_telemetry(&hb_msg).await;
 
 
-                let mut snapshot = metrics::Snapshot {
-                    events_malformed: kernel_events::MALFORMED
-                        .load(std::sync::atomic::Ordering::Relaxed),
-                    ..Default::default()
-                };
+                snapshot.events_malformed =
+                    kernel_events::MALFORMED.load(std::sync::atomic::Ordering::Relaxed);
                 let per_cpu = stats_map.get(&0u32, 0).ok();
                 xdp_totals.read(per_cpu.as_ref().map(|v| v.iter().map(|s| &s.0)));
                 xdp_totals.fill(&mut snapshot);
                 let (total_rx_packets, total_rx_bytes, total_dropped) =
                     (snapshot.rx_packets, snapshot.rx_bytes, snapshot.dropped_packets);
-                let (v4_active, v6_active) = blocks.lock().await.active_by_family();
-                snapshot.blocks_active_v4 = v4_active;
-                snapshot.blocks_active_v6 = v6_active;
-                snapshot.blocks_capacity = common::BLOCKLIST_CAPACITY as usize;
-                {
-                    let table = blocks.lock().await;
-                    snapshot.blocks_pending = table.pending();
-                    snapshot.blocks_pending_oldest_secs =
-                        table.oldest_pending(block_table::local_ms()).as_secs_f64();
-                    (snapshot.event_ids_remembered, snapshot.event_ids_evicted) =
-                        table.event_memory();
-                    snapshot.detector_retractions = table.detector_retractions();
-                    snapshot.peer_retraction_overflow = table.peer_retraction_overflow();
-                    (snapshot.retraction_records_own, snapshot.retraction_records_peer) =
-                        table.retraction_records_by_scope();
-                    snapshot.lease_records = table.lease_records();
-                    snapshot.settle_backlog = table.settle_backlog();
-                    snapshot.detections = detections::rows();
-                    snapshot.peer_claims = detections::peer_rows();
-                    (snapshot.strikes_remembered, snapshot.strikes_evicted) =
-                        table.strike_memory();
-                    snapshot.claims_waiting = table.waiting_claims(block_table::local_ms());
-                }
+                let (v4_active, v6_active) = (snapshot.blocks_active_v4, snapshot.blocks_active_v6);
                 for message in watermark.update((v4_active, v6_active), common::BLOCKLIST_CAPACITY as usize) {
                     log::warn!("[BlockTable] {}", message);
                     sntl_db.append(format!("BLOCKLIST_WATERMARK|{}", message));
@@ -2600,6 +2641,7 @@ async fn main() -> Result<(), anyhow::Error> {
                     snapshot.mesh_sync_requests_throttled =
                         sync_throttled.load(Ordering::Relaxed);
                     snapshot.mesh_digest_mismatches = stats.digest_mismatches.load(Ordering::Relaxed);
+                    snapshot.mesh_digest_matches = stats.digest_matches.load(Ordering::Relaxed);
                     snapshot.mesh_snapshots_sent = stats.snapshots_sent.load(Ordering::Relaxed);
                     snapshot.audit_witnesses_recorded = witness_stats.recorded.load(Ordering::Relaxed);
                     if let Some(anchorer) = anchorer.as_ref() {
@@ -2618,13 +2660,17 @@ async fn main() -> Result<(), anyhow::Error> {
                     snapshot.ipc_lines_delayed = ipc_delayed_metrics.load(Ordering::Relaxed);
                 }
                 // Time the tick took up to here (expiry, state hand-off, digest, heartbeat, stats).
+                laps.to(metrics::TickPart::Rest, std::time::Instant::now());
                 let tick_secs = tick_started.elapsed().as_secs_f64();
-                tick_max_secs = tick_max_secs.max(tick_secs);
+                if tick_secs > tick_max_secs {
+                    (tick_max_secs, tick_max_parts) = (tick_secs, laps.parts);
+                }
                 snapshot.tick_secs = tick_secs;
                 snapshot.xdp_native = matches!(xdp_mode, XdpMode::Native);
                 snapshot.observe_only = args.enforce == Enforce::Observe;
                 snapshot.outcomes = outcome_stats;
                 snapshot.tick_max_secs = tick_max_secs;
+                snapshot.tick_max_parts = tick_max_parts;
                 snapshot.protected_refresh_ok =
                     host_read_ok.load(std::sync::atomic::Ordering::Relaxed);
                 snapshot.audit_write_errors = audit.write_errors + audit.sync_errors;
@@ -2676,8 +2722,8 @@ async fn main() -> Result<(), anyhow::Error> {
                 snapshot.cluster_attacked = cluster.attacked;
                 snapshot.cluster_storm_engaged = cluster.storm_engaged;
 
-                if flowspec_worker.is_some() {
-                    flowspec::update_wanted(&flowspec_tx, blocks.lock().await.acting_ips());
+                if let Some(acting) = acting {
+                    flowspec::update_wanted(&flowspec_tx, acting);
                 }
                 let shadow_state = load_shadow.observe_reading(common::load::TickReading {
                     tick_us: tick_started.elapsed().as_micros().min(u64::MAX as u128) as u64,
@@ -2895,6 +2941,35 @@ mod tests {
         fn hits(&self, _: IpNet) -> Option<u64> {
             Some(0)
         }
+    }
+
+    /// The metrics' figures of the table, read in one pass under the tick's lock.
+    #[test]
+    fn the_metrics_read_the_table_they_are_given() {
+        let policy = block_table::TtlPolicy {
+            base: Duration::from_secs(60),
+            max: Duration::from_secs(600),
+        };
+        let mut t = BlockTable::with_lists(AcceptLists, policy, 1);
+        let now = block_table::local_ms();
+        for at in ["198.51.100.1", "198.51.100.2", "2001:db8::1"] {
+            t.add_local(
+                parse_target(at).unwrap(),
+                block_table::ClaimKind::Detector,
+                "read once",
+                now,
+            )
+            .unwrap();
+        }
+        let mut s = metrics::Snapshot::default();
+        read_table(&t, &mut s);
+        assert_eq!(
+            (s.blocks_active_v4, s.blocks_active_v6, s.blocks_pending),
+            (2, 1, 0)
+        );
+        assert_eq!(s.blocks_capacity, common::BLOCKLIST_CAPACITY as usize);
+        assert_eq!(s.strikes_remembered, t.strike_memory().0);
+        assert!(s.strikes_remembered > 0, "nothing to tell it from unread");
     }
 
     mod persistence {

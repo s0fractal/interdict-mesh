@@ -277,10 +277,22 @@
           "unit": "s",
           "scope": "this node's digest of its own claims, to every connected peer",
           "source": "compile-time constant",
-          "promises": "a digest is queued on the first one-second tick this long after the last one that was queued, so a peer whose view differs can ask for a snapshot",
+          "promises": "a digest is queued on the first one-second tick this long after the last one that was queued that has not itself taken NC-DIGEST-PUT-OFF by then, and on any tick once as many in a row as it has seconds have left it to the next, so a peer whose view differs can ask for a snapshot",
           "not": "that a peer received it, or that a difference is repaired within it: the answer is bounded by NC-SYNC-COOLDOWN and the queues",
           "refs": [
-            "ADR-0013"
+            "ADR-0013",
+            "a_long_tick_puts_the_digest_off_for_at_most_fifteen_ticks"
+          ]
+        },
+        {
+          "id": "NC-DIGEST-PUT-OFF",
+          "unit": "ms",
+          "scope": "how long a tick may have taken and still send this node's digest",
+          "source": "compile-time constant",
+          "promises": "a tick that has already taken this long leaves a due digest to a later one, so hashing a full table's ids is not added to the end of its blocks and a copy of the state; once as many ticks in a row as NC-DIGEST-INTERVAL has seconds have done so, it is sent whatever the tick took",
+          "not": "that a tick stays within S7: the table's own work, the wait for its lock and the copy of the state are not bounded by it",
+          "refs": [
+            "a_long_tick_puts_the_digest_off_for_at_most_fifteen_ticks"
           ]
         },
         {
@@ -774,7 +786,9 @@
             "ADR-0025",
             "ADR-0019",
             "a_peers_retractions_leave_room_for_this_nodes_own",
-            "a_peers_retraction_of_a_held_claim_lifts_it_with_the_records_full"
+            "a_peers_retraction_of_a_held_claim_lifts_it_with_the_records_full",
+            "an_own_retraction_refused_below_the_reserve_is_counted",
+            "interdict_own_retractions_refused_below_reserve_total"
           ]
         },
         {
@@ -895,12 +909,15 @@
         {
           "id": "NC-RETRIES-PER-TICK",
           "unit": "operations",
-          "scope": "pending kernel map operations retried in one tick",
+          "scope": "pending kernel map operations that may fail again in one tick",
           "source": "compile-time constant",
-          "promises": "a full map does not cost a system call per entry per tick",
+          "promises": "a full map does not cost a system call per entry per tick; those the kernel takes do not count, so a freed map takes in what waits for it, up to NC-TICK-SETTLES a tick",
           "not": "how soon a failed operation succeeds",
           "refs": [
-            "ADR-0013"
+            "ADR-0013",
+            "a_failing_target_does_not_starve_the_others_and_retries_are_bounded",
+            "room_freed_in_a_full_table_goes_to_the_claims_that_wait_for_it",
+            "places_of_ended_claims_in_the_retry_queue_do_not_hold_up_the_live_ones"
           ]
         },
         {
@@ -909,10 +926,12 @@
           "scope": "touched targets settled per tick by the mass-expiry pacer",
           "source": "compile-time constant",
           "promises": "tens of thousands of claims expiring together spread kernel map updates across ticks within S7; the expiries of one tick fit the outcomes kept until collected (MAX_OUTCOMES)",
-          "not": "that all expired kernel entries are removed in one single tick under mass expiry, or that no outcome is lost when retries (NC-RETRIES-PER-TICK) or lifts fall in the same tick: the oldest are then dropped and counted",
+          "not": "that all expired kernel entries are removed in one single tick under mass expiry, or that no outcome is lost when lifts fall in the same tick: the oldest are then dropped and counted",
           "refs": [
             "mass_expiry_spreads_kernel_deletes_across_ticks_within_budget",
-            "urgent_operator_lift_bypasses_mass_expiry_backlog"
+            "urgent_operator_lift_bypasses_mass_expiry_backlog",
+            "a_tick_takes_in_at_most_its_budget_of_waiting_claims",
+            "retried_removals_wait_for_room_for_their_outcomes"
           ]
         },
         {

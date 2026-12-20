@@ -122,7 +122,8 @@ I/O-помилка не доводить пошкодження. `OK` не пі�
 | `interdict_claims_waiting` | > 0 довго | пір видав більше рішень, ніж дозволяє його конверт (`--peer-max-active`, 16 384, ADR-0007): решта чекає на слот. Через це кількість блоків на вузлах різниться, хоча меш справний |
 | `interdict_mesh_broadcasts_dropped_total{class="urgent"}` | росте | лінк до піра не встигає за заявками |
 | `interdict_mesh_handshake_timeouts_total` | швидко росте | хтось відкриває з'єднання й мовчить |
-| `interdict_tick_seconds_max` | > 0,5 | обслуговування таблиці сповільнюється |
+| `interdict_tick_seconds_max` | > 0,5 | обслуговування таблиці сповільнюється; з чого склався найдовший тик, каже `interdict_tick_longest_part_seconds{part}` |
+| `interdict_own_retractions_refused_below_reserve_total` | > 0 | власне відкликання відхилено, хоча власних записів менше за їхній резерв: місце, яке має лишатися цьому вузлу, зайняте чужими записами. Такого не має бути, це дефект |
 | `interdict_xdp_events_lost_total` | росте | orchestrator не встигає читати події ядра: кільце повне, події (не блоки) губляться |
 | `interdict_xdp_stats_read_failures_total` | росте | лічильники XDP не читаються: їх значення — останні прочитані, швидкість і сигнал атаки шторму не оновлюються |
 | `interdict_mesh_handshakes_wrong_address_total` | > 0 | рукостискання закріпленого піра прийшло не з його `"address"`: помилка конфігурації або ключ піра використано деінде (ADR-0027). Алерт `InterdictPeerWrongAddress`, див. §5.5 |
@@ -222,6 +223,9 @@ What to plan with:
   0.39 s at most while detectors only signalled. With the full table changed by retractions, it
   reached 0.88 s: each retraction's answer copies the state under the table lock
   ([measurement](measurements/2026-11-06-tick-at-bounds/README.md); ROADMAP 0a).
+  All 65 536 blocks of a full table ended in one tick of 0.37 s (2026-12-20,
+  [measurement](measurements/2026-12-15-mass-end-paced/README.md)); a tick that has taken 0.25 s
+  leaves the node's digest to the next, at most 15 in a row.
 
 The RC-1 plateau (ADR-0031 rule 5) checks these ceilings and that a node stays level once its
 event memory is full.

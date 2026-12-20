@@ -1,6 +1,6 @@
 //! Prometheus text exposition of the node's counters (served on `--metrics-bind`).
 use std::fmt::Write;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use common::{drop_reason, DROP_REASON_SLOTS};
 
@@ -47,6 +47,8 @@ pub struct Snapshot {
     pub peer_retraction_overflow: [u64; crate::block_table::PEER_RETRACTION_OVERFLOW.len()],
     /// Retained retraction records partitioned by whether this node participates (`own` vs `peer`).
     pub retraction_records_own: usize,
+    /// Own retractions refused for want of a record below `OWN_RESERVE` own records: none expected.
+    pub retractions_refused_below_reserve: u64,
     pub retraction_records_peer: usize,
     /// Retained claim lease records (`lease_ends`).
     pub lease_records: usize,
@@ -80,6 +82,7 @@ pub struct Snapshot {
     pub mesh_frames_delayed: u64,
     pub mesh_sync_requests_throttled: u64,
     pub mesh_digest_mismatches: u64,
+    pub mesh_digest_matches: u64,
     pub mesh_snapshots_sent: u64,
     pub audit_witnesses_recorded: u64,
     pub audit_witnesses_refused: u64,
@@ -96,6 +99,8 @@ pub struct Snapshot {
     pub xdp_native: bool,
     pub outcomes: OutcomeStats,
     pub tick_max_secs: f64,
+    /// The longest tick's time by part.
+    pub tick_max_parts: TickParts,
     pub audit_write_errors: u64,
     pub audit_lost: u64,
     pub audit_sync_age_ms: u64,
@@ -208,6 +213,70 @@ fn vm_rss_kb(status: &str) -> Option<u64> {
 fn family(out: &mut String, name: &str, kind: &str, help: &str) {
     let _ = writeln!(out, "# HELP {} {}", name, help);
     let _ = writeln!(out, "# TYPE {} {}", name, kind);
+}
+
+/// The parts of a maintenance tick, in `TickPart` order.
+pub const TICK_PARTS: [&str; 8] = [
+    "lock", "table", "kernel", "gauges", "events", "state", "digest", "rest",
+];
+
+#[derive(Clone, Copy)]
+pub enum TickPart {
+    Lock,
+    Table,
+    Kernel,
+    Gauges,
+    Events,
+    State,
+    Digest,
+    Rest,
+}
+
+/// Seconds of one tick by part.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TickParts(pub [f64; TICK_PARTS.len()]);
+
+impl TickParts {
+    fn of(&mut self, part: TickPart) -> &mut f64 {
+        let [lock, table, kernel, gauges, events, state, digest, rest] = &mut self.0;
+        match part {
+            TickPart::Lock => lock,
+            TickPart::Table => table,
+            TickPart::Kernel => kernel,
+            TickPart::Gauges => gauges,
+            TickPart::Events => events,
+            TickPart::State => state,
+            TickPart::Digest => digest,
+            TickPart::Rest => rest,
+        }
+    }
+}
+
+/// Splits a running tick into its parts: each lap gives the time since the last one to a part.
+pub struct TickLaps {
+    last: std::time::Instant,
+    pub parts: TickParts,
+}
+
+impl TickLaps {
+    pub fn new(started: std::time::Instant) -> Self {
+        Self {
+            last: started,
+            parts: TickParts::default(),
+        }
+    }
+
+    pub fn to(&mut self, part: TickPart, now: std::time::Instant) {
+        *self.parts.of(part) += now.saturating_duration_since(self.last).as_secs_f64();
+        self.last = now;
+    }
+
+    /// Gives `time` of the part `from` to the part `to`, at most all of it.
+    pub fn shift(&mut self, from: TickPart, to: TickPart, time: Duration) {
+        let moved = time.as_secs_f64().min(*self.parts.of(from));
+        *self.parts.of(from) -= moved;
+        *self.parts.of(to) += moved;
+    }
 }
 
 /// Sample the worker at request time, independently of the main loop's last tick.
@@ -495,6 +564,30 @@ fn render_at(s: &Snapshot, now: Instant) -> String {
     }
     family(
         &mut out,
+        "interdict_tick_longest_part_seconds",
+        "gauge",
+        "The longest maintenance tick since start by part: lock (waiting for the table), table (what ended and what takes its place), kernel (its map operations), gauges (reading the table for these metrics), events (records of what ended, claims taken back), state (the copy handed to the writer), digest, rest.",
+    );
+    for (part, secs) in TICK_PARTS.iter().zip(s.tick_max_parts.0) {
+        let _ = writeln!(
+            out,
+            "interdict_tick_longest_part_seconds{{part=\"{}\"}} {:.6}",
+            part, secs
+        );
+    }
+    family(
+        &mut out,
+        "interdict_own_retractions_refused_below_reserve_total",
+        "counter",
+        "This node's own retractions refused for want of a record while its own records still fitted their reserve (OWN_RESERVE). Expected 0: anything else says a peer holds room kept for this node.",
+    );
+    let _ = writeln!(
+        out,
+        "interdict_own_retractions_refused_below_reserve_total {}",
+        s.retractions_refused_below_reserve
+    );
+    family(
+        &mut out,
         "interdict_mesh_retraction_records",
         "gauge",
         "Retained retraction records by scope: own (operator or this node retracted) vs peer (peers only; capped by MAX_PEER_RETRACTIONS).",
@@ -716,7 +809,7 @@ fn render_at(s: &Snapshot, now: Instant) -> String {
         family(&mut out, name, "gauge", help);
         let _ = writeln!(out, "{} {:.6}", name, value);
     }
-    let counters: [(&str, &str, u64); 11] = [
+    let counters: [(&str, &str, u64); 12] = [
         (
             "interdict_mesh_handshakes_wrong_address_total",
             "Handshakes refused: a pinned node connected from an address its peers-file entry does not bind it to.",
@@ -746,6 +839,11 @@ fn render_at(s: &Snapshot, now: Instant) -> String {
             "interdict_mesh_digest_mismatches_total",
             "Peer digests that differed from this node's view of that peer's claims; each asks the peer for its whole table.",
             s.mesh_digest_mismatches,
+        ),
+        (
+            "interdict_mesh_digest_matches_total",
+            "Peer digests that equalled this node's view of that peer's claims.",
+            s.mesh_digest_matches,
         ),
         (
             "interdict_mesh_snapshots_sent_total",
@@ -1230,6 +1328,8 @@ mod tests {
         snap.observed_by_reason[drop_reason::SLOW_PATH_LPM_HIT as usize] = 4;
         snap.observe_only = true;
         snap.retraction_records_own = 7;
+        snap.retractions_refused_below_reserve = 3;
+        *snap.tick_max_parts.of(TickPart::Kernel) = 0.25;
         snap.retraction_records_peer = 11;
         snap.lease_records = 13;
         snap.settle_backlog = 17;
@@ -1266,6 +1366,8 @@ mod tests {
         assert!(text.contains("interdict_blocks_capacity 65536\n"));
         assert!(text.contains("interdict_p2p_active_peers 1\n"));
         assert!(text.contains("interdict_mesh_retraction_records{scope=\"own\"} 7\n"));
+        assert!(text.contains("interdict_own_retractions_refused_below_reserve_total 3\n"));
+        assert!(text.contains("interdict_tick_longest_part_seconds{part=\"kernel\"} 0.250000\n"));
         assert!(text.contains("interdict_mesh_retraction_records{scope=\"peer\"} 11\n"));
         assert!(text.contains("interdict_mesh_lease_records 13\n"));
         assert!(text.contains("interdict_mesh_settle_backlog 17\n"));
@@ -1278,6 +1380,25 @@ mod tests {
                 name
             );
         }
+    }
+
+    /// A tick's parts are the whole tick: each lap goes to one part, and time moved to another
+    /// (the kernel's, inside the table's) is moved, not counted twice.
+    #[test]
+    fn the_parts_of_a_tick_add_up_to_it() {
+        let start = std::time::Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut lap = TickLaps::new(start);
+        lap.to(TickPart::Lock, at(1));
+        lap.to(TickPart::Table, at(11));
+        lap.shift(TickPart::Table, TickPart::Kernel, Duration::from_millis(4));
+        lap.to(TickPart::State, at(31));
+        lap.to(TickPart::Rest, at(32));
+        let ms = lap.parts.0.map(|s| (s * 1000.0).round() as u64);
+        assert_eq!(ms, [1, 6, 4, 0, 0, 20, 0, 1]);
+        // More than the part holds is not taken from it.
+        lap.shift(TickPart::Lock, TickPart::Kernel, Duration::from_secs(1));
+        assert!((lap.parts.0.iter().sum::<f64>() - 0.032).abs() < 1e-9);
     }
 
     /// A failed read of the STATS map is unknown, not zero (ROADMAP item 10). Zeros read as a

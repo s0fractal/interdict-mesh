@@ -9,7 +9,7 @@ the load on (each further line is refused at the bound) for --hold seconds. Ever
 samples the node's metrics (tick, tick max, kernel blocks) and its RSS.
 
     sudo python3 drive.py --socket IPC_SOCKET --metrics URL --pid NODE_PID --out DIR \
-        [--count 262144] [--conns 4] [--hold 600] [--ttl SECONDS] [--churn retract|retract-oldest]
+        [--count 262144] [--conns 4] [--hold 600] [--ttl SECONDS] [--churn still|retract|retract-oldest]
         [--first 11.0.0.0]
 
 Writes DIR/samples.csv (one row a second), DIR/replies.json (answers by class) and
@@ -77,6 +77,9 @@ def connection(k: int, conns: int, count: int, ttl: int, churn: str, path: str, 
     while not sh.stop.is_set():
         with sh.lock:
             full = sh.full_at is not None
+        if full and churn == "still":   # nothing more is said: what changes now, the nodes do
+            sh.stop.wait(1)
+            continue
         if full and churn in ("retract", "retract-oldest") and mine:
             # Take one of this connection's own claims back (its event id is still remembered:
             # the newest), then signal a new address into the slot it freed. The claims stay
@@ -90,7 +93,7 @@ def connection(k: int, conns: int, count: int, ttl: int, churn: str, path: str, 
             if reply.startswith("OK lifted"):   # a durability warning may follow
                 with sh.lock:
                     sh.held -= 1
-        head = f"SIGNAL#b{i}" + (f";ttl={ttl}" if ttl else "")
+        head = f"SIGNAL#b{i}" + (f";ttl={ttl}" if ttl and (not TTL_FIRST or i < TTL_FIRST) else "")
         reply = ask(f"{head}:{SOURCE}|{address(i)}|-|{REASON}\n", "hold" if full else "fill")
         if not reply:
             break
@@ -140,10 +143,11 @@ def pct(xs: list[float], p: float) -> float:
 
 HOLD = 600.0
 CHURN_AT = 0
+TTL_FIRST = 0
 
 
 def main() -> None:
-    global HOLD, FIRST, CHURN_AT
+    global HOLD, FIRST, CHURN_AT, TTL_FIRST
     ap = argparse.ArgumentParser()
     ap.add_argument("--socket", required=True)
     ap.add_argument("--metrics", required=True)
@@ -156,9 +160,12 @@ def main() -> None:
     # With a TTL shorter than the fill, claims end while new ones arrive: the table stays at
     # its bound and changes every tick, so every tick writes the state.
     ap.add_argument("--ttl", type=int, default=0)
+    # Only the first N addresses get --ttl (0: all): their end frees room, and the rest stay. 2026-12-20.
+    ap.add_argument("--ttl-first", type=int, default=0)
     # retract: once full, each connection takes one of its own claims back before each new
-    # signal, so the claims stay at their bound while the table changes.
-    ap.add_argument("--churn", choices=["none", "retract", "retract-oldest"], default="none")
+    # signal, so the claims stay at their bound while the table changes. still (2026-12-20):
+    # once full, the connections stay open and send nothing.
+    ap.add_argument("--churn", choices=["none", "still", "retract", "retract-oldest"], default="none")
     # Where this driver's addresses start: two drivers of two meshed nodes use their own.
     ap.add_argument("--first", default="11.0.0.0")
     # Start the hold (and its churn) once the connections hold this many claims, so no table is
@@ -168,6 +175,7 @@ def main() -> None:
     a = ap.parse_args()
     HOLD = a.hold
     CHURN_AT = a.churn_at
+    TTL_FIRST = a.ttl_first
     FIRST = int(ipaddress.IPv4Address(a.first))
     out = pathlib.Path(a.out)
     out.mkdir(parents=True, exist_ok=True)

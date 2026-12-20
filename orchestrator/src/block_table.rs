@@ -322,7 +322,8 @@ pub struct Outcome {
 /// Outcomes kept until collected (one tick normally empties them).
 pub const MAX_OUTCOMES: usize = 4096;
 
-/// Pending kernel operations retried per tick (a full map must not cost a syscall per entry per s).
+/// Pending kernel operations that may fail again in one tick (a full map must not cost a syscall per
+/// entry per s). Those the kernel takes do not count: up to MAX_TICK_SETTLES a tick.
 pub const MAX_RETRIES_PER_TICK: usize = 256;
 
 /// Targets whose expired or stale kernel state is settled in one `tick()` (bounded within S7 and
@@ -487,6 +488,13 @@ struct Retraction {
     by_nodes: Vec<u64>,
     /// When the record may be forgotten (the claim cannot be live after it).
     forget_ms: Option<u64>,
+}
+
+impl Retraction {
+    /// This node's own record: its operator or the node itself took the claim back.
+    fn own(&self, node_id: u64) -> bool {
+        self.operator || self.by_nodes.contains(&node_id)
+    }
 }
 
 impl Held {
@@ -705,6 +713,12 @@ pub struct BlockTable<B = KernelBlocklist> {
     /// A peer's retractions that found no room for their record (`MAX_PEER_RETRACTIONS`), in
     /// `PEER_RETRACTION_OVERFLOW` order: a held claim lifted without one, an id not held dropped.
     peer_retraction_overflow: [u64; PEER_RETRACTION_OVERFLOW.len()],
+    /// How many of `retractions` are this node's own ([`Retraction::own`]), kept as they change.
+    own_records: usize,
+    /// Own retractions refused for want of a record while this node's own records still fitted
+    /// `OWN_RESERVE`: room a peer took. None is expected (`MAX_PEER_RETRACTIONS`).
+    refused_below_reserve: u64,
+    kernel_time: Duration,
     dirty: bool,
     /// `--source-modes-file` and `--source-mode`'s list, for `RELOAD_SOURCE_MODES` (ADR-0037).
     modes_config: Option<crate::source_modes::Config>,
@@ -842,6 +856,9 @@ impl<B: Blocklist> BlockTable<B> {
             support_reasons: 0,
             retraction_counts: [0; RETRACTION_RESULTS.len()],
             peer_retraction_overflow: [0; PEER_RETRACTION_OVERFLOW.len()],
+            own_records: 0,
+            refused_below_reserve: 0,
+            kernel_time: Duration::ZERO,
             dirty: false,
             modes_config: None,
             restore_dropped: Dropped::default(),
@@ -1152,11 +1169,13 @@ impl<B: Blocklist> BlockTable<B> {
             }
             let mut kept = None;
             for (id, claim_end) in own {
-                let r = self.retractions.entry(id.clone()).or_default();
-                if !r.by_nodes.contains(&self.node_id) {
-                    r.by_nodes.push(self.node_id);
-                }
-                r.forget_ms = claim_end;
+                let node = self.node_id;
+                self.record_retraction(&id, |r| {
+                    if !r.by_nodes.contains(&node) {
+                        r.by_nodes.push(node);
+                    }
+                    r.forget_ms = claim_end;
+                });
                 let held = self.forget_held(&id);
                 if claim_end == end {
                     kept = held.or(kept);
@@ -1381,6 +1400,19 @@ impl<B: Blocklist> BlockTable<B> {
         })
     }
 
+    /// One operation on the kernel's maps, its time added to `kernel_time`.
+    fn kernel<T>(&mut self, op: impl FnOnce(&mut B) -> T) -> T {
+        let started = std::time::Instant::now();
+        let out = op(&mut self.lists);
+        self.kernel_time += started.elapsed();
+        out
+    }
+
+    /// Time spent on the kernel's maps since the last call.
+    pub fn take_kernel_time(&mut self) -> Duration {
+        std::mem::take(&mut self.kernel_time)
+    }
+
     /// Brings the kernel entry for `net` in line with the claims. `Err` leaves it pending.
     fn reconcile(&mut self, net: IpNet, now_ms: u64) -> Result<(), MapError> {
         self.follow_offer(net, now_ms);
@@ -1390,7 +1422,7 @@ impl<B: Blocklist> BlockTable<B> {
         let result = match (want, have) {
             (true, false) => {
                 let cause = self.cause(&net, now_ms);
-                self.lists.add_observing(net, observe).map(|()| {
+                self.kernel(|l| l.add_observing(net, observe)).map(|()| {
                     self.applied.insert(net);
                     self.applied_at.insert(net, now_ms);
                     self.applied_cause.insert(net, cause);
@@ -1401,12 +1433,12 @@ impl<B: Blocklist> BlockTable<B> {
             (true, true) => match self.entry_modes.get(&net).copied() {
                 // The same entry, rewritten in place: its slot and its count are kept.
                 Some((now, seen)) if now != observe => {
-                    self.lists.set_observing(net, observe).map(|()| {
+                    self.kernel(|l| l.set_observing(net, observe)).map(|()| {
                         self.entry_modes.insert(net, (observe, seen.with(observe)));
                     })
                 }
                 Some(_) => Ok(()),
-                None => self.lists.set_observing(net, observe).map(|()| {
+                None => self.kernel(|l| l.set_observing(net, observe)).map(|()| {
                     self.entry_modes
                         .insert(net, (observe, EntryModes::default().with(observe)));
                 }),
@@ -1414,8 +1446,8 @@ impl<B: Blocklist> BlockTable<B> {
             (false, true) => {
                 // Read the entry's effect before it goes (packets arriving in between are lost
                 // to the count, not to enforcement).
-                let hits = self.lists.hits(net);
-                match self.lists.delete(net) {
+                let hits = self.kernel(|l| l.hits(net));
+                match self.kernel(|l| l.delete(net)) {
                     Ok(()) | Err(MapError::KeyNotFound) => {
                         self.applied.remove(&net);
                         let since = self.applied_at.remove(&net).unwrap_or(now_ms);
@@ -2139,7 +2171,8 @@ impl<B: Blocklist> BlockTable<B> {
                 .iter()
                 .filter(|(id, _)| !self.retractions.contains_key(id))
                 .count();
-            let records_fit = needed <= MAX_KNOWN_CLAIMS.saturating_sub(self.retractions.len())
+            let short = needed > MAX_KNOWN_CLAIMS.saturating_sub(self.retractions.len());
+            let records_fit = !short
                 && own.iter().all(|(id, _)| {
                     self.retractions.get(id).is_none_or(|r| {
                         r.operator
@@ -2148,7 +2181,7 @@ impl<B: Blocklist> BlockTable<B> {
                     })
                 });
             if !records_fit || (shortening && self.claims.len() >= MAX_KNOWN_CLAIMS) {
-                return DetectorRetraction::Refused;
+                return self.retraction_refused(needed, short);
             }
         }
         if !self.first_sighting(&retract_source, id, now_ms) {
@@ -2221,13 +2254,42 @@ impl<B: Blocklist> BlockTable<B> {
     /// Retained retraction records partitioned into `(own, peer)`: a record is `own` if this
     /// node's operator or node id retracted the claim, else `peer`.
     pub fn retraction_records_by_scope(&self) -> (usize, usize) {
-        self.retractions.values().fold((0, 0), |(own, peer), r| {
-            if r.operator || r.by_nodes.contains(&self.node_id) {
-                (own + 1, peer)
-            } else {
-                (own, peer + 1)
-            }
-        })
+        let peer = self.retractions.len().saturating_sub(self.own_records);
+        (self.own_records, peer)
+    }
+
+    /// Own retractions refused for want of a record while own records still fitted the reserve.
+    pub fn retractions_refused_below_reserve(&self) -> u64 {
+        self.refused_below_reserve
+    }
+
+    /// Writes the retraction record of `id`, new or held, and keeps `own_records`. The caller has
+    /// found the room.
+    fn record_retraction(&mut self, id: &ClaimId, write: impl FnOnce(&mut Retraction)) {
+        let r = self.retractions.entry(id.clone()).or_default();
+        let was = r.own(self.node_id);
+        write(r);
+        if !was && r.own(self.node_id) {
+            self.own_records += 1;
+        }
+    }
+
+    /// This node's retraction found no room. With `needed` records short while its own still fit
+    /// `OWN_RESERVE`, a peer holds room kept for this node: counted, and expected never.
+    fn retraction_refused(&mut self, needed: usize, records_short: bool) -> DetectorRetraction {
+        let (own, peer) = self.retraction_records_by_scope();
+        if records_short && own.saturating_add(needed) <= OWN_RESERVE {
+            self.refused_below_reserve += 1;
+        }
+        log::debug!(
+            "own retraction refused: records_short={} needed={} own={} peer={} claims={}",
+            records_short,
+            needed,
+            own,
+            peer,
+            self.claims.len()
+        );
+        DetectorRetraction::Refused
     }
 
     /// Retained peer-claim lease bound records.
@@ -2564,25 +2626,17 @@ impl<B: Blocklist> BlockTable<B> {
                 }
                 continue;
             }
-            match self.retractions.entry(id.clone()) {
-                std::collections::hash_map::Entry::Vacant(v) => {
-                    v.insert(Retraction {
-                        operator: false,
-                        by_nodes: vec![issuer],
-                        forget_ms,
-                    });
+            let new = !self.retractions.contains_key(id);
+            self.record_retraction(id, |r| {
+                if !r.by_nodes.contains(&issuer) && r.by_nodes.len() < MAX_RETRACTORS {
+                    r.by_nodes.push(issuer);
                 }
-                std::collections::hash_map::Entry::Occupied(mut o) => {
-                    let r = o.get_mut();
-                    if !r.by_nodes.contains(&issuer) && r.by_nodes.len() < MAX_RETRACTORS {
-                        r.by_nodes.push(issuer);
-                    }
-                    r.forget_ms = match (r.forget_ms, forget_ms) {
-                        (Some(a), Some(b)) => Some(a.max(b)),
-                        _ => None,
-                    };
-                }
-            }
+                r.forget_ms = match (r.forget_ms, forget_ms) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    _ if new => forget_ms,
+                    _ => None,
+                };
+            });
             self.release_slot(id);
             self.forget_retracted(id, issuer);
         }
@@ -2622,16 +2676,18 @@ impl<B: Blocklist> BlockTable<B> {
             // that never had one, e.g. one waiting for a slot, would get a fresh lease when it
             // is resent after the record is gone). A claim that never expires keeps it for good.
             let forget_ms = h.end_local;
-            let r = self.retractions.entry(id.clone()).or_default();
-            if !r.operator {
-                out.claims += 1;
-            }
-            r.operator = true;
-            r.forget_ms = forget_ms;
-            if own_detector {
-                if !r.by_nodes.contains(&self.node_id) {
-                    r.by_nodes.push(self.node_id);
+            let node = self.node_id;
+            self.record_retraction(&id, |r| {
+                if !r.operator {
+                    out.claims += 1;
                 }
+                r.operator = true;
+                r.forget_ms = forget_ms;
+                if own_detector && !r.by_nodes.contains(&node) {
+                    r.by_nodes.push(node);
+                }
+            });
+            if own_detector {
                 self.forget_retracted(&id, self.node_id);
                 out.retracted.push(id);
             } else {
@@ -2834,11 +2890,12 @@ impl<B: Blocklist> BlockTable<B> {
         }
         self.waiting.retain(|_, q| !q.is_empty());
         // A forgotten record must not leave its target's kernel entry stale.
-        let claims = &self.claims;
+        let (claims, node, own_records) = (&self.claims, self.node_id, &mut self.own_records);
         self.retractions.retain(|id, r| {
             // The same bound as a lease record (`lease_kept`): LEASE-C1.
             let keep = lease_kept(r.forget_ms, now_ms);
             if !keep {
+                *own_records = own_records.saturating_sub(usize::from(r.own(node)));
                 if let Some(h) = claims.get(id) {
                     touched.push(h.net);
                 }
@@ -2862,16 +2919,32 @@ impl<B: Blocklist> BlockTable<B> {
         self.settle_pacer.enqueue_sorted(touched);
         let batch = self.settle_pacer.drain_budget(MAX_TICK_SETTLES);
         let mut lifted = self.settle(batch, now_ms);
-        // Retries: at most MAX_RETRIES_PER_TICK targets, each once, in queue order.
-        let n = self.retry.len().min(MAX_RETRIES_PER_TICK);
-        for _ in 0..n {
+        // Retries, each once, in queue order, until MAX_RETRIES_PER_TICK fail. A freed map goes on
+        // to take in what waits for it: at 256 a tick whatever came of them, a node whose table had
+        // emptied enforced nothing while thousands of its live claims waited (run r13 of
+        // 2026-12-15-mass-end-paced). A removal waits for room for its outcome.
+        let (mut tried, mut failed) = (0usize, 0usize);
+        for _ in 0..self.retry.len() {
+            if tried >= MAX_TICK_SETTLES || failed >= MAX_RETRIES_PER_TICK {
+                break;
+            }
             let Some(net) = self.retry.pop_front() else {
                 break;
             };
-            self.queued.remove(&net);
-            if self.pending.contains(&net) {
-                lifted.extend(self.settle(vec![net], now_ms));
+            // Settled since it was queued (its claims ended): no work, and not counted. 90 000 such
+            // in a row took every try of 22 ticks while live claims waited behind them (run r16).
+            if !self.pending.contains(&net) {
+                self.queued.remove(&net);
+                continue;
             }
+            tried += 1;
+            if lifted.len() >= MAX_OUTCOMES && self.applied.contains(&net) {
+                self.retry.push_back(net); // a removal, with no room for its outcome this tick
+                continue;
+            }
+            self.queued.remove(&net);
+            lifted.extend(self.settle(vec![net], now_ms));
+            failed += usize::from(self.pending.contains(&net));
         }
         self.withdraw_offers(now_ms);
         lifted
@@ -3241,9 +3314,10 @@ impl<B: Blocklist> BlockTable<B> {
                 continue;
             }
             let forget_ms = forget_ms.map(|f| self.to_local(f));
-            let r = self.retractions.entry(id).or_default();
-            r.operator = true;
-            r.forget_ms = forget_ms;
+            self.record_retraction(&id, |r| {
+                r.operator = true;
+                r.forget_ms = forget_ms;
+            });
         }
         for (id, forget_ms) in state.retracted {
             if !self.retractions.contains_key(&id) && self.retractions_full() {
@@ -3251,11 +3325,13 @@ impl<B: Blocklist> BlockTable<B> {
                 continue;
             }
             let forget_ms = forget_ms.map(|f| self.to_local(f));
-            let r = self.retractions.entry(id).or_default();
-            if !r.by_nodes.contains(&self.node_id) {
-                r.by_nodes.push(self.node_id);
-            }
-            r.forget_ms = forget_ms;
+            let node = self.node_id;
+            self.record_retraction(&id, |r| {
+                if !r.by_nodes.contains(&node) {
+                    r.by_nodes.push(node);
+                }
+                r.forget_ms = forget_ms;
+            });
         }
         let (mut restored, mut refused) = (0, 0);
         let mut nets = Vec::new();
@@ -3658,6 +3734,75 @@ mod tests {
         let past = t.retract_detection("crowdsec", "18", ip("203.0.113.10"), T0 + 2 * S);
         assert_eq!(past.label(), "refused");
         assert!(t.is_blocked(ip("203.0.113.10")));
+        assert_eq!(
+            t.retraction_records_by_scope(),
+            (OWN_RESERVE, MAX_PEER_RETRACTIONS)
+        );
+        assert_eq!(t.retractions_refused_below_reserve(), 0);
+    }
+
+    /// Retractions of one id from several nodes share a record: each sender once, at most
+    /// MAX_RETRACTORS of them, kept to the latest end named, and for good once one had no end.
+    #[test]
+    fn retractions_of_one_id_merge_into_one_record() {
+        let mut t = table(1, 64);
+        let id = "never-seen".to_string();
+        let ids = [id.clone()];
+        let max = ms(t.policy.max);
+        t.retract(2, &ids, T0);
+        t.retract(2, &ids, T0 + 5 * S);
+        assert_eq!(t.retractions[&id].by_nodes, vec![2], "a sender counts once");
+        assert_eq!(t.retractions[&id].forget_ms, Some(T0 + 5 * S + max));
+        t.retract(2, &ids, T0 + S);
+        assert_eq!(
+            t.retractions[&id].forget_ms,
+            Some(T0 + 5 * S + max),
+            "the later end is kept"
+        );
+        for node in 3..10 {
+            t.retract(node, &ids, T0);
+        }
+        assert_eq!(t.retractions[&id].by_nodes, vec![2, 3, 4, 5]);
+        assert_eq!(MAX_RETRACTORS, 4);
+        t.retractions.get_mut(&id).unwrap().forget_ms = None;
+        t.retract(2, &ids, T0 + 9 * S);
+        assert_eq!(t.retractions[&id].forget_ms, None, "kept for good");
+    }
+
+    /// An operator's lift of a peer's claim is this node's own record, but not a retraction in
+    /// this node's name: only its own detector's claims are taken back for the mesh.
+    #[test]
+    fn a_lifted_peer_claim_is_not_retracted_in_this_nodes_name() {
+        let mut t = table(1, 64);
+        let peers = peer_claim(2, "203.0.113.9", T0);
+        t.adopt(peers.clone(), true, T0);
+        signal(&mut t, "crowdsec", "17", "203.0.113.10", T0, None).unwrap();
+        let of_peer = t.lift(ip("203.0.113.9"), T0 + S).unwrap();
+        assert!(of_peer.retracted.is_empty());
+        let r = &t.retractions[&peers.id()];
+        assert_eq!((r.operator, r.by_nodes.as_slice()), (true, &[][..]));
+        let own = t.lift(ip("203.0.113.10"), T0 + S).unwrap();
+        assert_eq!(own.retracted.len(), 1);
+        let r = &t.retractions[&own.retracted[0]];
+        assert_eq!((r.operator, r.by_nodes.as_slice()), (true, &[1][..]));
+    }
+
+    /// A refusal while this node's own records still fit its reserve is counted: the records of
+    /// peers are put there past their bound, as no call does.
+    #[test]
+    fn an_own_retraction_refused_below_the_reserve_is_counted() {
+        let mut t = table(1, 64);
+        signal(&mut t, "crowdsec", "17", "203.0.113.9", T0, None).unwrap();
+        fill_retraction_memory(&mut t, 0);
+        let refused = |t: &mut BlockTable<FakeLists>| {
+            let at = ip("203.0.113.9");
+            let out = t.retract_detection("crowdsec", "17", at, T0 + S);
+            (out.label(), t.retractions_refused_below_reserve())
+        };
+        t.own_records = OWN_RESERVE - 1; // with the one it needs, exactly the reserve
+        assert_eq!(refused(&mut t), ("refused", 1));
+        t.own_records = OWN_RESERVE;
+        assert_eq!(refused(&mut t), ("refused", 1));
     }
 
     /// With no room for its record, a peer's retraction of a claim it holds here still lifts it:
@@ -6147,6 +6292,120 @@ mod tests {
         assert_eq!(n1.active(), 0);
     }
 
+    /// The time of the kernel's map operations is kept apart, and handed out once.
+    #[test]
+    fn the_kernels_time_is_kept_until_it_is_taken() {
+        let mut t = table(1, 1024);
+        assert_eq!(t.take_kernel_time(), Duration::ZERO);
+        for i in 0..1024u32 {
+            let net = format!("10.8.{}.{}", i / 256, i % 256);
+            signal(&mut t, "ids", &net, &net, T0, Some(60)).unwrap();
+        }
+        assert_eq!(t.active(), 1024);
+        assert!(t.take_kernel_time() > Duration::ZERO);
+        assert_eq!(t.take_kernel_time(), Duration::ZERO, "taken once");
+    }
+
+    /// The blocks of a full table end while as many live claims wait for room: each tick gives what
+    /// it frees to them, and the table is full again as soon as the last ended block is gone. At
+    /// 256 a tick it held 768 of them then.
+    #[test]
+    fn room_freed_in_a_full_table_goes_to_the_claims_that_wait_for_it() {
+        const FULL: usize = 2 * MAX_TICK_SETTLES;
+        let mut t = table(1, FULL);
+        let at = |i: usize| format!("10.{}.{}.{}", i >> 16, (i >> 8) & 255, i & 255);
+        for i in 0..2 * FULL {
+            let ttl = if i < FULL { 60 } else { 600 };
+            let _ = signal(&mut t, "ids", &format!("e{i}"), &at(i), T0, Some(ttl));
+        }
+        assert_eq!((t.active(), t.pending()), (FULL, FULL));
+        let lives = |t: &BlockTable<FakeLists>| {
+            (FULL..2 * FULL)
+                .filter(|i| t.is_blocked(ip(&at(*i))))
+                .count()
+        };
+        t.tick(T0 + 61 * S);
+        assert_eq!(
+            lives(&t),
+            MAX_TICK_SETTLES,
+            "the first tick's room is taken in it"
+        );
+        t.tick(T0 + 62 * S);
+        t.tick(T0 + 63 * S);
+        assert_eq!((lives(&t), t.pending()), (FULL, 0));
+    }
+
+    /// However much room there is, one tick tries at most MAX_TICK_SETTLES of those that wait.
+    #[test]
+    fn a_tick_takes_in_at_most_its_budget_of_waiting_claims() {
+        let mut t = table(1, 0);
+        for i in 0..MAX_TICK_SETTLES + 10 {
+            let at = format!("10.0.{}.{}", i >> 8, i & 255);
+            let _ = signal(&mut t, "ids", &at, &at, T0, Some(600));
+        }
+        assert_eq!((t.active(), t.pending()), (0, MAX_TICK_SETTLES + 10));
+        t.lists.capacity = 2 * MAX_TICK_SETTLES;
+        t.tick(T0 + S);
+        assert_eq!((t.active(), t.pending()), (MAX_TICK_SETTLES, 10));
+        t.tick(T0 + 2 * S);
+        assert_eq!(t.pending(), 0);
+    }
+
+    /// Removals that failed and can now succeed wait while the tick's own removals fill the room
+    /// for outcomes: what each block did is kept.
+    #[test]
+    fn retried_removals_wait_for_room_for_their_outcomes() {
+        let mut t = table(1, 2 * MAX_TICK_SETTLES);
+        for i in 0..2 * MAX_TICK_SETTLES {
+            let at = format!("10.0.{}.{}", i >> 8, i & 255);
+            let ttl = if i < MAX_TICK_SETTLES { 60 } else { 70 };
+            signal(&mut t, "ids", &at, &at, T0, Some(ttl)).unwrap();
+        }
+        t.lists.fail_delete = true;
+        t.tick(T0 + 61 * S);
+        assert_eq!(t.pending(), MAX_TICK_SETTLES, "none could be removed");
+        t.lists.fail_delete = false;
+        t.tick(T0 + 71 * S);
+        let (kept, lost) = t.take_outcomes();
+        assert_eq!(
+            (kept.len(), lost, t.active()),
+            (MAX_OUTCOMES, 0, MAX_TICK_SETTLES)
+        );
+        t.tick(T0 + 72 * S);
+        let (kept, lost) = t.take_outcomes();
+        assert_eq!((kept.len(), lost, t.active()), (MAX_OUTCOMES, 0, 0));
+    }
+
+    /// Waiting claims that ended are settled by the mass-expiry pacer and leave their places in the
+    /// retry queue: those places take none of a tick's tries from the live claims behind them.
+    #[test]
+    fn places_of_ended_claims_in_the_retry_queue_do_not_hold_up_the_live_ones() {
+        const FULL: usize = MAX_TICK_SETTLES;
+        let mut t = table(1, FULL);
+        let at = |i: usize| format!("10.{}.{}.{}", i >> 16, (i >> 8) & 255, i & 255);
+        // In force; then waiting, in this order: live, three ticks' worth that end early, live.
+        let live = |i: usize| (FULL..FULL + 1024).contains(&i) || i >= FULL + 1024 + 3 * FULL;
+        let all = 5 * FULL;
+        for i in 0..all {
+            let ttl = match i {
+                _ if i < FULL => 60,
+                _ if live(i) => 600,
+                _ => 30,
+            };
+            let _ = signal(&mut t, "ids", &format!("e{i}"), &at(i), T0, Some(ttl));
+        }
+        assert_eq!((t.active(), t.pending()), (FULL, 4 * FULL));
+        for s in 31..34 {
+            t.tick(T0 + s * S); // the map is full: 256 live ones fail, and the ended are settled
+        }
+        assert_eq!((t.active(), t.pending()), (FULL, FULL));
+        t.tick(T0 + 61 * S);
+        let lives = (0..all)
+            .filter(|i| live(*i) && t.is_blocked(ip(&at(*i))))
+            .count();
+        assert_eq!((lives, t.pending()), (FULL, 0));
+    }
+
     #[test]
     fn a_capped_peer_claim_gets_no_new_lease_after_a_restart() {
         // R26-07: the review replayed the same never-expiring claim after a restart and it was
@@ -7148,6 +7407,12 @@ mod tests {
                 "the refused count is the ids held"
             );
             prop_assert!(t.refused_count <= MAX_REFUSED_CLAIMS);
+            prop_assert_eq!(
+                t.own_records,
+                t.retractions.values().filter(|r| r.own(t.node_id)).count(),
+                "the count of own records is the own records held"
+            );
+            prop_assert_eq!(t.refused_below_reserve, 0);
             prop_assert_eq!(
                 &t.lists.nets,
                 &t.applied,
