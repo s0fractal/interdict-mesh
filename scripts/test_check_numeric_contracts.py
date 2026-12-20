@@ -167,9 +167,9 @@ class NumericContractsCheckerTest(unittest.TestCase):
         quotes = {"NC-HOOK": "const BUDGET: Duration = Duration::from_secs(3);", "NC-POLL": 'default_value = "5")] poll_secs: u64', "NC-HOLD": "hold(30)"}
 
         def said(quotes, *more, file="orchestrator/src/main.rs", in_place=(rest,)):
-            nc = "".join(f'    written!(\n        "{cid}",\n        "{file}",\n        r#"{quote}"#\n    );\n' for cid, quote in quotes.items())
-            new = [{"id": cid, "unit": "s", "scope": "s", "source": "c", "promises": "p", "not": "n", "refs": ["ADR-0001"]} for cid in quotes]
-            return CNC.check_repository(self._minimal_repo(extra_rust=rust, nc_extra=nc, json_extra=new, exemptions=[*more, internal],
+            new = [{"id": cid, "unit": "s", "scope": "s", "source": "c", "promises": "p", "not": "n", "quotes": {"file": file, "code": quote},
+                    "refs": ["ADR-0001"]} for cid, quote in quotes.items()]
+            return CNC.check_repository(self._minimal_repo(extra_rust=rust, json_extra=new, exemptions=[*more, internal],
                                                            in_place=list(in_place)))[0]
 
         self.assertEqual(said(quotes), [])
@@ -179,6 +179,7 @@ class NumericContractsCheckerTest(unittest.TestCase):
         for quote, why in (("hold(31)", "stands 0 times"), ("wait(30, 6)", "stands 0 times"), ("30", "stands 2 times"), ("Tries for 3 s.", "stands 0 times")):
             self.assertIn(why, " ".join(said({**quotes, "NC-HOLD": quote})), quote)
         self.assertIn("no shipped file", " ".join(said({"NC-HOLD": "hold(30)"}, file="orchestrator/src/numeric_contracts_tests.rs")))
+        self.assertIn("give `file` and `code`", " ".join(said({**quotes, "NC-HOLD": " "})))
         # the same number quoted where the declaration is one line: what follows the attribute is still read
         self.assertIn("numbers in the code", " ".join(said(quotes, in_place=())))
 

@@ -161,18 +161,23 @@ macro_rules! script {
     };
 }
 
-/// A number that stands in the code itself, or in a constant or a flag this list cannot name (another
-/// binary's, the kernel program's): the contract quotes it, and the value is the quote's one number.
-/// scripts/check-numeric-contracts.py holds the quote to one place of the shipped code.
-macro_rules! written {
-    ($id:literal, $file:literal, $quote:literal) => {{
-        let (shown, value) = quoted(
-            $file,
-            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../", $file)),
-            $quote,
-        );
-        ($id, &*shown.leak(), value)
-    }};
+/// The contracts of numbers that stand in the code itself, or in a constant or a flag the list below
+/// cannot name (another binary's, the kernel program's): the contract quotes the code, and the value is
+/// the quote's one number. scripts/check-numeric-contracts.py holds the quote to one place of the
+/// shipped code.
+fn quotes() -> Vec<(&'static str, &'static str, Value)> {
+    let doc = load("numeric-contracts.json");
+    let groups = doc["groups"].as_array().into_iter().flatten();
+    groups
+        .flat_map(|g| g["contracts"].as_array().into_iter().flatten())
+        .filter_map(|c| {
+            let of = |k: &str| c["quotes"][k].as_str();
+            let (id, file, code) = (c["id"].as_str()?, of("file")?, of("code")?);
+            let text = std::fs::read_to_string(docs().join("..").join(file)).expect(file);
+            let (shown, value) = quoted(file, &text, code);
+            Some((&*id.to_string().leak(), &*shown.leak(), value))
+        })
+        .collect()
 }
 
 /// How a quote is shown and what it says: `DELIVERY_BUDGET` of `const DELIVERY_BUDGET: …`, `--poll-secs`
@@ -239,7 +244,7 @@ fn script_number(text: &str, name: &str) -> Value {
 fn constants() -> Vec<(&'static str, &'static str, Value)> {
     let args = no_flags();
     let peers = super::PeerLimits::from_args(&args);
-    vec![
+    let mut all = vec![
         flag!("NC-MIN-BLOCK-PREFIX-V4", args.min_block_prefix_v4),
         flag!("NC-MIN-BLOCK-PREFIX-V6", args.min_block_prefix_v6),
         flag!("NC-BLOCK-TTL", args.block_ttl),
@@ -503,158 +508,9 @@ fn constants() -> Vec<(&'static str, &'static str, Value)> {
             "NC-DELIVERY-BACKOFF-MAX",
             orchestrator::delivery::BACKOFF_MAX
         ),
-        written!(
-            "NC-MESH-CONNECTIONS",
-            "orchestrator/src/main.rs",
-            r#"mesh_cmd_tx.clone(), 100,"#
-        ),
-        written!(
-            "NC-LINK-PING",
-            "orchestrator/src/p2p.rs",
-            r#"interval(Duration::from_secs(10))"#
-        ),
-        written!(
-            "NC-LINK-SILENCE",
-            "orchestrator/src/p2p.rs",
-            r#"Duration::from_secs(30),"#
-        ),
-        written!(
-            "NC-FRAME-READ",
-            "orchestrator/src/p2p.rs",
-            r#"Some(_) => tokio::time::Instant::now() + Duration::from_secs(5),"#
-        ),
-        written!(
-            "NC-FRAME-WRITE",
-            "orchestrator/src/p2p.rs",
-            r#"timeout(Duration::from_secs(5), writer.write_all(&frame))"#
-        ),
-        written!(
-            "NC-PEER-COMMANDS",
-            "orchestrator/src/main.rs",
-            r#"channel::<MeshCommand>(1000)"#
-        ),
-        written!(
-            "NC-LOAD-REPORTS-WAITING",
-            "orchestrator/src/main.rs",
-            r#"channel::<NodeTelemetry>(1000)"#
-        ),
-        written!(
-            "NC-LOCAL-COMMANDS",
-            "orchestrator/src/main.rs",
-            r#"channel::<mesh_sync::LocalCommand>(1000)"#
-        ),
-        written!(
-            "NC-STORM-HOLD",
-            "orchestrator/src/main.rs",
-            r#"args.ipv6_prefix.clone(), Duration::from_secs(30),"#
-        ),
-        written!(
-            "NC-EVENT-ID",
-            "orchestrator/src/signal.rs",
-            r#"64).contains(&id.len())"#
-        ),
-        written!(
-            "NC-SIGNAL-REASON",
-            "orchestrator/src/signal.rs",
-            r#".take(200)"#
-        ),
-        written!(
-            "NC-OPERATOR-TOKEN",
-            "orchestrator/src/bin/interdict-ctl.rs",
-            r#"token.len() >= 16"#
-        ),
-        written!(
-            "NC-STATUS-FRESH",
-            "orchestrator/src/metrics.rs",
-            r#"age <= std::time::Duration::from_secs(5)"#
-        ),
-        written!(
-            "NC-RENEWAL-PART",
-            "orchestrator/src/block_table.rs",
-            r#"have.saturating_add(ms(t) / 4)"#
-        ),
-        written!(
-            "NC-FINAL-STATE-WAIT",
-            "orchestrator/src/main.rs",
-            r#"persist_now(&state_store, &blocks, Duration::from_secs(5))"#
-        ),
-        written!(
-            "NC-EVENT-SAMPLE",
-            "ebpf/src/main.rs",
-            r#"stats.observed_packets) & 0xFF)"#
-        ),
-        written!("NC-EVENT-WINDOW", "ebpf/src/main.rs", r#">= 1_000_000_000"#),
-        written!(
-            "NC-HOOK-BUDGET",
-            "orchestrator/src/bin/interdict-fastnetmon-notify.rs",
-            r#"const DELIVERY_BUDGET: Duration = Duration::from_secs(3);"#
-        ),
-        written!(
-            "NC-LAPI-TIMEOUT",
-            "orchestrator/src/bin/interdict-crowdsec.rs",
-            r#".timeout(Duration::from_secs(10))"#
-        ),
-        written!(
-            "NC-CROWDSEC-POLL",
-            "orchestrator/src/bin/interdict-crowdsec.rs",
-            r#"default_value = "5")] poll_secs: u64"#
-        ),
-        written!(
-            "NC-CROWDSEC-RATE",
-            "orchestrator/src/bin/interdict-crowdsec.rs",
-            r#"default_value = "200")] max_signals_per_sec: NonZeroU32"#
-        ),
-        written!(
-            "NC-SURICATA-SEVERITY",
-            "orchestrator/src/bin/interdict-suricata.rs",
-            r#"default_value = "2")] max_severity: u64"#
-        ),
-        written!(
-            "NC-SURICATA-NO-SEVERITY",
-            "orchestrator/src/bin/interdict-suricata.rs",
-            r#"unwrap_or(3)"#
-        ),
-        written!(
-            "NC-SURICATA-COOLDOWN",
-            "orchestrator/src/bin/interdict-suricata.rs",
-            r#"default_value = "60")] cooldown_secs: u64"#
-        ),
-        written!(
-            "NC-SURICATA-RATE",
-            "orchestrator/src/bin/interdict-suricata.rs",
-            r#"default_value = "50")] max_signals_per_sec: u32"#
-        ),
-        written!(
-            "NC-SURICATA-AGE",
-            "orchestrator/src/bin/interdict-suricata.rs",
-            r#"default_value = "600", value_parser = forwarding_age_secs)] max_alert_age_secs: u64"#
-        ),
-        written!(
-            "NC-TRAP-FIRST-BYTES",
-            "orchestrator/src/bin/trident_trap.rs",
-            r#"timeout(Duration::from_secs(5), stream.read(&mut buf))"#
-        ),
-        written!(
-            "NC-TRAP-CAPTURE",
-            "orchestrator/src/bin/trident_trap.rs",
-            r#"2 * 1024 * 1024"#
-        ),
-        written!(
-            "NC-TRAP-JAIL-CAPTURE",
-            "orchestrator/src/bin/trident_trap.rs",
-            r#"captured_data.len() > 1024 * 1024"#
-        ),
-        written!(
-            "NC-GATE-EARLY-LIFT",
-            "orchestrator/src/bin/monitor.rs",
-            r#"seconds.saturating_mul(2000) < ttl"#
-        ),
-        written!(
-            "NC-IPV6-EXTENSIONS",
-            "ebpf/src/main.rs",
-            r#"..4 { match curr_next {"#
-        ),
-    ]
+    ];
+    all.extend(quotes());
+    all
 }
 
 fn no_flags() -> super::Args {
