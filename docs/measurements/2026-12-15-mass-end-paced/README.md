@@ -172,7 +172,6 @@ Three changes:
   outcomes.
 - **A place in the retry queue whose claims have ended is not a try.** r16 had the first change only: A's table was full for
   50 s and then stood half empty for 20 s, with up to 34 403 live targets waiting behind about 90 000 such places.
-
 - **A try spent on a target whose claims have ended is not a try either.** r17 had the first two changes, and Codex's challenge
   of the closing pointed at what was left: in 17 samples A's table was short while live targets waited, by up to 1 115 places.
   Claims that end while they wait stand in two queues, the pacer's and the retries'. About a thousand of a tick's 4 096 tries went
