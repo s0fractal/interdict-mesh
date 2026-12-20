@@ -8,10 +8,12 @@ any real change, so the stubs are never asked to do one).
 
     python3 scripts/test_runbook_preflight.py
 """
+import base64
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -107,6 +109,52 @@ class CurrentJournal(unittest.TestCase):
                 result = subprocess.run(['bash', '-c', 'set -o pipefail\n' + predicate],
                     capture_output=True, env=dict(os.environ, PATH=str(root) + os.pathsep + os.environ['PATH']), timeout=10)
                 self.assertEqual(result.returncode, expected, mode + ': ' + result.stderr.decode())
+
+
+class HoldsKey(unittest.TestCase):
+    """The rehearsal's search of the support bundle for the node key. It was two greps over shell strings: a key with a
+    newline byte first was reported in a clean bundle (the red run of #154), and a key with zero bytes was not seen."""
+
+    def look(self, key, data):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'bundle' / 'sub').mkdir(parents=True)
+            (root / 'key').write_bytes(key)
+            if data is not None:
+                (root / 'bundle' / 'sub' / 'file').write_bytes(data)
+            r = subprocess.run([sys.executable, str(SCRIPT.parent / 'holds-key.py'), str(root / 'key'), str(root / 'bundle')],
+                               capture_output=True, text=True, timeout=60)
+            return r.returncode, r.stdout + r.stderr
+
+    def test_keys_a_shell_string_cannot_hold(self):
+        keys = (b'\n' + bytes(range(65, 96)), bytes(range(65, 77)) + b'\nab\n' + bytes(range(100, 116)),
+                b'\0\x91' * 16, bytes(range(224, 256)), b'abc*[.^$' * 4)
+        clean = b'build="48ee525dd3aa"\n\nnothing of a key here\n' * 40
+        for key in keys:
+            self.assertEqual(self.look(key, clean), (0, ''), key)
+            for lead in (b'', b'x', b'xy', b'xyz'):
+                whole = base64.b64encode(lead + key + b'tail')
+                for name, data in (('raw', lead + key), ('raw', key[7:23]), ('hex', lead + key.hex().encode()),
+                                   ('hex', key.hex().upper().encode()), ('base64', whole),
+                                   ('base64', base64.urlsafe_b64encode(lead + key + b'tail')), ('base64', base64.b64encode(key))):
+                    code, out = self.look(key, clean + data + clean)
+                    self.assertEqual(code, 1, (key, lead, name, out))
+                    self.assertIn(name, out)
+            self.assertEqual(self.look(key, clean + key[:15] + clean)[0], 0)
+
+    def test_nothing_looked_for_is_not_a_clean_bundle(self):
+        self.assertEqual(self.look(b'', b'data')[0], 2)
+        self.assertEqual(self.look(bytes(range(15)), b'data')[0], 2)
+        self.assertEqual(self.look(bytes(range(32)), None)[0], 2)
+
+    def test_the_rehearsal_tells_the_three_answers_apart(self):
+        text = SCRIPT.read_text()
+        block = text[text.index('    held=0; where='):text.index('    esac\n', text.index('    held=0; where=')) + len('    esac\n')]
+        for code, said in ((0, 'PASS the bundle holds no key bytes'), (1, 'FAIL the bundle contains key bytes: f: raw'),
+                           (2, 'FAIL the bundle was not searched for key bytes: f: raw')):
+            stubs = f'set -euo pipefail\npass() {{ echo "PASS $1"; }}\nfail() {{ echo "FAIL $1"; }}\nsudo() {{ echo "f: raw"; return {code}; }}\n'
+            r = subprocess.run(['bash', '-c', stubs + 'REPO=r; tmp=t\n' + block], capture_output=True, text=True, timeout=10)
+            self.assertEqual(r.stdout.strip(), said, r.stderr)
 
 
 if __name__ == '__main__':
