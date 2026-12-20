@@ -277,10 +277,22 @@
           "unit": "s",
           "scope": "this node's digest of its own claims, to every connected peer",
           "source": "compile-time constant",
-          "promises": "a digest is queued on the first one-second tick this long after the last one that was queued, so a peer whose view differs can ask for a snapshot",
+          "promises": "a digest is queued on the first one-second tick this long after the last one that was queued that has not itself taken NC-DIGEST-PUT-OFF by then, and on any tick twice this long after it, so a peer whose view differs can ask for a snapshot",
           "not": "that a peer received it, or that a difference is repaired within it: the answer is bounded by NC-SYNC-COOLDOWN and the queues",
           "refs": [
-            "ADR-0013"
+            "ADR-0013",
+            "a_long_tick_puts_the_digest_off_for_at_most_one_interval"
+          ]
+        },
+        {
+          "id": "NC-DIGEST-PUT-OFF",
+          "unit": "ms",
+          "scope": "how long a tick may have taken and still send this node's digest",
+          "source": "compile-time constant",
+          "promises": "a tick that has already taken this long leaves a due digest to a later one, so hashing a full table's ids is not added to the end of its blocks and a copy of the state; after two NC-DIGEST-INTERVAL it is sent whatever the tick took",
+          "not": "that a tick stays within S7: the table's own work, the wait for its lock and the copy of the state are not bounded by it",
+          "refs": [
+            "a_long_tick_puts_the_digest_off_for_at_most_one_interval"
           ]
         },
         {

@@ -464,6 +464,7 @@ fn constants() -> Vec<(&'static str, &'static str, Value)> {
         nc!("NC-DIAL-BACKOFF-MIN", crate::p2p::DIAL_BACKOFF_MIN),
         nc!("NC-DIAL-BACKOFF-MAX", crate::p2p::DIAL_BACKOFF_MAX),
         nc!("NC-DIGEST-INTERVAL", crate::mesh_sync::DIGEST_INTERVAL),
+        nc!("NC-DIGEST-PUT-OFF", crate::mesh_sync::DIGEST_PUT_OFF),
         nc!("NC-RETRACTORS", crate::block_table::MAX_RETRACTORS),
         nc!("NC-OUTCOMES", crate::block_table::MAX_OUTCOMES),
         nc!("NC-CAPACITY-WARNING", crate::block_table::WATERMARK),

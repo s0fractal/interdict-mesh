@@ -2552,7 +2552,7 @@ async fn main() -> Result<(), anyhow::Error> {
                 // view differed from it (docs/measurements/2026-12-04-resend-behind-live, r14
                 // queued after the lock, r15 under it). The registry lock comes after the table
                 // lock here as in a reload (CONTROL-R1), and `broadcast` never waits for a queue.
-                if last_digest.elapsed() >= mesh_sync::DIGEST_INTERVAL
+                if mesh_sync::digest_due(last_digest.elapsed(), tick_started.elapsed())
                     && queue_digest_of(&table, &registry_tick, node_id_tick, &crypto_tick).await
                 {
                     last_digest = std::time::Instant::now();
