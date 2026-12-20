@@ -322,7 +322,8 @@ pub struct Outcome {
 /// Outcomes kept until collected (one tick normally empties them).
 pub const MAX_OUTCOMES: usize = 4096;
 
-/// Pending kernel operations retried per tick (a full map must not cost a syscall per entry per s).
+/// Pending kernel operations that may fail again in one tick (a full map must not cost a syscall per
+/// entry per s). Those the kernel takes do not count: up to MAX_TICK_SETTLES a tick.
 pub const MAX_RETRIES_PER_TICK: usize = 256;
 
 /// Targets whose expired or stale kernel state is settled in one `tick()` (bounded within S7 and
@@ -2918,15 +2919,29 @@ impl<B: Blocklist> BlockTable<B> {
         self.settle_pacer.enqueue_sorted(touched);
         let batch = self.settle_pacer.drain_budget(MAX_TICK_SETTLES);
         let mut lifted = self.settle(batch, now_ms);
-        // Retries: at most MAX_RETRIES_PER_TICK targets, each once, in queue order.
-        let n = self.retry.len().min(MAX_RETRIES_PER_TICK);
-        for _ in 0..n {
+        // Retries, each once, in queue order, until MAX_RETRIES_PER_TICK fail. A freed map goes on
+        // to take in what waits for it: at 256 a tick whatever came of them, a node whose table had
+        // emptied enforced nothing while thousands of its live claims waited (run r13 of
+        // 2026-12-15-mass-end-paced). Past that many, a removal waits for room for its outcome.
+        let mut failed = 0usize;
+        for tried in 0..self.retry.len().min(MAX_TICK_SETTLES) {
+            if failed >= MAX_RETRIES_PER_TICK {
+                break;
+            }
             let Some(net) = self.retry.pop_front() else {
                 break;
             };
+            if tried >= MAX_RETRIES_PER_TICK
+                && lifted.len() >= MAX_OUTCOMES
+                && self.applied.contains(&net)
+            {
+                self.retry.push_back(net); // a removal, with no room for its outcome this tick
+                continue;
+            }
             self.queued.remove(&net);
             if self.pending.contains(&net) {
                 lifted.extend(self.settle(vec![net], now_ms));
+                failed += usize::from(self.pending.contains(&net));
             }
         }
         self.withdraw_offers(now_ms);
@@ -6227,6 +6242,35 @@ mod tests {
         n1.tick(T0 + ms(POLICY.max) + 5 * S);
         assert_eq!(n1.pending(), 0, "every target made progress");
         assert_eq!(n1.active(), 0);
+    }
+
+    /// The blocks of a full table end while as many live claims wait for room: each tick gives what
+    /// it frees to them, and the table is full again as soon as the last ended block is gone. At
+    /// 256 a tick it held 768 of them then.
+    #[test]
+    fn room_freed_in_a_full_table_goes_to_the_claims_that_wait_for_it() {
+        const FULL: usize = 2 * MAX_TICK_SETTLES;
+        let mut t = table(1, FULL);
+        let at = |i: usize| format!("10.{}.{}.{}", i >> 16, (i >> 8) & 255, i & 255);
+        for i in 0..2 * FULL {
+            let ttl = if i < FULL { 60 } else { 600 };
+            let _ = signal(&mut t, "ids", &format!("e{i}"), &at(i), T0, Some(ttl));
+        }
+        assert_eq!((t.active(), t.pending()), (FULL, FULL));
+        let lives = |t: &BlockTable<FakeLists>| {
+            (FULL..2 * FULL)
+                .filter(|i| t.is_blocked(ip(&at(*i))))
+                .count()
+        };
+        t.tick(T0 + 61 * S);
+        assert_eq!(
+            lives(&t),
+            MAX_TICK_SETTLES,
+            "the first tick's room is taken in it"
+        );
+        t.tick(T0 + 62 * S);
+        t.tick(T0 + 63 * S);
+        assert_eq!((lives(&t), t.pending()), (FULL, 0));
     }
 
     #[test]

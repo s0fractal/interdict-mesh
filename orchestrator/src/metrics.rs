@@ -82,6 +82,7 @@ pub struct Snapshot {
     pub mesh_frames_delayed: u64,
     pub mesh_sync_requests_throttled: u64,
     pub mesh_digest_mismatches: u64,
+    pub mesh_digest_matches: u64,
     pub mesh_snapshots_sent: u64,
     pub audit_witnesses_recorded: u64,
     pub audit_witnesses_refused: u64,
@@ -808,7 +809,7 @@ fn render_at(s: &Snapshot, now: Instant) -> String {
         family(&mut out, name, "gauge", help);
         let _ = writeln!(out, "{} {:.6}", name, value);
     }
-    let counters: [(&str, &str, u64); 11] = [
+    let counters: [(&str, &str, u64); 12] = [
         (
             "interdict_mesh_handshakes_wrong_address_total",
             "Handshakes refused: a pinned node connected from an address its peers-file entry does not bind it to.",
@@ -838,6 +839,11 @@ fn render_at(s: &Snapshot, now: Instant) -> String {
             "interdict_mesh_digest_mismatches_total",
             "Peer digests that differed from this node's view of that peer's claims; each asks the peer for its whole table.",
             s.mesh_digest_mismatches,
+        ),
+        (
+            "interdict_mesh_digest_matches_total",
+            "Peer digests that equalled this node's view of that peer's claims.",
+            s.mesh_digest_matches,
         ),
         (
             "interdict_mesh_snapshots_sent_total",

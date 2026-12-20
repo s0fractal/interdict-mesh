@@ -2641,6 +2641,7 @@ async fn main() -> Result<(), anyhow::Error> {
                     snapshot.mesh_sync_requests_throttled =
                         sync_throttled.load(Ordering::Relaxed);
                     snapshot.mesh_digest_mismatches = stats.digest_mismatches.load(Ordering::Relaxed);
+                    snapshot.mesh_digest_matches = stats.digest_matches.load(Ordering::Relaxed);
                     snapshot.mesh_snapshots_sent = stats.snapshots_sent.load(Ordering::Relaxed);
                     snapshot.audit_witnesses_recorded = witness_stats.recorded.load(Ordering::Relaxed);
                     if let Some(anchorer) = anchorer.as_ref() {

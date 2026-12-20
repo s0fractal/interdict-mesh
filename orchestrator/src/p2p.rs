@@ -143,6 +143,8 @@ pub struct MeshStats {
     /// Peer digests that differed from this node's view of that peer's own claims; each asks
     /// the peer for its whole table when the peer is connected (RC-2 finding 4).
     pub digest_mismatches: std::sync::atomic::AtomicU64,
+    /// Peer digests that equalled this node's view: the two agree on that peer's claims.
+    pub digest_matches: std::sync::atomic::AtomicU64,
     /// Whole tables (snapshots) this node sent to a peer, every frame queued.
     pub snapshots_sent: std::sync::atomic::AtomicU64,
 }

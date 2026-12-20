@@ -23,6 +23,8 @@ DRIVE="$HERE/../2026-11-06-tick-at-bounds/drive.py"
 CHURN_AT=${CHURN_AT:-0}
 # CLAIM_TTL in the environment is each signal's ttl in seconds (0: the node's own).
 CLAIM_TTL=${CLAIM_TTL:-0}
+# CLAIM_TTL_FIRST=N gives that ttl to each driver's first N signals only.
+CLAIM_TTL_FIRST=${CLAIM_TTL_FIRST:-0}
 # NODE_LOG in the environment is the nodes' log filter.
 NODE_LOG=${NODE_LOG:-warn}
 rm -rf "$OUT"; mkdir -p "$OUT/a" "$OUT/b"
@@ -64,7 +66,7 @@ python3 "$DRIVE" --socket "$OUT/a/ipc.sock" --metrics http://127.0.0.1:9471/metr
 SAMPLER=$!
 # Both nodes' mesh repair counters every 5 s.
 (
-    echo "t_s,node,digest_mismatches,snapshots_sent,sync_requests_throttled,dropped_urgent,own_records,peer_records,peer_taken,peer_refused"
+    echo "t_s,node,digest_mismatches,snapshots_sent,sync_requests_throttled,dropped_urgent,own_records,peer_records,peer_taken,peer_refused,digest_matches"
     T0=$(date +%s.%N)
     while kill -0 "$A" 2>/dev/null; do
         T=$(echo "$(date +%s.%N) - $T0" | bc)
@@ -74,17 +76,17 @@ SAMPLER=$!
             # A peer has no row before its first claim: 0.
             c() { echo "$M" | awk -v m="interdict_mesh_claims_total{issuer=\"$P\",result=\"$1\"}" '$1 == m { s = $2 } END { print s + 0 }'; }
             v() { echo "$M" | awk -v m="$1" '$1 == m { print $2 }'; }
-            echo "$T,${n%%:*},$(v interdict_mesh_digest_mismatches_total),$(v interdict_mesh_snapshots_sent_total),$(v interdict_mesh_sync_requests_throttled_total),$(v 'interdict_mesh_broadcasts_dropped_total{class="urgent"}'),$(v 'interdict_mesh_retraction_records{scope="own"}'),$(v 'interdict_mesh_retraction_records{scope="peer"}'),$(($(c enforced) + $(c held))),$(c refused)"
+            echo "$T,${n%%:*},$(v interdict_mesh_digest_mismatches_total),$(v interdict_mesh_snapshots_sent_total),$(v interdict_mesh_sync_requests_throttled_total),$(v 'interdict_mesh_broadcasts_dropped_total{class="urgent"}'),$(v 'interdict_mesh_retraction_records{scope="own"}'),$(v 'interdict_mesh_retraction_records{scope="peer"}'),$(($(c enforced) + $(c held))),$(c refused),$(v interdict_mesh_digest_matches_total)"
         done
         sleep 5
     done
 ) >"$OUT/counters.csv" &
 COUNTERS=$!
 python3 "$DRIVE" --socket "$OUT/b/ipc.sock" --metrics http://127.0.0.1:9472/metrics --pid "$B" \
-    --out "$OUT/b/driven" --hold "$HOLD" --max-seconds "$((HOLD + 400))" --churn "$CHURN_B" --churn-at "$CHURN_AT" --ttl "$CLAIM_TTL" --conns "$CONNS" --first 12.0.0.0 &
+    --out "$OUT/b/driven" --hold "$HOLD" --max-seconds "$((HOLD + 400))" --churn "$CHURN_B" --churn-at "$CHURN_AT" --ttl "$CLAIM_TTL" --ttl-first "$CLAIM_TTL_FIRST" --conns "$CONNS" --first 12.0.0.0 &
 DRIVE_B=$!
 python3 "$DRIVE" --socket "$OUT/a/ipc.sock" --metrics http://127.0.0.1:9471/metrics --pid "$A" \
-    --out "$OUT/a/driven" --hold "$HOLD" --max-seconds "$((HOLD + 400))" --churn "$CHURN_A" --churn-at "$CHURN_AT" --ttl "$CLAIM_TTL" --conns "$CONNS"
+    --out "$OUT/a/driven" --hold "$HOLD" --max-seconds "$((HOLD + 400))" --churn "$CHURN_A" --churn-at "$CHURN_AT" --ttl "$CLAIM_TTL" --ttl-first "$CLAIM_TTL_FIRST" --conns "$CONNS"
 wait "$DRIVE_B"
 kill "$SAMPLER" 2>/dev/null || true; wait "$SAMPLER" 2>/dev/null || true
 kill "$COUNTERS" 2>/dev/null || true; wait "$COUNTERS" 2>/dev/null || true

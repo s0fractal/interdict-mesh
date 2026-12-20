@@ -93,7 +93,7 @@ def connection(k: int, conns: int, count: int, ttl: int, churn: str, path: str, 
             if reply.startswith("OK lifted"):   # a durability warning may follow
                 with sh.lock:
                     sh.held -= 1
-        head = f"SIGNAL#b{i}" + (f";ttl={ttl}" if ttl else "")
+        head = f"SIGNAL#b{i}" + (f";ttl={ttl}" if ttl and (not TTL_FIRST or i < TTL_FIRST) else "")
         reply = ask(f"{head}:{SOURCE}|{address(i)}|-|{REASON}\n", "hold" if full else "fill")
         if not reply:
             break
@@ -143,10 +143,11 @@ def pct(xs: list[float], p: float) -> float:
 
 HOLD = 600.0
 CHURN_AT = 0
+TTL_FIRST = 0
 
 
 def main() -> None:
-    global HOLD, FIRST, CHURN_AT
+    global HOLD, FIRST, CHURN_AT, TTL_FIRST
     ap = argparse.ArgumentParser()
     ap.add_argument("--socket", required=True)
     ap.add_argument("--metrics", required=True)
@@ -159,6 +160,8 @@ def main() -> None:
     # With a TTL shorter than the fill, claims end while new ones arrive: the table stays at
     # its bound and changes every tick, so every tick writes the state.
     ap.add_argument("--ttl", type=int, default=0)
+    # Only the first N addresses get --ttl (0: all): their end frees room, and the rest stay. 2026-12-20.
+    ap.add_argument("--ttl-first", type=int, default=0)
     # retract: once full, each connection takes one of its own claims back before each new
     # signal, so the claims stay at their bound while the table changes. still (2026-12-20):
     # once full, the connections stay open and send nothing.
@@ -172,6 +175,7 @@ def main() -> None:
     a = ap.parse_args()
     HOLD = a.hold
     CHURN_AT = a.churn_at
+    TTL_FIRST = a.ttl_first
     FIRST = int(ipaddress.IPv4Address(a.first))
     out = pathlib.Path(a.out)
     out.mkdir(parents=True, exist_ok=True)

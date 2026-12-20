@@ -239,7 +239,12 @@ impl<B: Blocklist + Send + 'static, M: ConfigMap + 'static> MeshDispatch<B, M> {
                     .await
                     .digest_ids_of(issuer, block_table::local_ms());
                 let ours = block_table::digest_from(ids);
-                if ours != digest {
+                if ours == digest {
+                    self.registry
+                        .stats
+                        .digest_matches
+                        .fetch_add(1, Ordering::Relaxed);
+                } else {
                     self.registry
                         .stats
                         .digest_mismatches
@@ -828,6 +833,7 @@ mod tests {
             .await;
         let stats = n.dispatch.registry.stats.clone();
         assert_eq!(stats.digest_mismatches.load(Ordering::Relaxed), 0);
+        assert_eq!(stats.digest_matches.load(Ordering::Relaxed), 1);
         n.dispatch
             .peer(MeshCommand::Claim {
                 claim: peer_claim("198.51.100.90"),
@@ -844,6 +850,7 @@ mod tests {
             1,
             "a digest that leaves out a claim this node holds was not counted"
         );
+        assert_eq!(stats.digest_matches.load(Ordering::Relaxed), 1);
         let held = n
             .dispatch
             .blocks
@@ -857,5 +864,6 @@ mod tests {
             })
             .await;
         assert_eq!(stats.digest_mismatches.load(Ordering::Relaxed), 1);
+        assert_eq!(stats.digest_matches.load(Ordering::Relaxed), 2);
     }
 }

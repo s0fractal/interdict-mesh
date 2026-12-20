@@ -909,12 +909,14 @@
         {
           "id": "NC-RETRIES-PER-TICK",
           "unit": "operations",
-          "scope": "pending kernel map operations retried in one tick",
+          "scope": "pending kernel map operations that may fail again in one tick",
           "source": "compile-time constant",
-          "promises": "a full map does not cost a system call per entry per tick",
+          "promises": "a full map does not cost a system call per entry per tick; those the kernel takes do not count, so a freed map takes in what waits for it, up to NC-TICK-SETTLES a tick",
           "not": "how soon a failed operation succeeds",
           "refs": [
-            "ADR-0013"
+            "ADR-0013",
+            "a_failing_target_does_not_starve_the_others_and_retries_are_bounded",
+            "room_freed_in_a_full_table_goes_to_the_claims_that_wait_for_it"
           ]
         },
         {
