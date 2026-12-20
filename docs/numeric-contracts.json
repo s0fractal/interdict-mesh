@@ -917,7 +917,8 @@
             "ADR-0013",
             "a_failing_target_does_not_starve_the_others_and_retries_are_bounded",
             "room_freed_in_a_full_table_goes_to_the_claims_that_wait_for_it",
-            "places_of_ended_claims_in_the_retry_queue_do_not_hold_up_the_live_ones"
+            "places_of_ended_claims_in_the_retry_queue_do_not_hold_up_the_live_ones",
+            "claims_that_end_while_they_wait_leave_the_freed_room_to_the_live_ones"
           ]
         },
         {
