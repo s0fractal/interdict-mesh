@@ -938,7 +938,7 @@ modes_table() {   # modes_table <mode> <cause>
         "$1" "$2" >"$MODES_FILE"
 }
 modes_table observe "compiler: smoke start"
-start_orchestrator --xdp-mode native --source-modes-file "$MODES_FILE"
+start_orchestrator --xdp-mode native --source-modes-file "$MODES_FILE" --source-mode-default observe
 check "the compiler's table is read at start and recorded with its cause" \
     grep -aq 'SOURCE_MODE|Source:smoke-switch|Mode:observe|Cause:compiler: smoke start' "$WORK/events.sntl"
 ipc_ack "SIGNAL#ss-1:smoke-switch|$ALLOWED_IP|-|switched at run time" >/dev/null
@@ -956,8 +956,13 @@ check "run-time switch: $ALLOWED_IP still drops" xdp_drop "$ALLOWED_IP" 1
 stop_orchestrator
 check "a table that does not read refuses the start" bash -c "
     ! timeout 20 '$BIN' --interface '$HOST_IF' --db-path '$WORK/refused.sntl' --key-file '$WORK/node.key' \
+        --control-socket '$WORK/refused.sock' --source-modes-file '$MODES_FILE' \
+        --source-mode-default observe >'$WORK/refused.log' 2>&1 &&
+    grep -q 'not a source-modes file' '$WORK/refused.log'"
+check "a table with no word on sources it does not list refuses the start" bash -c "
+    ! timeout 20 '$BIN' --interface '$HOST_IF' --db-path '$WORK/refused.sntl' --key-file '$WORK/node.key' \
         --control-socket '$WORK/refused.sock' --source-modes-file '$MODES_FILE' >'$WORK/refused.log' 2>&1 &&
-    grep -q 'source-modes-file' '$WORK/refused.log'"
+    grep -q -- '--source-mode-default' '$WORK/refused.log'"
 start_orchestrator --xdp-mode native
 
 # BGP Flowspec: this node's gobgpd (AS 65001) peers with an "upstream" gobgpd (AS 65002).
