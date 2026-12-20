@@ -6592,6 +6592,19 @@ mod tests {
         assert!(t.claims.len() < MAX_KNOWN_CLAIMS);
     }
 
+    /// The state file holds this node's claims: the end of one changes it, that of a peer's does not.
+    #[test]
+    fn only_the_end_of_an_own_claim_changes_the_state_file() {
+        let mut t = table(1, 64);
+        hold_until(&mut t, 2, 1, T0 + 60 * S);
+        hold_until(&mut t, 1, 1, T0 + 120 * S);
+        t.take_persisted(T0);
+        t.tick(T0 + 60 * S);
+        assert_eq!((t.claims.len(), t.dirty()), (1, false));
+        t.tick(T0 + 120 * S);
+        assert_eq!((t.claims.len(), t.dirty()), (0, true));
+    }
+
     /// An ended claim waiting to be forgotten is answered as one already forgotten.
     #[test]
     fn an_ended_claim_still_held_is_answered_as_a_forgotten_one() {
