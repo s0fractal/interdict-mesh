@@ -1,4 +1,4 @@
-use log::{error, info, warn};
+use log::{info, warn};
 use serde::{Deserialize, Serialize};
 use std::net::Ipv6Addr;
 use std::sync::Arc;
@@ -286,73 +286,23 @@ pub struct ClusterSummary {
     pub storm_engaged: bool,
 }
 
-pub struct UpstreamBgpIntegration {
-    upstream_router_addr: std::net::SocketAddr,
-}
-
-impl UpstreamBgpIntegration {
-    pub fn new(upstream_router_addr: std::net::SocketAddr) -> Self {
-        Self {
-            upstream_router_addr,
-        }
-    }
-
-    pub async fn dispatch_flowspec_v6(
-        &self,
-        prefix: &str,
-        prefix_len: u8,
-        drop: bool,
-    ) -> anyhow::Result<()> {
-        let ip_str = prefix.split('/').next().unwrap_or(prefix);
-        let ipv6: Ipv6Addr = ip_str.parse()?;
-
-        let mut nlri_buf = Vec::new();
-        nlri_buf.push(prefix_len);
-        let octets = ipv6.octets();
-
-        let bytes_needed = (prefix_len as usize).div_ceil(8);
-        if bytes_needed > 16 {
-            anyhow::bail!("Invalid IPv6 Flowspec prefix length: {}", prefix_len);
-        }
-        nlri_buf.extend_from_slice(
-            octets
-                .get(..bytes_needed)
-                .ok_or_else(|| anyhow::anyhow!("Invalid Flowspec prefix length: {}", prefix_len))?,
-        );
-
-        // No BGP session exists yet: the NLRI is built but nothing is sent to the router.
-        warn!(
-            "[BGP Flowspec] NOT IMPLEMENTED: would {} upstream rule for IPv6 {}/{} on router {} (RFC 8955); nothing was sent",
-            if drop { "announce drop" } else { "withdraw" },
-            ipv6, prefix_len, self.upstream_router_addr
-        );
-
-        Ok(())
-    }
-}
-
 pub struct MeshOrchestrator {
     bird_eye: BirdEyeView,
     telemetry_rx: mpsc::Receiver<NodeTelemetry>,
     cmd_tx: mpsc::Sender<LocalCommand>,
     sntl_db: Arc<SentinelDb>,
     shutdown_rx: watch::Receiver<bool>,
-    bgp_integration: UpstreamBgpIntegration,
-    local_node_ipv6_prefix: String,
     latch: StormLatch,
     summary_out: Arc<std::sync::RwLock<ClusterSummary>>,
 }
 
 impl MeshOrchestrator {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         bird_eye: BirdEyeView,
         telemetry_rx: mpsc::Receiver<NodeTelemetry>,
         cmd_tx: mpsc::Sender<LocalCommand>,
         sntl_db: Arc<SentinelDb>,
         shutdown_rx: watch::Receiver<bool>,
-        upstream_router_addr: std::net::SocketAddr,
-        local_node_ipv6_prefix: String,
         storm_hold: std::time::Duration,
         summary_out: Arc<std::sync::RwLock<ClusterSummary>>,
     ) -> Self {
@@ -362,15 +312,13 @@ impl MeshOrchestrator {
             cmd_tx,
             sntl_db,
             shutdown_rx,
-            bgp_integration: UpstreamBgpIntegration::new(upstream_router_addr),
-            local_node_ipv6_prefix,
             latch: StormLatch::new(storm_hold),
             summary_out,
         }
     }
 
     pub async fn run_telemetry_processor(&mut self) -> anyhow::Result<()> {
-        info!("[MeshOrchestrator] Telemetry processor started (BGP Flowspec dispatch is not implemented; storms are only logged).");
+        info!("[MeshOrchestrator] Telemetry processor started.");
 
         let mut shutdown_rx = self.shutdown_rx.clone();
 
@@ -421,11 +369,6 @@ impl MeshOrchestrator {
                                 attacked, nodes
                             );
                             self.sntl_db.append(format!("CLUSTER_STORM_ENGAGED|Nodes:{}|Attacked:{}", nodes, attacked));
-
-                            let prefix = self.local_node_ipv6_prefix.clone();
-                            if let Err(e) = self.bgp_integration.dispatch_flowspec_v6(&prefix, 64, true).await {
-                                error!("[MeshOrchestrator] Failed to dispatch BGP Flowspec drop: {:?}", e);
-                            }
                             let _ = self.cmd_tx.send(LocalCommand::EngageDefense).await;
                         }
                         Some(StormTransition::Disengage) => {
@@ -434,9 +377,6 @@ impl MeshOrchestrator {
                                 attacked, nodes
                             );
                             self.sntl_db.append(format!("CLUSTER_STORM_CLEARED|Nodes:{}|Attacked:{}", nodes, attacked));
-
-                            let prefix = self.local_node_ipv6_prefix.clone();
-                            let _ = self.bgp_integration.dispatch_flowspec_v6(&prefix, 64, false).await;
                             let _ = self.cmd_tx.send(LocalCommand::DisengageDefense).await;
                         }
                         None => {}

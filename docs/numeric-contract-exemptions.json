@@ -1129,16 +1129,9 @@
     {
       "path": "orchestrator/src/main.rs",
       "fn": "main",
-      "value": "4 times",
+      "value": "3 times",
       "category": "identifier",
-      "reason": "The addresses of --p2p-bind and --upstream-router, and the two halves of --flowspec-community"
-    },
-    {
-      "path": "orchestrator/src/mesh_sync.rs",
-      "fn": "dispatch_flowspec_v6",
-      "value": "1 time",
-      "category": "identifier",
-      "reason": "The address of a prefix"
+      "reason": "The address of --p2p-bind, and the two halves of --flowspec-community"
     },
     {
       "path": "orchestrator/src/metrics.rs",
@@ -1841,13 +1834,6 @@
     },
     {
       "path": "orchestrator/src/mesh_sync.rs",
-      "fn": "dispatch_flowspec_v6",
-      "value": "8, 16",
-      "category": "protocol-format",
-      "reason": "Bits in a byte, and the bytes of an IPv6 address"
-    },
-    {
-      "path": "orchestrator/src/mesh_sync.rs",
       "fn": "pack_retraction",
       "value": "128, 64, 3",
       "category": "internal-heuristic",
@@ -1859,13 +1845,6 @@
       "value": "128, 64, 1024, 3",
       "category": "internal-heuristic",
       "reason": "What the frame adds around the claims, reckoned from above, so a packed frame stays under NC-SNAPSHOT-PAYLOAD"
-    },
-    {
-      "path": "orchestrator/src/mesh_sync.rs",
-      "fn": "run_telemetry_processor",
-      "value": "64, 64",
-      "category": "internal-heuristic",
-      "reason": "The prefix of the upstream rule a storm would announce: no BGP session is made, so nothing is sent; the log says so"
     },
     {
       "path": "orchestrator/src/metrics.rs",

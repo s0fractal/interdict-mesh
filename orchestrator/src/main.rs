@@ -490,12 +490,6 @@ struct Args {
     #[arg(long, value_name = "PEER")]
     seed_peer: Vec<String>,
 
-    #[arg(long, default_value = "[2001:db8:ffff::1]:179")]
-    upstream_router: String,
-
-    #[arg(long, default_value = "2001:db8:1000::/64")]
-    ipv6_prefix: String,
-
     /// Node identity key (ML-DSA/Dilithium3). Created with mode 0600 on first start.
     #[arg(long, default_value = "/var/lib/interdict/node.key")]
     key_file: std::path::PathBuf,
@@ -1862,21 +1856,12 @@ async fn main() -> Result<(), anyhow::Error> {
         .run(mesh_cmd_rx, local_cmd_rx),
     );
 
-    let upstream_router_addr: std::net::SocketAddr = args.upstream_router.parse().map_err(|e| {
-        anyhow::anyhow!(
-            "invalid upstream router address '{}': {}",
-            args.upstream_router,
-            e
-        )
-    })?;
     let mesh_orchestrator = MeshOrchestrator::new(
         bird_eye,
         telemetry_rx,
         local_cmd_tx,
         sntl_db.clone(),
         shutdown_rx.clone(),
-        upstream_router_addr,
-        args.ipv6_prefix.clone(),
         Duration::from_secs(30),
         cluster_summary.clone(),
     );

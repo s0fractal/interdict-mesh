@@ -1145,7 +1145,7 @@
           "not": "that the attack is over then: if the share rises again it is engaged again at once",
           "quotes": {
             "file": "orchestrator/src/main.rs",
-            "code": "args.ipv6_prefix.clone(), Duration::from_secs(30),"
+            "code": "shutdown_rx.clone(), Duration::from_secs(30),"
           },
           "refs": [
             "ADR-0006",

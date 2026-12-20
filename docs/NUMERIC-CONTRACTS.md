@@ -134,7 +134,7 @@ bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.
 | NC-PEER-SILENCE | `common::load::PEER_SILENCE_MS` | 15 000 | ms | each peer in this node's view of the cluster | compile-time constant | a peer not heard for longer than this leaves the view, and with it the share of nodes under attack that NC-STORM-THRESHOLD is compared with; it is three report intervals, so one lost report does not remove a node | that the peer is down: only its reports are missing | ADR-0006, `no_proposed_interval_takes_the_node_out_of_its_peers_view` |
 | NC-LOAD-REPORTS-WAITING | `orchestrator/src/main.rs:channel::<NodeTelemetry>(1000)` | 1 000 | reports | load reports of this node and its peers, waiting to be counted in its view of the cluster | written in the code | a full queue does not hold up the reader: the report is dropped, and the next one comes after NC-LOAD-REPORT | that a dropped report is counted or logged | ADR-0006 |
 | NC-LOCAL-COMMANDS | `orchestrator/src/main.rs:channel::<mesh_sync::LocalCommand>(1000)` | 1 000 | commands | this node's own detections and storm decisions, waiting for the node to act on them | written in the code | while it is full their sender waits; none is dropped | how soon the defence is engaged | ADR-0006 |
-| NC-STORM-HOLD | `orchestrator/src/main.rs:args.ipv6_prefix.clone(),Duration::from_secs(30),` | 30 | s | the storm defence, once engaged | written in the code | it is lifted only after the share of nodes under attack has stayed under NC-STORM-THRESHOLD this long without a break | that the attack is over then: if the share rises again it is engaged again at once | ADR-0006, `latch_follows_the_transition_table`, `engage_and_disengage_strictly_alternate_for_any_input` |
+| NC-STORM-HOLD | `orchestrator/src/main.rs:shutdown_rx.clone(),Duration::from_secs(30),` | 30 | s | the storm defence, once engaged | written in the code | it is lifted only after the share of nodes under attack has stayed under NC-STORM-THRESHOLD this long without a break | that the attack is over then: if the share rises again it is engaged again at once | ADR-0006, `latch_follows_the_transition_table`, `engage_and_disengage_strictly_alternate_for_any_input` |
 
 ## State file and durability (RC-2)
 
@@ -475,10 +475,8 @@ As the code declares them (`docs/numeric-contract-exemptions.json`, held to the 
 | orchestrator/src/main.rs | `result_index()` | `3` | identifier | The place of a result among the counters |
 | orchestrator/src/mesh_dispatch.rs | `peer()` | `1000` | time-unit | Milliseconds in a second |
 | orchestrator/src/mesh_dispatch.rs | `valid_head()` | `64` | protocol-format | The hex digits of an audit head |
-| orchestrator/src/mesh_sync.rs | `dispatch_flowspec_v6()` | `8, 16` | protocol-format | Bits in a byte, and the bytes of an IPv6 address |
 | orchestrator/src/mesh_sync.rs | `pack_retraction()` | `128, 64, 3` | internal-heuristic | What the frame adds around the ids, reckoned from above, so a packed frame stays under NC-SNAPSHOT-PAYLOAD |
 | orchestrator/src/mesh_sync.rs | `pack_snapshot()` | `128, 64, 1024, 3` | internal-heuristic | What the frame adds around the claims, reckoned from above, so a packed frame stays under NC-SNAPSHOT-PAYLOAD |
-| orchestrator/src/mesh_sync.rs | `run_telemetry_processor()` | `64, 64` | internal-heuristic | The prefix of the upstream rule a storm would announce: no BGP session is made, so nothing is sent; the log says so |
 | orchestrator/src/metrics.rs | `-` | `3` | identifier | The number of a worker's state |
 | orchestrator/src/metrics.rs | `render_at()` | `1000.0, 1000.0` | time-unit | Milliseconds in a second |
 | orchestrator/src/metrics.rs | `status_at()` | `3` | identifier | The number of a worker's state |
