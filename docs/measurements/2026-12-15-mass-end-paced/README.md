@@ -192,7 +192,31 @@ holds, with less to spare than the numbers say. r18's tick copied the state in 0
 **Not within S7: every known claim ending in one tick.** `full-end-timing.rs.txt` (a test appended to `block_table.rs`, the kernel
 replaced by a set, on this VM) fills a node with 262 144 claims of its own that all end together. The table's part of that tick
 alone took 0.46 and 0.50 s before the third change, 0.53 and 0.56 s with it. With 65 536 of them ending it took 0.12 to 0.15 s.
-This is obligation `d6418acc1f18`.
+This was obligation `d6418acc1f18`; the next section answers it.
+
+## Every known claim ends in one tick (r21, r22, 2026-12-20)
+
+Timed step by step, that tick spent 0.29 to 0.31 s of 0.55 to 0.60 s in forgetting the ended claims one after another, and another
+0.11 s in copying their ids to do so. A tick now forgets at most 32 768 of them (`MAX_TICK_FORGETS`). The first tick
+after a claim's end still takes it out of everything that counts: no block rests on it, and it takes no room. A new claim that finds the
+table full of ended ones is given the place of one, and the table stays within 262 144. The ids are no longer copied for the rest.
+
+| the table's part, alone (`full-end-timing.rs.txt`) | all 262 144 end | 65 536 of them end |
+|---|---|---|
+| before | 0.55, 0.60 s | 0.16, 0.16 s |
+| with the change | 0.24, 0.27 s | 0.07, 0.07 s |
+| the ticks after it, until all are forgotten | 0.03 to 0.05 s | 0.05 s |
+
+In a running node: both drivers fill both tables, every claim lasts 600 s, and A is stopped from before its first claim ends until its
+last one has.
+
+```
+sudo env CLAIM_TTL=600 docs/measurements/2026-12-04-mesh-share-and-reasons/run-mesh.sh target/release/orchestrator OUT 700 16 still still
+sudo python3 docs/measurements/2026-12-15-mass-end-paced/pause-past-end.py OUT2 262144 600     # beside it
+python3 docs/measurements/2026-12-15-mass-end-paced/ticks.py r21 r22
+```
+
+@@TABLE@@
 
 ## A full share, until room frees (r15, 2026-12-20)
 
