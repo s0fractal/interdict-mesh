@@ -619,8 +619,10 @@ struct Args {
 
     /// The per-source mode table the store's compiler writes (ADR-0037), read at start and on
     /// `RELOAD_SOURCE_MODES`. Its entries override `--source-mode` for the names they list. No
-    /// file at start means none yet; a file that does not read refuses the start.
-    #[arg(long, value_name = "PATH")]
+    /// file at start means none yet; a file that does not read refuses the start. Needs
+    /// `--source-mode-default` beside it: the table lists only sources with a verdict, and
+    /// whether one without may drop (`observe`: it may not, ADR-0038) is not left to a default.
+    #[arg(long, value_name = "PATH", requires = "source_mode_default")]
     source_modes_file: Option<std::path::PathBuf>,
 
     /// Rotate the audit log when it reaches this size (bytes); 0 disables rotation.
@@ -2864,6 +2866,22 @@ mod tests {
                 .storm_threshold,
             0.5
         );
+    }
+
+    #[test]
+    fn the_compilers_table_needs_a_word_on_the_sources_it_does_not_list() {
+        let file = "--source-modes-file=/run/modes.json";
+        let refused = Args::try_parse_from(["sokol-core", file]).unwrap_err();
+        assert!(refused.to_string().contains("--source-mode-default"));
+        for (word, mode) in [
+            ("observe", crate::block_table::SourceMode::Observe),
+            ("drop", crate::block_table::SourceMode::Drop),
+        ] {
+            let default = format!("--source-mode-default={word}");
+            let args = Args::try_parse_from(["sokol-core", file, default.as_str()]).unwrap();
+            assert_eq!(args.source_mode_default.source_mode(), mode);
+        }
+        assert!(Args::try_parse_from(["sokol-core"]).is_ok());
     }
 
     #[test]
