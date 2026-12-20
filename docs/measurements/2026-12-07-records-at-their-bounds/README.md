@@ -169,13 +169,53 @@ So the lease bound in a running node is still not measured. A workload that reac
 claims to stay enforced at A and to turn over, for example B's retractions reaching A, rather
 than more of B's claims.
 
-## 6. Not covered
+## 6. Every own refusal held to the reserve (r4, 2026-12-20)
+
+r2 read the reserve from the end state and from when the refusals came. Codex's challenge of G1's
+closing `a2919e412013` asked for the counts at each refusal. A node now counts its own records as
+they come and go, logs at debug what it held at each own retraction it refuses, and counts those
+refused while its own records were within the reserve
+(`interdict_own_retractions_refused_below_reserve_total`, expected 0).
+
+r2's workload again, with the table's debug lines kept (`e31b3493b59a-dirty`: the commit and a
+`run-mesh.sh` that keeps them and samples both counts each second):
+
+```
+sudo env CHURN_AT=20000 NODE_LOG=warn,orchestrator::block_table=debug docs/measurements/2026-12-04-mesh-share-and-reasons/run-mesh.sh target/release/orchestrator OUT 1800 16 retract retract
+python3 docs/measurements/2026-12-07-records-at-their-bounds/refusals.py OUT/a/node.log OUT/a/final-metrics.txt
+```
+
+| | A | B |
+|---|---|---|
+| own retractions refused, by the node's counter | 65 536 | 223 717 |
+| refusal lines in its log | 65 536 | 223 717 |
+| own records held at every refusal | 158 005 | 169 675 |
+| peer's records held at every refusal | 104 139 | 92 469 |
+| records needed by each refused retraction | 1 | 1 |
+| refused while own records were within 65 536 | **0** | **0** |
+| own records pass the reserve (counters.csv) | 427 s | 397 s |
+| the peer's records stop growing | 608 s | 608 s |
+| all 262 144 records held | 1 185 s | 1 004 s |
+
+- **Every refusal came far beyond the reserve**, with the map full: 158 005 and 169 675 own records,
+  against the 65 536 the reserve keeps. `refusals.py` reads every line, checks each against the
+  reserve and the number of lines against the node's counter, and fails on any difference.
+- **The peer's records stopped when the map held 196 608 of both kinds**
+  (`MAX_PEER_RETRACTIONS`), and did not grow after it; the rest went to the node's own.
+- **The own and peer counts do not move during the refusals**: nothing is forgotten until the first
+  records' end, about 1 500 s on.
+
+This is one workload, in which each node's own records pass the reserve long before the map is full.
+That a node far below its reserve is never refused is what the table's property test and the
+counter hold; this run does not exercise it.
+
+## 7. Not covered
 
 - One run each. The onset at 663 s at both nodes, and the explicit refusal reason, leave little doubt
   about the cause; the rates are one run's.
 - In r1 no counter named a peer retraction dropped at the bound; r2 counts them.
-- No gauge shows own and peer records apart while the node runs: the reserve is read from the
-  end state and the refusals' timing, not sampled.
+- In r1 to r3 own and peer records were not sampled apart: there the reserve is read from the end
+  state and the refusals' timing. r4 samples both and logs them at each refusal.
 - Lease records at their bound in a running node: 254 160 of 262 144 at the end; §4 times the
   cost at the bound in a unit test, not in a running node.
 - Three or more nodes.
@@ -183,7 +223,8 @@ than more of B's claims.
 ## Files
 
 - `rN/version.txt`, `rN/state-files.txt`, `rN/counters.csv` (r1 before the fix, r2 after, r3
-  section 5).
+  section 5, r4 section 6).
+- `refusals.py`, `r4/{a,b}/refusals.csv`: r4's refusal lines, checked and summed by ten seconds.
 - `rN/{a,b}/final-metrics.txt`, `rN/{a,b}/state-summary.json`, `rN/{a,b}/driven/`,
   `rN/a/sampled/samples.csv`.
 
