@@ -717,6 +717,7 @@ pub struct BlockTable<B = KernelBlocklist> {
     /// Own retractions refused for want of a record while this node's own records still fitted
     /// `OWN_RESERVE`: room a peer took. None is expected (`MAX_PEER_RETRACTIONS`).
     refused_below_reserve: u64,
+    kernel_time: Duration,
     dirty: bool,
     /// `--source-modes-file` and `--source-mode`'s list, for `RELOAD_SOURCE_MODES` (ADR-0037).
     modes_config: Option<crate::source_modes::Config>,
@@ -856,6 +857,7 @@ impl<B: Blocklist> BlockTable<B> {
             peer_retraction_overflow: [0; PEER_RETRACTION_OVERFLOW.len()],
             own_records: 0,
             refused_below_reserve: 0,
+            kernel_time: Duration::ZERO,
             dirty: false,
             modes_config: None,
             restore_dropped: Dropped::default(),
@@ -1397,6 +1399,19 @@ impl<B: Blocklist> BlockTable<B> {
         })
     }
 
+    /// One operation on the kernel's maps, its time added to `kernel_time`.
+    fn kernel<T>(&mut self, op: impl FnOnce(&mut B) -> T) -> T {
+        let started = std::time::Instant::now();
+        let out = op(&mut self.lists);
+        self.kernel_time += started.elapsed();
+        out
+    }
+
+    /// Time spent on the kernel's maps since the last call.
+    pub fn take_kernel_time(&mut self) -> Duration {
+        std::mem::take(&mut self.kernel_time)
+    }
+
     /// Brings the kernel entry for `net` in line with the claims. `Err` leaves it pending.
     fn reconcile(&mut self, net: IpNet, now_ms: u64) -> Result<(), MapError> {
         self.follow_offer(net, now_ms);
@@ -1406,7 +1421,7 @@ impl<B: Blocklist> BlockTable<B> {
         let result = match (want, have) {
             (true, false) => {
                 let cause = self.cause(&net, now_ms);
-                self.lists.add_observing(net, observe).map(|()| {
+                self.kernel(|l| l.add_observing(net, observe)).map(|()| {
                     self.applied.insert(net);
                     self.applied_at.insert(net, now_ms);
                     self.applied_cause.insert(net, cause);
@@ -1417,12 +1432,12 @@ impl<B: Blocklist> BlockTable<B> {
             (true, true) => match self.entry_modes.get(&net).copied() {
                 // The same entry, rewritten in place: its slot and its count are kept.
                 Some((now, seen)) if now != observe => {
-                    self.lists.set_observing(net, observe).map(|()| {
+                    self.kernel(|l| l.set_observing(net, observe)).map(|()| {
                         self.entry_modes.insert(net, (observe, seen.with(observe)));
                     })
                 }
                 Some(_) => Ok(()),
-                None => self.lists.set_observing(net, observe).map(|()| {
+                None => self.kernel(|l| l.set_observing(net, observe)).map(|()| {
                     self.entry_modes
                         .insert(net, (observe, EntryModes::default().with(observe)));
                 }),
@@ -1430,8 +1445,8 @@ impl<B: Blocklist> BlockTable<B> {
             (false, true) => {
                 // Read the entry's effect before it goes (packets arriving in between are lost
                 // to the count, not to enforcement).
-                let hits = self.lists.hits(net);
-                match self.lists.delete(net) {
+                let hits = self.kernel(|l| l.hits(net));
+                match self.kernel(|l| l.delete(net)) {
                     Ok(()) | Err(MapError::KeyNotFound) => {
                         self.applied.remove(&net);
                         let since = self.applied_at.remove(&net).unwrap_or(now_ms);

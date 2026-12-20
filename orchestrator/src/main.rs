@@ -2316,6 +2316,7 @@ async fn main() -> Result<(), anyhow::Error> {
 
     let mut ticker = tokio::time::interval(Duration::from_millis(common::load::REPORT_TICK_MS));
     let mut tick_max_secs = 0.0f64;
+    let mut tick_max_parts = metrics::TickParts::default();
     let mut load_shadow =
         common::load::LoadShadowRuntime::default_with_enabled(args.shadow_load_adapt);
     let mut outcome_stats = metrics::OutcomeStats::default();
@@ -2406,6 +2407,7 @@ async fn main() -> Result<(), anyhow::Error> {
 
             _ = ticker.tick() => {
                 let tick_started = std::time::Instant::now();
+                let mut laps = metrics::TickLaps::new(tick_started);
                 if let Some(step) = clock_watch.observe(now_ms(), tick_started) {
                     log::warn!(
                         "[Clock] Wall clock stepped {:+.1} s against the monotonic clock; blocks in force keep their length (ADR-0017), peers' envelopes and claims are now judged by the new time",
@@ -2416,6 +2418,8 @@ async fn main() -> Result<(), anyhow::Error> {
 
                 let (released, (outcomes, outcomes_dropped), withdrawn) = {
                     let mut table = blocks.lock().await;
+                    laps.to(metrics::TickPart::Lock, std::time::Instant::now());
+                    let _ = table.take_kernel_time(); // of the work between the ticks
                     // ADR-0017: held blocks keep their length in real time across wall-clock steps;
                     // the offset only converts what enters or leaves the table from now on.
                     table.set_clock_offset(block_table::wall_offset_ms());
@@ -2423,6 +2427,8 @@ async fn main() -> Result<(), anyhow::Error> {
                     let withdrawn = table.take_withdrawn();
                     // In flight until queued: no digest goes ahead of it (review of #99, F1).
                     let publication = (!withdrawn.is_empty()).then(|| table.begin_publication());
+                    laps.to(metrics::TickPart::Table, std::time::Instant::now());
+                    laps.shift(metrics::TickPart::Table, metrics::TickPart::Kernel, table.take_kernel_time());
                     (released, table.take_outcomes(), (withdrawn, publication))
                 };
                 // ADR-0035: claims only observing sources hold now are taken back from the mesh.
@@ -2482,7 +2488,9 @@ async fn main() -> Result<(), anyhow::Error> {
                 // writes for detector decisions; operator decisions are written before they are
                 // answered). Never waits for the disk (R27-03): a slow write must not hold up
                 // expiry; while the writer has not taken the last handoff this skips (RC-2).
+                laps.to(metrics::TickPart::Events, std::time::Instant::now());
                 let _ = submit_state(&state_store, &blocks).await;
+                laps.to(metrics::TickPart::State, std::time::Instant::now());
 
                 // ADR-3 anti-entropy: a peer whose digest differs answers with its state. The
                 // digest is hashed and queued under the table lock, in the urgent queue with
@@ -2496,6 +2504,7 @@ async fn main() -> Result<(), anyhow::Error> {
                 {
                     last_digest = std::time::Instant::now();
                 }
+                laps.to(metrics::TickPart::Digest, std::time::Instant::now());
 
                 // ADR-0022 (opt-in): the durable head as a statement for an external stamp.
                 // The write runs off the tick; its audit record is made here (or at shutdown).
@@ -2620,13 +2629,17 @@ async fn main() -> Result<(), anyhow::Error> {
                     snapshot.ipc_lines_delayed = ipc_delayed_metrics.load(Ordering::Relaxed);
                 }
                 // Time the tick took up to here (expiry, state hand-off, digest, heartbeat, stats).
+                laps.to(metrics::TickPart::Rest, std::time::Instant::now());
                 let tick_secs = tick_started.elapsed().as_secs_f64();
-                tick_max_secs = tick_max_secs.max(tick_secs);
+                if tick_secs > tick_max_secs {
+                    (tick_max_secs, tick_max_parts) = (tick_secs, laps.parts);
+                }
                 snapshot.tick_secs = tick_secs;
                 snapshot.xdp_native = matches!(xdp_mode, XdpMode::Native);
                 snapshot.observe_only = args.enforce == Enforce::Observe;
                 snapshot.outcomes = outcome_stats;
                 snapshot.tick_max_secs = tick_max_secs;
+                snapshot.tick_max_parts = tick_max_parts;
                 snapshot.protected_refresh_ok =
                     host_read_ok.load(std::sync::atomic::Ordering::Relaxed);
                 snapshot.audit_write_errors = audit.write_errors + audit.sync_errors;
