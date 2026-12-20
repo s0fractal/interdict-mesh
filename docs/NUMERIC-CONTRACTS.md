@@ -343,7 +343,7 @@ As the code declares them (`docs/numeric-contract-exemptions.json`, held to the 
 | orchestrator/src/p2p.rs | `PeerEntry.node_id` | read from the file | identifier | Which node the entry pins |
 | orchestrator/src/state_input.rs | `State.saved_ms` | read from the file | protocol-format | When the node's own state file was written |
 | orchestrator/src/state_input.rs | `State.schema` | read from the file | protocol-format | Version of the node's own state file |
-| scripts/mode-compiler.py | `--now` | `type=int` | adapter-local | The time a run takes for now, for a test or to ask what a past moment gave; the clock otherwise |
+| scripts/mode-compiler.py | `scripts/mode-compiler.py:--now` | `type=int` | adapter-local | The time a run takes for now, for a test or to ask what a past moment gave; the clock otherwise |
 | scripts/mode-compiler.py | `CONTROL_SECONDS` | `10` | internal-heuristic | How long the compiler waits for the node's answer; past it the run fails with the table already written, and the next run asks again |
 | scripts/mode-compiler.py | `LOCK_POLL_SECONDS` | `0.05` | internal-heuristic | How often a run that waits for another looks again |
 | scripts/mode-compiler.py | `LOCK_SECONDS` | `60` | adapter-local | How long a run waits for another; past it nothing is written |

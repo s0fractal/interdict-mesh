@@ -624,10 +624,17 @@ fn render_exempted(doc: &serde_json::Value) -> String {
         for e in doc[list].as_array().into_iter().flatten() {
             let f = |k: &str| cell(e[k].as_str().unwrap_or(""));
             let value = f("value");
+            // a script's flag is cited with its script: no binary of ours declares it
+            let shown = match (list, f(name)) {
+                ("script_exemptions", flag) if flag.starts_with("--") => {
+                    format!("{}:{flag}", f("path"))
+                }
+                (_, shown) => shown,
+            };
             out.push_str(&format!(
                 "| {} | `{}` | {} | {} | {} |\n",
                 f("path"),
-                f(name),
+                shown,
                 if value.is_empty() {
                     "read from the file".to_string()
                 } else {
