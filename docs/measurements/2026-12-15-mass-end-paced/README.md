@@ -33,7 +33,7 @@ S7, 0.5 s) and `d657aaaf744a` (lease records at their bound in a running node).
   0.25 s of it waiting for the table's lock. The tick now asks for the lock twice instead of five times and leaves the digest to a
   later tick when it is already long: 0.366 s.
 - **A freed table stood empty while live claims waited** (r13): the tick took in 256 a second. It now takes in what the kernel
-  accepts, and in the same workload both tables stay full while enough claims wait (r17).
+  accepts, and in the same workload both tables are full in every sample while live claims wait (r19).
 - **Refused claims come in once room frees, and the nodes agree again** (r15).
 
 ## Method
@@ -143,15 +143,15 @@ One tick finds all these ends; it removes 4 096 of the entries (`MAX_TICK_SETTLE
 
 Builds: r9 `b51c6f23b654`, r10 `e3199b7cab32`, r11 `5a37c2d90f3b`, r12 `69d7fce8dc39`. Host as before; nothing else
 ran in the VM. r12 kept its files in memory (`/dev/shm`), the VM's disk being full: the tick never waits for the
-disk, but the state's writer was done sooner than it would be. r13 to r18 did too. r12's `counters.csv` is missing, a fault of the sampler
+disk, but the state's writer was done sooner than it would be. r13 to r20 did too. r12's `counters.csv` is missing, a fault of the sampler
 corrected since. r13's build is `bc3594024716`, r12's code; r14, the mass end with the first change below, took 0.399 s.
 
-## A freed table takes in what waits for it (r13 to r18, 2026-12-20)
+## A freed table takes in what waits for it (r13 to r20, 2026-12-20)
 
 In r13 both drivers fill both tables and then say nothing more; every claim lasts 300 s.
 
 ```
-sudo env CLAIM_TTL=300 docs/measurements/2026-12-04-mesh-share-and-reasons/run-mesh.sh target/release/orchestrator OUT 340 16 still still   # r13, r16, r17
+sudo env CLAIM_TTL=300 docs/measurements/2026-12-04-mesh-share-and-reasons/run-mesh.sh target/release/orchestrator OUT 340 16 still still   # r13, r16, r17, r19
 python3 docs/measurements/2026-12-15-mass-end-paced/room.py                                                                                # the second table
 ```
 
@@ -166,22 +166,34 @@ tick retried it, 256 a second (`MAX_RETRIES_PER_TICK`), a bound meant for a map 
 are the next to end. So from 370 to 390 s B enforced nothing while 39 095, falling to 1 095, of its targets were live and
 waiting and the table was empty.
 
-Two changes:
+Three changes:
 - **The bound counts refusals.** A tick goes on as long as the kernel takes the entries, up to 4 096 of them
   (`MAX_TICK_SETTLES`), and stops at 256 that fail. A retried removal waits while the tick's own removals fill the room for
   outcomes.
 - **A place in the retry queue whose claims have ended is not a try.** r16 had the first change only: A's table was full for
   50 s and then stood half empty for 20 s, with up to 34 403 live targets waiting behind about 90 000 such places.
 
-| seconds with room for 1 000 or more live targets that waited | A | B | at worst |
-|---|---|---|---|
-| r13, before | 86 | 88 | 49 881 targets (B) |
-| r16, the first change | 35 | 5 | 34 403 (A) |
-| **r17, both** | **2** | **0** | 1 115 (A) |
+- **A try spent on a target whose claims have ended is not a try either.** r17 had the first two changes, and Codex's challenge
+  of the closing pointed at what was left: in 17 samples A's table was short while live targets waited, by up to 1 115 places.
+  Claims that end while they wait stand in two queues, the pacer's and the retries'. About a thousand of a tick's 4 096 tries went
+  to them, so fewer entries came in than went out. Such a target now leaves the retries, and the pacer settles it.
 
-No tick of these runs took more than 0.225 s. The mass end of r12 with the changes (r18): 0.439 s, 65 558 blocks ended, and the
-table full again 1.7 s after, not 19 s. S7 holds, with less to spare than the number says: that tick's copy of the state took
-0.094 s, and the longest of the run 0.196 s. Together they would have made 0.54 s.
+| samples (one a second) in which the table was short while live targets waited | A | B | at worst |
+|---|---|---|---|
+| r13, before | 88 | 88 | 49 881 |
+| r16, the first change | 39 | 7 | 34 403 |
+| r17, the first two | 17 | 1 | 1 115 |
+| **r19, all three** | 0 | 0 | 0 |
+
+No tick of these runs took more than 0.225 s. The mass end of r12 was repeated with the first two changes (r18: 0.439 s, 65 558
+blocks ended, the table full again 1.7 s after, not 19 s) and with all three (r20: 0.417 s, 65 536 ended, full again in 1.8 s). S7
+holds, with less to spare than the numbers say. r18's tick copied the state in 0.094 s, and the longest copy of the run took
+0.196 s: together they would have made 0.54 s.
+
+**Not within S7: every known claim ending in one tick.** `full-end-timing.rs.txt` (a test appended to `block_table.rs`, the kernel
+replaced by a set, on this VM) fills a node with 262 144 claims of its own that all end together. The table's part of that tick
+alone took 0.46 and 0.50 s before the third change, 0.53 and 0.56 s with it. With 65 536 of them ending it took 0.12 to 0.15 s.
+This is obligation `d6418acc1f18`.
 
 ## A full share, until room frees (r15, 2026-12-20)
 
@@ -210,7 +222,7 @@ A node now also counts the digests that match its view (`interdict_mesh_digest_m
   until A's share was full again (65 536), and its next 16 matched too.
 
 The second difference, at 322 s, came while the first claims were still ending and the table was still coming in. r15's
-build is `8d83a8f8346b`, r16's too (the first change only); r17 and r18 `2e33c58e51e4`.
+build is `8d83a8f8346b`, r16's too (the first change only); r17 and r18 `2e33c58e51e4`, r19 and r20 `530c2d57ad35`.
 
 ## Not covered
 
@@ -225,5 +237,5 @@ build is `8d83a8f8346b`, r16's too (the first change only); r17 and r18 `2e33c58
 
 ## Files
 
-`rN-gauges.csv`, r13 and r15 to r17 without state summaries, r9 to r12, r14 and r18 with `rN/pause-marks.json` and `rN/pause-after.csv`, and per run what earlier measurements keep (`final-metrics.txt`, `state-summary.json`,
+`rN-gauges.csv`, r13, r15 to r17 and r19 without state summaries, r9 to r12, r14, r18 and r20 with `rN/pause-marks.json` and `rN/pause-after.csv`, and per run what earlier measurements keep (`final-metrics.txt`, `state-summary.json`,
 `driven/`, `sampled/`, `counters.csv`). The profiles, node logs, event logs and state files were not kept.

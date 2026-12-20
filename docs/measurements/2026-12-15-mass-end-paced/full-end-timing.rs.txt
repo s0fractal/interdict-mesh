@@ -1,0 +1,28 @@
+#[cfg(test)]
+mod timing {
+    use super::*;
+    struct L(std::collections::HashSet<IpNet>);
+    impl Blocklist for L {
+        fn add(&mut self, n: IpNet) -> Result<(), MapError> { if self.0.len() >= 65_536 { return Err(MapError::KeyNotFound) } self.0.insert(n); Ok(()) }
+        fn delete(&mut self, n: IpNet) -> Result<(), MapError> { self.0.remove(&n); Ok(()) }
+        fn hits(&self, _: IpNet) -> Option<u64> { Some(0) }
+    }
+    #[test]
+    fn whole_queue() {
+        let p = TtlPolicy { base: Duration::from_secs(60), max: Duration::from_secs(600) };
+        for (what, ends) in [("no waiting claim ends", 65_536usize), ("all waiting claims end too", 262_144)] {
+            let mut t = BlockTable::with_lists(L(Default::default()), p, 1);
+            let t0 = 1_700_000_000_000u64;
+            for i in 0..262_144usize {
+                let net: IpNet = format!("10.{}.{}.{}/32", i >> 16, (i >> 8) & 255, i & 255).parse().unwrap();
+                let ttl = if i < ends { 60 } else { 600 };
+                let _ = t.detect(net, "test", t0, Some(("ids", &i.to_string())), Some(Duration::from_secs(ttl)));
+            }
+            for s in 61..64 {
+                let at = std::time::Instant::now();
+                t.tick(t0 + s * 1000);
+                println!("{what}: tick took {:?} active {} pending {}", at.elapsed(), t.active(), t.pending());
+            }
+        }
+    }
+}
