@@ -1149,6 +1149,7 @@
           },
           "refs": [
             "ADR-0006",
+            "a_storm_in_the_reports_engages_the_defence_and_calm_past_the_hold_lifts_it",
             "latch_follows_the_transition_table",
             "engage_and_disengage_strictly_alternate_for_any_input"
           ]

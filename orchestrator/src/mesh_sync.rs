@@ -441,4 +441,90 @@ mod tests {
         assert!(c.allow(3, t0), "another peer is not affected");
         assert!(c.allow(2, t0 + std::time::Duration::from_secs(5)));
     }
+
+    /// From load reports to the node's own defence: one attacked node is no storm, two are, and the
+    /// defence is lifted only once the calm has lasted the hold.
+    #[tokio::test]
+    async fn a_storm_in_the_reports_engages_the_defence_and_calm_past_the_hold_lifts_it() {
+        use std::time::Duration;
+        use LocalCommand::{DisengageDefense, EngageDefense};
+        let report = |node_id, under_attack, has_attacker_ip| NodeTelemetry {
+            node_id,
+            rx_packets: 0,
+            dropped_packets: 0,
+            anomaly_score: 0.5,
+            under_attack,
+            has_attacker_ip,
+            attacker_ip: "2001:db8::7".parse::<Ipv6Addr>().unwrap().octets(),
+            _pad: [0; 6],
+        };
+        let detection = LocalCommand::Detection {
+            ip: "2001:db8::7".into(),
+            reason: "eBPF XDP probe drop (score: 0.50)".into(),
+        };
+        let engaged = "CLUSTER_STORM_ENGAGED|Nodes:2|Attacked:2";
+        let cleared = "CLUSTER_STORM_CLEARED|Nodes:2|Attacked:1";
+        for (name, hold, commands, records) in [
+            (
+                "lifted",
+                Duration::ZERO,
+                vec![EngageDefense, DisengageDefense, detection.clone()],
+                vec![engaged, cleared, "AUTO_BLOCK_IP: 2001:db8::7"],
+            ),
+            (
+                "held",
+                Duration::from_secs(3600),
+                vec![EngageDefense, detection.clone()],
+                vec![engaged, "AUTO_BLOCK_IP: 2001:db8::7"],
+            ),
+        ] {
+            let path =
+                std::env::temp_dir().join(format!("interdict-storm-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_file(&path);
+            let db = Arc::new(SentinelDb::init(path.to_str().unwrap(), None).unwrap());
+            let (reports, reports_rx) = mpsc::channel(8);
+            let (commands_tx, mut commands_rx) = mpsc::channel(8);
+            let (stop, stop_rx) = watch::channel(false);
+            let summary = Arc::default();
+            let mut orchestrator = MeshOrchestrator::new(
+                BirdEyeView::new(0.5, Duration::from_secs(3600)),
+                reports_rx,
+                commands_tx,
+                db.clone(),
+                stop_rx,
+                hold,
+                Arc::clone(&summary),
+            );
+            let running = tokio::spawn(async move { orchestrator.run_telemetry_processor().await });
+            // The detection comes last: by then every report before it has been counted.
+            for r in [
+                report(1, 1, 0),
+                report(2, 1, 0),
+                report(1, 0, 0),
+                report(2, 0, 0),
+                report(2, 0, 1),
+            ] {
+                reports.send(r).await.unwrap();
+            }
+            let mut seen = Vec::new();
+            while seen.last() != Some(&detection) {
+                let next = tokio::time::timeout(Duration::from_secs(10), commands_rx.recv());
+                seen.push(next.await.expect("a command").expect("still running"));
+            }
+            assert_eq!(seen, commands, "{name}");
+            stop.send(true).unwrap();
+            running.await.unwrap().unwrap();
+            let last: ClusterSummary = *summary.read().unwrap();
+            assert_eq!((last.nodes, last.attacked), (2, 0), "{name}");
+            assert_eq!(last.storm_engaged, name == "held");
+            assert!(db.flush(Duration::from_secs(2)));
+            let mut reader = common::audit_log::AuditReader::open(&path).unwrap();
+            let mut lines = Vec::new();
+            while let Some(record) = reader.next_record().unwrap() {
+                lines.push(String::from_utf8(record.payload).unwrap());
+            }
+            assert_eq!(lines, records, "{name}");
+            std::fs::remove_file(&path).unwrap();
+        }
+    }
 }
