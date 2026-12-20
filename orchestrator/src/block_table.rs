@@ -330,6 +330,11 @@ pub const MAX_RETRIES_PER_TICK: usize = 256;
 /// aligned with MAX_OUTCOMES so mass expiry never drops outcomes or stalls a tick).
 pub const MAX_TICK_SETTLES: usize = 4_096;
 
+/// Ended claims one `tick()` forgets. Forgetting every claim a node can know (MAX_KNOWN_CLAIMS) in
+/// one tick took 0.3 s of it, past S7 with the rest of that tick; this many take 0.04 s. Those left
+/// count for nothing meanwhile: not for a block, and not for anyone's room (`Held::dead`).
+pub const MAX_TICK_FORGETS: usize = 32_768;
+
 /// A retraction or lift record is kept this long past the moment its claim can no longer
 /// count, so a clock stepped back by less than this (NTP, a VM resumed) cannot bring a lifted
 /// claim back to life for the length of the step. Twenty times the mesh's clock-skew bound.
@@ -500,6 +505,17 @@ impl Retraction {
 impl Held {
     fn live(&self, now_ms: u64) -> bool {
         self.end_local.is_none_or(|e| e > now_ms)
+    }
+
+    /// Its own end has come and a tick has seen it (`bury`): out of every count, it waits only to be
+    /// forgotten (`BlockTable::forget_dead`). Its end is then the first moment there is, so it can be
+    /// live at none; a claim that came in alive ends later than that.
+    fn dead(&self) -> bool {
+        self.end_local == Some(0)
+    }
+
+    fn bury(&mut self) {
+        self.end_local = Some(0);
     }
 }
 
@@ -727,8 +743,11 @@ pub struct BlockTable<B = KernelBlocklist> {
     restore_dropped: Dropped,
     default_envelope: Envelope,
     envelopes: HashMap<u64, Envelope>,
-    /// Claims held per issuer, this node included (ADR-0025); kept with `claims`.
+    /// Claims held per issuer, this node included (ADR-0025); kept with `claims`, less the dead.
     known_by_issuer: HashMap<u64, usize>,
+    /// How many of `claims` are dead (`Held::dead`): still held, at most MAX_TICK_FORGETS of them
+    /// forgotten a tick, sooner where a new claim needs their place (`insert_held`).
+    dead: usize,
     /// Peers' live claims refused for want of room (ADR-0025), per issuer: id -> end on this
     /// table's clock. Not held, not enforced, not persisted. While the issuer has no room here
     /// they count in this node's view of it (`digest_ids_of`): its digest then matches, and a
@@ -865,6 +884,7 @@ impl<B: Blocklist> BlockTable<B> {
             default_envelope: Envelope::unlimited(policy.max),
             envelopes: HashMap::new(),
             known_by_issuer: HashMap::new(),
+            dead: 0,
             refused: HashMap::new(),
             refused_count: 0,
             quorum: Quorum::OFF,
@@ -1839,11 +1859,21 @@ impl<B: Blocklist> BlockTable<B> {
             .entry(held.net)
             .or_default()
             .insert(id.clone());
-        let issuer = held.claim.issuer;
+        let (issuer, dead) = (held.claim.issuer, held.dead());
         if let Some(old) = self.claims.insert(id, held) {
-            self.forget_known(old.claim.issuer);
+            self.uncount(&old);
         }
-        *self.known_by_issuer.entry(issuer).or_insert(0) += 1;
+        if dead {
+            self.dead += 1;
+        } else {
+            *self.known_by_issuer.entry(issuer).or_insert(0) += 1;
+        }
+        // Callers checked the room without the dead (`known`); the map itself keeps its bound too.
+        // Only now: forgotten before it, the last claim on this target would take with it what the
+        // caller noted for the new one (`withheld`).
+        if self.claims.len() > MAX_KNOWN_CLAIMS {
+            self.forget_dead(MAX_TICK_SETTLES);
+        }
     }
 
     /// Stops holding a claim: the one place a held claim leaves `claims` (with its target index
@@ -1855,7 +1885,7 @@ impl<B: Blocklist> BlockTable<B> {
                 self.lease_room.clear();
             }
         }
-        self.forget_known(h.claim.issuer);
+        self.uncount(&h);
         if let Some(set) = self.by_target.get_mut(&h.net) {
             set.remove(id);
             if set.is_empty() {
@@ -1864,6 +1894,32 @@ impl<B: Blocklist> BlockTable<B> {
             }
         }
         Some(h)
+    }
+
+    /// Takes a claim no longer held out of the count it was in.
+    fn uncount(&mut self, h: &Held) {
+        if h.dead() {
+            self.dead = self.dead.saturating_sub(1);
+        } else {
+            self.forget_known(h.claim.issuer);
+        }
+    }
+
+    /// Forgets at most `most` dead claims. Each call that reads the table forgets one at least.
+    fn forget_dead(&mut self, most: usize) {
+        if self.dead == 0 {
+            return;
+        }
+        let dead = self.claims.iter().filter(|(_, h)| h.dead());
+        let ids: Vec<ClaimId> = dead.take(most).map(|(id, _)| id.clone()).collect();
+        for id in &ids {
+            self.forget_held(id);
+        }
+    }
+
+    /// Claims held that have not ended: what the bounds of ADR-0025 count.
+    fn known(&self) -> usize {
+        self.claims.len().saturating_sub(self.dead)
     }
 
     /// Whether the issuer of claim `id` took it back (`issuer` named by the caller: the claim
@@ -1906,13 +1962,10 @@ impl<B: Blocklist> BlockTable<B> {
     /// room stays free), or `issuer` used its share. A refused claim is not held, so its issuer
     /// may resend it once room frees.
     fn no_room_for(&self, issuer: u64) -> Option<&'static str> {
-        if self.claims.len() >= MAX_KNOWN_CLAIMS {
+        if self.known() >= MAX_KNOWN_CLAIMS {
             return Some(TOO_MANY_CLAIMS);
         }
-        let peers_known = self
-            .claims
-            .len()
-            .saturating_sub(self.known_of(self.node_id));
+        let peers_known = self.known().saturating_sub(self.known_of(self.node_id));
         if peers_known >= MAX_KNOWN_CLAIMS - OWN_RESERVE {
             return Some(TOO_MANY_CLAIMS);
         }
@@ -2180,7 +2233,7 @@ impl<B: Blocklist> BlockTable<B> {
                             || r.by_nodes.len() < MAX_RETRACTORS
                     })
                 });
-            if !records_fit || (shortening && self.claims.len() >= MAX_KNOWN_CLAIMS) {
+            if !records_fit || (shortening && self.known() >= MAX_KNOWN_CLAIMS) {
                 return self.retraction_refused(needed, short);
             }
         }
@@ -2451,7 +2504,7 @@ impl<B: Blocklist> BlockTable<B> {
                 });
             }
         }
-        if self.claims.len() >= MAX_KNOWN_CLAIMS {
+        if self.known() >= MAX_KNOWN_CLAIMS {
             return Err(TOO_MANY_CLAIMS);
         }
         if strike_due {
@@ -2510,7 +2563,7 @@ impl<B: Blocklist> BlockTable<B> {
             return Adoption::Refused("claims to be issued by this node");
         }
         let id = claim.id();
-        if self.claims.contains_key(&id) {
+        if self.claims.get(&id).is_some_and(|h| !h.dead()) {
             return Adoption::Known;
         }
         if !self.claim_live(&claim, now_ms) {
@@ -2592,7 +2645,7 @@ impl<B: Blocklist> BlockTable<B> {
         let mut touched = Vec::new();
         for id in ids {
             self.forget_refused(issuer, id);
-            let forget_ms = match self.claims.get(id) {
+            let forget_ms = match self.claims.get(id).filter(|h| !h.dead()) {
                 Some(h) if h.claim.issuer != issuer => continue,
                 Some(h) => {
                     touched.push(h.net);
@@ -2661,7 +2714,8 @@ impl<B: Blocklist> BlockTable<B> {
     fn lift_ids(&mut self, ids: Vec<ClaimId>) -> Lifted {
         let mut out = Lifted::default();
         for id in ids {
-            let Some(h) = self.claims.get(&id) else {
+            // A dead one holds nothing here or anywhere: no record is spent on it.
+            let Some(h) = self.claims.get(&id).filter(|h| !h.dead()) else {
                 continue;
             };
             if h.claim.kind == ClaimKind::Operator {
@@ -2814,38 +2868,41 @@ impl<B: Blocklist> BlockTable<B> {
             !list.is_empty()
         });
         self.support_reasons = reasons;
-        // Claims whose local end came are handled once, not on every later tick (R26-06).
-        for h in self.claims.values_mut() {
-            if !h.ended && h.until_ms.is_some_and(|u| u <= now_ms) {
+        // Claims whose local end came are handled once, not on every later tick (R26-06). A peer's
+        // frees its slot, even while it lives elsewhere. One whose own end came leaves the counts now,
+        // whenever its turn comes to be forgotten.
+        let mut died: HashMap<u64, usize> = HashMap::new();
+        for h in self.claims.values_mut().filter(|h| !h.dead()) {
+            let died_now = !h.live(now_ms);
+            if !died_now && h.until_ms.is_none_or(|u| u > now_ms) {
+                continue;
+            }
+            if !h.ended {
                 h.ended = true;
                 touched.push(h.net);
             }
-        }
-
-        let dead: Vec<ClaimId> = self
-            .claims
-            .iter()
-            .filter(|(_, h)| !h.live(now_ms))
-            .map(|(id, _)| id.clone())
-            .collect();
-        // A peer's claim that ended here frees its slot, even while it lives elsewhere.
-        let ended: Vec<ClaimId> = self
-            .claims
-            .iter()
-            .filter(|(_, h)| h.in_quota && h.until_ms.is_some_and(|u| u <= now_ms))
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in &ended {
-            self.release_slot(id);
-        }
-        for id in dead {
-            self.release_slot(&id);
-            if let Some(h) = self.forget_held(&id) {
-                if h.claim.issuer == self.node_id {
-                    self.dirty = true;
+            if h.in_quota && h.claim.issuer != self.node_id {
+                h.in_quota = false;
+                if let Some(n) = self.active_by_issuer.get_mut(&h.claim.issuer) {
+                    *n = n.saturating_sub(1);
                 }
             }
+            if died_now {
+                h.bury();
+                *died.entry(h.claim.issuer).or_insert(0) += 1;
+            }
         }
+        for (issuer, n) in died {
+            self.dead += n;
+            if issuer == self.node_id {
+                self.dirty = true;
+            }
+            if let Some(known) = self.known_by_issuer.get_mut(&issuer) {
+                *known = known.saturating_sub(n);
+            }
+        }
+        self.known_by_issuer.retain(|_, known| *known > 0);
+        self.forget_dead(MAX_TICK_FORGETS);
         // Waiting claims take freed slots, oldest first.
         let issuers: Vec<u64> = self.waiting.keys().copied().collect();
         for issuer in issuers {
@@ -6447,6 +6504,127 @@ mod tests {
         assert!(t.retry.is_empty() && t.queued.is_empty());
     }
 
+    /// `n` claims of `issuer` that end at `end`, held without their enforcement.
+    fn hold_until(t: &mut BlockTable<FakeLists>, issuer: u64, n: usize, end: u64) {
+        for i in 0..n {
+            let net = std::net::Ipv4Addr::from(0x0a00_0000u32 + i as u32).to_string();
+            let held = Held {
+                claim: peer_claim(issuer, &net, T0),
+                net: ip(&net),
+                until_ms: Some(end),
+                end_local: Some(end),
+                allowed: true,
+                in_quota: issuer == t.node_id,
+                ended: false,
+            };
+            t.insert_held(format!("{issuer}-{end}-{i}"), held);
+        }
+    }
+
+    /// A claim whose end a tick has seen, its turn to be forgotten not come.
+    fn leave_dead(t: &mut BlockTable<FakeLists>, id: &ClaimId) {
+        let mut h = t.forget_held(id).unwrap();
+        h.bury();
+        t.insert_held(id.clone(), h);
+    }
+
+    /// Every claim a node can know ends at once: no tick forgets more than its part, and from the
+    /// first on none of them counts, so this node and its peers have all their room back.
+    #[test]
+    fn claims_that_end_together_are_forgotten_over_ticks_and_leave_their_room_at_once() {
+        let mut t = table(1, 64);
+        hold_until(&mut t, 1, OWN_RESERVE, T0 + 60 * S);
+        hold_until(&mut t, 2, MAX_KNOWN_CLAIMS - OWN_RESERVE, T0 + 60 * S);
+        assert_eq!(t.known(), MAX_KNOWN_CLAIMS);
+        assert_eq!(t.no_room_for(2), Some(TOO_MANY_CLAIMS));
+        t.take_persisted(T0);
+        let ticks = MAX_KNOWN_CLAIMS / MAX_TICK_FORGETS;
+        for done in 1..=ticks {
+            t.tick(T0 + (59 + done as u64) * S);
+            let left = MAX_KNOWN_CLAIMS - done * MAX_TICK_FORGETS;
+            assert_eq!((t.claims.len(), t.dead, t.known()), (left, left, 0));
+            assert!(t.known_by_issuer.is_empty() && t.no_room_for(2).is_none());
+            assert_eq!(t.dirty(), done == 1, "the state changes when they end");
+            t.take_persisted(T0 + 60 * S);
+        }
+        assert!(t.by_target.is_empty());
+    }
+
+    /// A table whose memory ended claims still fill takes new ones as if they were gone: they make
+    /// the place, a tick's part at a time, and the table stays within MAX_KNOWN_CLAIMS.
+    #[test]
+    fn a_table_full_of_ended_claims_takes_new_ones_at_once_within_its_bound() {
+        let mut t = table(1, 64);
+        hold_until(&mut t, 2, MAX_KNOWN_CLAIMS, T0 + 60 * S);
+        let now = T0 + 60 * S;
+        t.tick(now);
+        hold_until(&mut t, 3, MAX_TICK_FORGETS - 1, T0 + 600 * S);
+        assert_eq!(t.claims.len(), MAX_KNOWN_CLAIMS - 1);
+        for (id, ttl) in [("a", 60), ("b", 600)] {
+            signal(&mut t, "ids", id, "203.0.113.70", now, Some(ttl)).unwrap();
+            let len = if id == "a" {
+                MAX_KNOWN_CLAIMS
+            } else {
+                // Its first claim is taken back for the longer one, after the table made room.
+                MAX_KNOWN_CLAIMS - MAX_TICK_SETTLES
+            };
+            assert_eq!(t.claims.len(), len);
+        }
+        assert_eq!(
+            t.adopt(peer_claim(2, "203.0.113.71", T0), true, now),
+            Adoption::Enforced
+        );
+        // A shorter claim needs a place beside the one it replaces.
+        hold_until(&mut t, 4, MAX_TICK_SETTLES - 1, T0 + 600 * S);
+        assert_eq!(t.claims.len(), MAX_KNOWN_CLAIMS);
+        let out = t.retract_detection("ids", "b", ip("203.0.113.70"), now + S);
+        assert!(
+            matches!(
+                &out,
+                DetectorRetraction::Lifted {
+                    reissued: Some(_),
+                    ..
+                }
+            ),
+            "{out:?}"
+        );
+        assert!(t.is_blocked(ip("203.0.113.70")), "the shorter reason holds");
+        assert!(t.claims.len() < MAX_KNOWN_CLAIMS);
+    }
+
+    /// An ended claim waiting to be forgotten is answered as one already forgotten.
+    #[test]
+    fn an_ended_claim_still_held_is_answered_as_a_forgotten_one() {
+        let mut t = table(1, 64);
+        let mut c = peer_claim(2, "203.0.113.72", T0);
+        c.expires_ms = Some(T0 + 60 * S);
+        assert_eq!(t.adopt(c.clone(), true, T0), Adoption::Enforced);
+        leave_dead(&mut t, &c.id());
+        assert_eq!((t.dead, t.known(), t.known_of(2)), (1, 0, 0));
+        let now = T0 + 61 * S;
+        t.settle(vec![ip("203.0.113.72")], now);
+        // No operator's flush spends a record on it.
+        assert_eq!(t.flush_all(now).1, Lifted::default());
+        assert!(t.retractions.is_empty());
+        assert_eq!(
+            t.adopt(c.clone(), true, now),
+            Adoption::Refused("expired"),
+            "not known"
+        );
+        // The wall clock steps back to before its end: held and enforced again.
+        t.set_clock_offset(-(60 * S as i64));
+        assert_eq!(t.adopt(c.clone(), true, now), Adoption::Enforced);
+        assert_eq!((t.dead, t.known(), t.known_of(2)), (0, 1, 1));
+        // Its issuer's retraction is remembered as long as that of a claim never seen.
+        leave_dead(&mut t, &c.id());
+        t.retract(2, &[c.id()], now);
+        assert_eq!(
+            t.retractions.get(&c.id()).unwrap().forget_ms,
+            Some(now + ms(POLICY.max))
+        );
+        assert_eq!((t.claims.len(), t.dead), (0, 0));
+    }
+
     #[test]
     fn a_capped_peer_claim_gets_no_new_lease_after_a_restart() {
         // R26-07: the review replayed the same never-expiring claim after a restart and it was
@@ -8876,6 +9054,39 @@ mod source_mode_tests {
         }
         assert!(sm_reasons(&t, target).contains(&(false, 0)));
         assert!(!sm_reasons(&t, target).contains(&(false, 1)));
+    }
+
+    /// The room a new claim needs may be that of an ended one on its own target. What was noted for
+    /// the new claim stays: one only an observing source holds is not offered to the mesh.
+    #[test]
+    fn room_made_on_the_same_target_does_not_offer_an_observed_claim() {
+        let mut t = sm_moded();
+        let target = "203.0.113.9";
+        sm_signal(&mut t, "ids", Some("1"), target, SM_T0, 60);
+        let first = t.claims.keys().next().unwrap().clone();
+        let other = t.claims.values().next().unwrap().claim.clone();
+        for i in 1..MAX_KNOWN_CLAIMS {
+            let held = Held {
+                claim: other.clone(),
+                net: sm_net("203.0.113.10"),
+                until_ms: None,
+                end_local: None,
+                allowed: true,
+                in_quota: true,
+                ended: false,
+            };
+            t.insert_held(format!("live-{i}"), held);
+        }
+        // A tick has seen its end; its turn to be forgotten has not come.
+        let mut ended = t.forget_held(&first).unwrap();
+        ended.bury();
+        t.insert_held(first.clone(), ended);
+        let now = SM_T0 + 61 * SM_S;
+        sm_signal(&mut t, "ids", Some("2"), target, now, 60);
+        assert_eq!((t.claims.len(), t.dead), (MAX_KNOWN_CLAIMS, 0));
+        assert!(!t.claims.contains_key(&first));
+        assert_eq!(sm_observing(&t, target), Some(true));
+        assert!(!t.offers_own(sm_net(target), now));
     }
 
     #[test]
