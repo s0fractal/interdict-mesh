@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import tracemalloc
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -111,6 +112,57 @@ class LoadObserverTest(unittest.TestCase):
             outside.write_text("t_s,rss_kb,interdict_tick_seconds,interdict_blocks_pending\n0.0,10000,0.001,0\n")
             with self.assertRaises(ValueError):
                 MOD.replay_csv(outside, MOD.LoadConfig(), allowed_roots=(ROOT,))
+
+    def test_a_replay_holds_no_more_for_a_longer_input(self):
+        """Codex's reproducer (interdict-mesh#147): every burst and recovery was kept, and the counters read whole."""
+        head = "t_s,rss_kb,interdict_tick_seconds,interdict_blocks_pending\n"
+
+        def replay(td, cycles):
+            s, c = Path(td) / f"s{cycles}.csv", Path(td) / f"c{cycles}.csv"
+            with s.open("w") as fs, c.open("w") as fc:
+                fs.write(head)
+                fc.write("t_s,dropped_urgent\n")
+                for n in range(4 * cycles):
+                    fs.write(f"{n},1000,{'0.100001' if n % 4 == 0 else '0.001'},0\n")
+                    fc.write(f"{n},0\n")
+            tracemalloc.start()
+            try:
+                rep = MOD.replay_csv(s, MOD.LoadConfig(), c)
+                return rep, tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+
+        with tempfile.TemporaryDirectory() as td:
+            replay(td, 10)                       # what the first replay imports and caches is not the replay's
+            short, small = replay(td, 1_000)
+            long, big = replay(td, 5_000)
+        self.assertEqual((long["samples"], long["recoveries"], long["final_regime"]), (20_000, 5_000, "CALM"))
+        self.assertEqual((short["transitions_total"], long["transitions_total"]), (2_000, 10_000))
+        self.assertEqual(len(long["transitions"]), MOD.MAX_TRANSITIONS)
+        self.assertEqual(long["transitions"], short["transitions"])
+        self.assertEqual(long["transitions"][0], {"sample": 1, "from": "CALM", "to": "BUDGET_EXCEEDED"})
+        self.assertLess(big, small + 16 * 1024, (small, big))
+
+    def test_a_replay_refuses_what_it_cannot_hold(self):
+        head = b"t_s,rss_kb,interdict_tick_seconds,interdict_blocks_pending\n"
+        with tempfile.TemporaryDirectory() as td:
+            s, c = Path(td) / "s.csv", Path(td) / "c.csv"
+            for bad, why in (
+                (b"0,1,0.001," + b"0" * MOD.MAX_LINE_BYTES + b"\n", "Line longer"),
+                (b'0,1,0.001,"0\n0"\n', "Not one CSV row"),
+                (b"0,1,1e999999,0\n", "out of range"),
+                (b"0,NaN,0.001,0\n", "out of range"),
+                (b"0,18446744073709551616,0.001,0\n", "out of range"),
+            ):
+                s.write_bytes(head + bad)
+                with self.assertRaisesRegex(ValueError, why):
+                    MOD.replay_csv(s, MOD.LoadConfig())
+            self.assertEqual(MOD._dec_int("-1e999999"), 0)
+            s.write_bytes(head + b"0,18446744073709551615,0.001,0\n9,1,0.001,0\n")
+            self.assertEqual(MOD.replay_csv(s, MOD.LoadConfig())["peak_rss_kb"], MOD.MAX_VALUE)
+            c.write_text("t_s,dropped_urgent\n2,1\n1,0\n")
+            with self.assertRaisesRegex(ValueError, "order of time"):
+                MOD.replay_csv(s, MOD.LoadConfig(), c)
 
 
 if __name__ == "__main__":
