@@ -1,0 +1,40 @@
+{
+ "filled_in_s": 18.1,
+ "stopped_for_s": 28.1,
+ "before": {
+  "active": 65536.0,
+  "pending": 196608.0,
+  "backlog": 0.0,
+  "removed": 3185.0,
+  "tick_s": 0.009596,
+  "tick_max_s": 0.230826
+ },
+ "after": {
+  "active": 65536.0,
+  "pending": 127288.0,
+  "backlog": 0.0,
+  "removed": 70481.0,
+  "tick_s": 0.084402,
+  "tick_max_s": 0.365669
+ },
+ "longest_tick_before": {
+  "interdict_tick_longest_part_seconds{part=\"lock\"}": 0.008258,
+  "interdict_tick_longest_part_seconds{part=\"table\"}": 0.008162,
+  "interdict_tick_longest_part_seconds{part=\"kernel\"}": 0.000191,
+  "interdict_tick_longest_part_seconds{part=\"gauges\"}": 0.000416,
+  "interdict_tick_longest_part_seconds{part=\"events\"}": 1.5e-05,
+  "interdict_tick_longest_part_seconds{part=\"state\"}": 0.076718,
+  "interdict_tick_longest_part_seconds{part=\"digest\"}": 0.137029,
+  "interdict_tick_longest_part_seconds{part=\"rest\"}": 3.7e-05
+ },
+ "longest_tick_after": {
+  "interdict_tick_longest_part_seconds{part=\"lock\"}": 0.125336,
+  "interdict_tick_longest_part_seconds{part=\"table\"}": 0.164253,
+  "interdict_tick_longest_part_seconds{part=\"kernel\"}": 0.006993,
+  "interdict_tick_longest_part_seconds{part=\"gauges\"}": 0.000419,
+  "interdict_tick_longest_part_seconds{part=\"events\"}": 0.004437,
+  "interdict_tick_longest_part_seconds{part=\"state\"}": 0.063834,
+  "interdict_tick_longest_part_seconds{part=\"digest\"}": 1.2e-05,
+  "interdict_tick_longest_part_seconds{part=\"rest\"}": 0.000385
+ }
+}

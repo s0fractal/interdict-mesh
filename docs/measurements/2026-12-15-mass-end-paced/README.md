@@ -29,6 +29,10 @@ S7, 0.5 s) and `d657aaaf744a` (lease records at their bound in a running node).
   lines for its 268 245 refused detections and 20 MB in all, nearly all of it blocks put in force; the
   share-full line came after r8 and has only its unit test.
 
+- **65 536 enforced blocks that end in one tick** (2026-12-20, below): that tick took 0.632 s, over S7, about
+  0.25 s of it waiting for the table's lock. The tick now asks for the lock twice instead of five times and leaves the digest to a
+  later tick when it is already long: 0.366 s.
+
 ## Method
 
 `run-mesh.sh` of 2026-12-04, two nodes on one host, 1 800 s each, with `gauges.py` beside it
@@ -76,7 +80,7 @@ The sort needs no lock, so the writer does it (`Persisted::sort`). `measure_memo
 
 The writer runs off the lock, so the kept form costs CPU, not ticks; its file is the same byte for byte.
 
-## Every block of a full table ended in one tick (r9 to r11, 2026-12-20)
+## Every block of a full table ended in one tick (r9 to r12, 2026-12-20)
 
 r6 and r7 counted targets due, not blocks the kernel enforced, and split the tick by a profile that was
 not kept. Codex's challenge of G1's closing `c55052de7687` asked for both: the enforced claims that
@@ -98,26 +102,66 @@ sudo python3 docs/measurements/2026-12-15-mass-end-paced/pause-past-end.py OUT2 
 python3 docs/measurements/2026-12-15-mass-end-paced/ticks.py                         # the table below
 ```
 
-| | r9 | r10 | r11 |
-|---|---|---|---|
-@@ROWS@@
+| A | r9 | r10 | r11 | r12 |
+|---|---|---|---|---|
+| enforced, and targets waiting, before | 65 536, 196 608 | 65 536, 196 608 | 65 536, 196 608 | 65 536, 196 608 |
+| enforced blocks removed until the backlog was empty | 65 572 | 65 524 | 65 564 | 65 568 |
+| longest tick of the run: the mass end | **0.632 s** | 0.445 s | 0.455 s | **0.366 s** |
+| of it: waiting for the lock | not told apart | 127 ms | 136 ms | 125 ms |
+| the table | 143 ms | 150 ms | 148 ms | 164 ms |
+| the kernel | 6 ms | 7 ms | 4 ms | 7 ms |
+| events | 10 ms | 7 ms | 12 ms | 4 ms |
+| the state's copy | 206 ms, waiting included | 61 ms | 58 ms | 64 ms |
+| the digest | 128 ms, waiting included | 94 ms | 95 ms | 0 |
+| gauges and the rest | 139 ms, waiting included | 1 ms | 1 ms | 1 ms |
+| longest tick before the mass end | 0.225 s | 0.307 s | 0.226 s | 0.231 s |
+| longest copy of the state in the run | 0.124 s | 0.168 s | 0.147 s | 0.125 s |
+| B's longest tick | 0.063 s | 0.052 s | 0.084 s | 0.074 s |
 
-- **r9 passed S7: 0.632 s.** The kernel was not the cause: 4 096 removals took 6 ms. A third of the tick was waiting. The
+One tick finds all these ends; it removes 4 096 of the entries (`MAX_TICK_SETTLES`) and queues the rest for the next ones.
+
+- **r9 passed S7: 0.632 s.** The kernel was not the cause: 4 096 removals took 6 ms. About 0.25 s was waiting
+  (the same parts in r10 and r11, where the wait is told apart, are that much shorter). The
   table's lock is fair, and the tick asked for it five times (the table, the state, the digest, the
   gauges twice), each time behind everyone who had asked meanwhile: the "rest" took 139 ms instead of 10, and the state's
-  part 206 ms for a copy that took 124 ms at most.
+  part 206 ms where no copy of the run took more than 124.
 - **r10 asks for it twice.** The gauges are read under the first lock, the copy and the digest are made
   under the second. The rest took 0.5 ms and the tick 0.445 s. The margin was luck: the copy took 61 ms in that
   tick and 163 ms in another of the same run, and with that one the tick would have passed S7.
-- **r11 also leaves the digest out of a tick that is already long** (`NC-DIGEST-PUT-OFF`, 0.25 s), for at most one
-  more interval. @@R11@@
+- **r11 was to leave the digest out of a tick that is already long** (`NC-DIGEST-PUT-OFF`, 0.25 s), for at most
+  one more interval of 15 s. It did not: A had been stopped for 28 s, so that interval was over by the first tick.
+- **r12 counts ticks instead of time,** at most 15 in a row. The digest went with a later tick, and the mass end took
+  0.366 s. With the longest copy of the state seen in these runs (0.168 s) in place of that tick's 0.064 it would be 0.47 s.
 - **The pause makes the node catch up:** the ticks it missed run one after another, so the backlog of 16 to 20
   ticks was gone in two seconds. Without a pause it is one such tick a second, as in r6 and r7.
-- **The freed table fills slowly.** With about 130 000 live claims waiting, it took 20 s to be full
-  again, and most of that came from the drivers' new signals: the tick itself retries 256 waiting targets
-  a second (`MAX_RETRIES_PER_TICK`). Not changed here.
+- **The freed table filled again in about 20 s, and mostly with the drivers' new signals.** The next section
+  has the same without them.
 
-Builds: r9 `b51c6f23b654`, r10 `e3199b7cab32`, r11 `5a37c2d90f3b`. Host as before; nothing else ran in the VM.
+Builds: r9 `b51c6f23b654`, r10 `e3199b7cab32`, r11 `5a37c2d90f3b`, r12 `69d7fce8dc39`. Host as before; nothing else
+ran in the VM. r12 kept its files in memory (`/dev/shm`), the VM's disk being full: the tick never waits for the
+disk, but the state's writer was done sooner than it would be. r12's `counters.csv` is missing, a fault of the sampler
+corrected since.
+
+## A freed table does not take in what waits for it (r13, open)
+
+In r13 both drivers fill both tables and then say nothing more; every claim lasts 300 s.
+
+```
+sudo env CLAIM_TTL=300 docs/measurements/2026-12-04-mesh-share-and-reasons/run-mesh.sh target/release/orchestrator OUT 340 16 still still
+```
+
+| B, seconds into the run | 300 | 320 | 340 | 360 | 372 | 376 | 380 | 384 |
+|---|---|---|---|---|---|---|---|---|
+| blocks in force, of 65 536 | 65 536 | 32 650 | 21 427 | 22 754 | **0** | **0** | **0** | **0** |
+| targets waiting for room | 147 456 | 142 654 | 115 696 | 72 617 | 52 693 | 36 309 | 19 925 | 11 095 |
+| of them at most this many ended, their turn not come (the backlog) | 0 | 48 510 | 51 060 | 44 285 | 17 597 | 9 214 | 830 | 0 |
+
+From 300 s on the claims end in the order they came. The room they leave is given to a waiting target only when the
+tick retries it, 256 a second (`MAX_RETRIES_PER_TICK`), a bound meant for a map that refuses, and those that have waited longest
+are the next to end. So from 370 to 390 s B enforced nothing while 39 095, falling to 1 095, of its targets were live and
+waiting and the table was empty; A, likewise, was down to 10 373 blocks
+at 380 s with 8 726 waiting. Not fixed here: it changes what a tick does, so the mass end has to be measured again with
+it. r13's build is `bc3594024716` (r12's code), its files in memory.
 
 ## Not covered
 
@@ -132,5 +176,5 @@ Builds: r9 `b51c6f23b654`, r10 `e3199b7cab32`, r11 `5a37c2d90f3b`. Host as befor
 
 ## Files
 
-`rN-gauges.csv`, r9 to r11 with `rN/pause-marks.json` and `rN/pause-after.csv`, and per run what earlier measurements keep (`final-metrics.txt`, `state-summary.json`,
+`rN-gauges.csv`, r13 without state summaries, r9 to r12 with `rN/pause-marks.json` and `rN/pause-after.csv`, and per run what earlier measurements keep (`final-metrics.txt`, `state-summary.json`,
 `driven/`, `sampled/`, `counters.csv`). The profiles, node logs, event logs and state files were not kept.
