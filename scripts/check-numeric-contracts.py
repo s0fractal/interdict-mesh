@@ -229,13 +229,30 @@ def strip_cfg_test_items(code: str) -> str:
     return "".join(out)
 
 
-Declared = dict[tuple[str, str], str]  # (rel_path, name) -> the number as declared; all, if several
+class Declared(dict):
+    """(rel_path, name) -> the number as declared; all of them, if the file declares the name again, which `again` holds."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.again: set[tuple[str, str]] = set()
 
 
 def _declare(target: Declared, key: tuple[str, str], text: str) -> None:
-    """Each declaration of one name in a file counts: `impl A { const N } impl B { const N }`."""
+    """Each declaration of one name in a file counts: `impl A { const N } impl B { const N }`. An exemption holds the value of
+    every one; a contract speaks for one (`_sole`)."""
     text = " ".join(text.split())
-    target[key] = f"{target[key]}; {text}" if key in target else text
+    if key in target:
+        target.again.add(key)
+        text = f"{target[key]}; {text}"
+    target[key] = text
+
+
+def _sole(declared: Declared, key: tuple[str, str], cid: str, problems: list[str]) -> None:
+    """A contract is of one declaration. A second of the same name in the file, in another module, type, function or cfg,
+    would stand as contracted with a value nobody looked at (Codex on 391cdf5c9d14)."""
+    if key in declared.again:
+        problems.append(f"{cid}: {key[0]} declares {key[1]} more than once ({declared[key]}), and a contract is of one of them: "
+                        "give the others names of their own")
 
 
 def _until(code: str, i: int, stops: str, angles: bool) -> int:
@@ -286,8 +303,8 @@ def discover_constants(root: pathlib.Path, problems: list[str]) -> tuple[Declare
              for base in SCAN_ROOTS for path in sorted((root / base).rglob("*.rs"))}
     sources = {rel: strip_comments_and_strings(text) for rel, text in texts.items()}
     test_files = _test_files(sources)
-    non_test: Declared = {}
-    all_consts: Declared = {}
+    non_test = Declared()
+    all_consts = Declared()
     for rel, code in sources.items():
         if rel in test_files:
             continue
@@ -334,7 +351,7 @@ def discover_flags(root: pathlib.Path, test_files: set[str], problems: list[str]
     The type decides, not the default, so a flag without one (`--peer-max-ttl`) is found too. What
     this cannot read is a problem, not a flag nobody looked at.
     """
-    flags: Declared = {}
+    flags = Declared()
     for path in sorted((root / "orchestrator/src").rglob("*.rs")):
         rel = path.relative_to(root).as_posix()
         if rel in test_files:
@@ -420,7 +437,10 @@ def discover_settings(root: pathlib.Path, test_files: set[str], problems: list[s
             if "Deserialize" not in traits or "Serialize" in traits:
                 continue
             where = f"{rel}:{code.count(chr(10), 0, m.start()) + 1}"
-            settings.update((rel, name) for name in _read_numbers(code, m.start(), where, aliases, problems))
+            for name in _read_numbers(code, m.start(), where, aliases, problems):
+                if (rel, name) in settings:
+                    problems.append(f"{where}: a second {name} in this file; give its type a name of its own")
+                settings.add((rel, name))
     return settings
 
 
@@ -492,6 +512,7 @@ def _resolve_contracts(root: pathlib.Path, nc_entries: list[tuple[str, str]],
             problems.append(f"duplicate nc! mapping for {target[0]}:{target[1]} ({contracted[target]} and {cid})")
         else:
             contracted[target] = cid
+            _sole(all_consts, target, f"nc! {cid}", problems)
     return contracted
 
 
@@ -591,6 +612,7 @@ def check_repository(root: pathlib.Path) -> tuple[list[str], str]:
         elif key in contracted_flags:
             problems.append(f"duplicate flag! mapping for {flag} ({contracted_flags[key]} and {cid})")
         contracted_flags[key] = cid
+        _sole(flags, key, f"flag! {cid}", problems)
     exempted_flags = _validate_exemptions(ex_doc, "flag_exemptions", "flag", flags, contracted_flags, problems)
 
     settings = discover_settings(root, test_files, problems)
