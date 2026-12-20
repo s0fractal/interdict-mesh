@@ -2937,6 +2937,15 @@ impl<B: Blocklist> BlockTable<B> {
                 self.queued.remove(&net);
                 continue;
             }
+            // Its claims ended and the pacer has yet to settle it: no work for the kernel, and not
+            // counted. A thousand such a tick left a full table short for 5 s (run r17).
+            if self.settle_pacer.holds(&net)
+                && !self.applied.contains(&net)
+                && !self.wanted(&net, now_ms)
+            {
+                self.queued.remove(&net);
+                continue;
+            }
             tried += 1;
             if lifted.len() >= MAX_OUTCOMES && self.applied.contains(&net) {
                 self.retry.push_back(net); // a removal, with no room for its outcome this tick
@@ -6404,6 +6413,34 @@ mod tests {
             .filter(|i| live(*i) && t.is_blocked(ip(&at(*i))))
             .count();
         assert_eq!((lives, t.pending()), (FULL, 0));
+    }
+
+    /// Waiting claims that end in the tick that frees the table, more than the pacer settles in it,
+    /// take none of its tries either: the live ones behind them fill the table at once.
+    #[test]
+    fn claims_that_end_while_they_wait_leave_the_freed_room_to_the_live_ones() {
+        const FULL: usize = MAX_TICK_SETTLES;
+        let mut t = table(1, FULL);
+        let at = |i: usize| format!("10.{}.{}.{}", i >> 16, (i >> 8) & 255, i & 255);
+        // In force, then three ticks' worth that wait, all ending together; then as many live ones.
+        for i in 0..5 * FULL {
+            let ttl = if i < 4 * FULL { 60 } else { 600 };
+            let _ = signal(&mut t, "ids", &format!("e{i}"), &at(i), T0, Some(ttl));
+        }
+        assert_eq!((t.active(), t.pending()), (FULL, 4 * FULL));
+        t.tick(T0 + 61 * S);
+        let live = |t: &BlockTable<FakeLists>| {
+            (4 * FULL..5 * FULL)
+                .filter(|i| t.is_blocked(ip(&at(*i))))
+                .count()
+        };
+        assert_eq!((live(&t), t.active()), (FULL, FULL));
+        assert_eq!(t.pending(), 3 * FULL, "the pacer has yet to settle them");
+        for s in 62..65 {
+            t.tick(T0 + s * S);
+        }
+        assert_eq!((live(&t), t.pending()), (FULL, 0));
+        assert!(t.retry.is_empty() && t.queued.is_empty());
     }
 
     #[test]

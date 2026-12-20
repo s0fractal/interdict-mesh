@@ -61,6 +61,11 @@ impl<T: Eq + Hash + Clone> SettlePacer<T> {
         self.queued.remove(item)
     }
 
+    /// Whether `item` still waits here to be settled.
+    pub fn holds(&self, item: &T) -> bool {
+        self.queued.contains(item)
+    }
+
     /// Drain up to `budget` live (still-queued) targets in FIFO order.
     pub fn drain_budget(&mut self, budget: usize) -> Vec<T> {
         if budget == 0 {
@@ -137,7 +142,9 @@ mod tests {
     fn mark_settled_skips_urgently_handled_items_without_wasting_budget() {
         let mut p = SettlePacer::new();
         p.enqueue_sorted(vec![1u32, 2, 3, 4, 5]);
+        assert!(p.holds(&2));
         assert!(p.mark_settled(&2));
+        assert!(!p.holds(&2) && p.holds(&3));
         assert!(p.mark_settled(&4));
         assert!(!p.mark_settled(&2));
         assert_eq!(p.len(), 3);
