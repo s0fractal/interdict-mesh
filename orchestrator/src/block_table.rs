@@ -2923,9 +2923,11 @@ impl<B: Blocklist> BlockTable<B> {
         // to take in what waits for it: at 256 a tick whatever came of them, a node whose table had
         // emptied enforced nothing while thousands of its live claims waited (run r13 of
         // 2026-12-15-mass-end-paced). A removal waits for room for its outcome.
-        let (mut tried, mut failed, mut left) = (0usize, 0usize, self.retry.len());
-        while left > 0 && tried < MAX_TICK_SETTLES && failed < MAX_RETRIES_PER_TICK {
-            left -= 1;
+        let (mut tried, mut failed) = (0usize, 0usize);
+        for _ in 0..self.retry.len() {
+            if tried >= MAX_TICK_SETTLES || failed >= MAX_RETRIES_PER_TICK {
+                break;
+            }
             let Some(net) = self.retry.pop_front() else {
                 break;
             };
@@ -3737,6 +3739,52 @@ mod tests {
             (OWN_RESERVE, MAX_PEER_RETRACTIONS)
         );
         assert_eq!(t.retractions_refused_below_reserve(), 0);
+    }
+
+    /// Retractions of one id from several nodes share a record: each sender once, at most
+    /// MAX_RETRACTORS of them, kept to the latest end named, and for good once one had no end.
+    #[test]
+    fn retractions_of_one_id_merge_into_one_record() {
+        let mut t = table(1, 64);
+        let id = "never-seen".to_string();
+        let ids = [id.clone()];
+        let max = ms(t.policy.max);
+        t.retract(2, &ids, T0);
+        t.retract(2, &ids, T0 + 5 * S);
+        assert_eq!(t.retractions[&id].by_nodes, vec![2], "a sender counts once");
+        assert_eq!(t.retractions[&id].forget_ms, Some(T0 + 5 * S + max));
+        t.retract(2, &ids, T0 + S);
+        assert_eq!(
+            t.retractions[&id].forget_ms,
+            Some(T0 + 5 * S + max),
+            "the later end is kept"
+        );
+        for node in 3..10 {
+            t.retract(node, &ids, T0);
+        }
+        assert_eq!(t.retractions[&id].by_nodes, vec![2, 3, 4, 5]);
+        assert_eq!(MAX_RETRACTORS, 4);
+        t.retractions.get_mut(&id).unwrap().forget_ms = None;
+        t.retract(2, &ids, T0 + 9 * S);
+        assert_eq!(t.retractions[&id].forget_ms, None, "kept for good");
+    }
+
+    /// An operator's lift of a peer's claim is this node's own record, but not a retraction in
+    /// this node's name: only its own detector's claims are taken back for the mesh.
+    #[test]
+    fn a_lifted_peer_claim_is_not_retracted_in_this_nodes_name() {
+        let mut t = table(1, 64);
+        let peers = peer_claim(2, "203.0.113.9", T0);
+        t.adopt(peers.clone(), true, T0);
+        signal(&mut t, "crowdsec", "17", "203.0.113.10", T0, None).unwrap();
+        let of_peer = t.lift(ip("203.0.113.9"), T0 + S).unwrap();
+        assert!(of_peer.retracted.is_empty());
+        let r = &t.retractions[&peers.id()];
+        assert_eq!((r.operator, r.by_nodes.as_slice()), (true, &[][..]));
+        let own = t.lift(ip("203.0.113.10"), T0 + S).unwrap();
+        assert_eq!(own.retracted.len(), 1);
+        let r = &t.retractions[&own.retracted[0]];
+        assert_eq!((r.operator, r.by_nodes.as_slice()), (true, &[1][..]));
     }
 
     /// A refusal while this node's own records still fit its reserve is counted: the records of
