@@ -47,6 +47,8 @@ pub struct Snapshot {
     pub peer_retraction_overflow: [u64; crate::block_table::PEER_RETRACTION_OVERFLOW.len()],
     /// Retained retraction records partitioned by whether this node participates (`own` vs `peer`).
     pub retraction_records_own: usize,
+    /// Own retractions refused for want of a record below `OWN_RESERVE` own records: none expected.
+    pub retractions_refused_below_reserve: u64,
     pub retraction_records_peer: usize,
     /// Retained claim lease records (`lease_ends`).
     pub lease_records: usize,
@@ -493,6 +495,17 @@ fn render_at(s: &Snapshot, now: Instant) -> String {
             label, n
         );
     }
+    family(
+        &mut out,
+        "interdict_own_retractions_refused_below_reserve_total",
+        "counter",
+        "This node's own retractions refused for want of a record while its own records still fitted their reserve (OWN_RESERVE). Expected 0: anything else says a peer holds room kept for this node.",
+    );
+    let _ = writeln!(
+        out,
+        "interdict_own_retractions_refused_below_reserve_total {}",
+        s.retractions_refused_below_reserve
+    );
     family(
         &mut out,
         "interdict_mesh_retraction_records",
@@ -1230,6 +1243,7 @@ mod tests {
         snap.observed_by_reason[drop_reason::SLOW_PATH_LPM_HIT as usize] = 4;
         snap.observe_only = true;
         snap.retraction_records_own = 7;
+        snap.retractions_refused_below_reserve = 3;
         snap.retraction_records_peer = 11;
         snap.lease_records = 13;
         snap.settle_backlog = 17;
@@ -1266,6 +1280,7 @@ mod tests {
         assert!(text.contains("interdict_blocks_capacity 65536\n"));
         assert!(text.contains("interdict_p2p_active_peers 1\n"));
         assert!(text.contains("interdict_mesh_retraction_records{scope=\"own\"} 7\n"));
+        assert!(text.contains("interdict_own_retractions_refused_below_reserve_total 3\n"));
         assert!(text.contains("interdict_mesh_retraction_records{scope=\"peer\"} 11\n"));
         assert!(text.contains("interdict_mesh_lease_records 13\n"));
         assert!(text.contains("interdict_mesh_settle_backlog 17\n"));

@@ -489,6 +489,13 @@ struct Retraction {
     forget_ms: Option<u64>,
 }
 
+impl Retraction {
+    /// This node's own record: its operator or the node itself took the claim back.
+    fn own(&self, node_id: u64) -> bool {
+        self.operator || self.by_nodes.contains(&node_id)
+    }
+}
+
 impl Held {
     fn live(&self, now_ms: u64) -> bool {
         self.end_local.is_none_or(|e| e > now_ms)
@@ -705,6 +712,11 @@ pub struct BlockTable<B = KernelBlocklist> {
     /// A peer's retractions that found no room for their record (`MAX_PEER_RETRACTIONS`), in
     /// `PEER_RETRACTION_OVERFLOW` order: a held claim lifted without one, an id not held dropped.
     peer_retraction_overflow: [u64; PEER_RETRACTION_OVERFLOW.len()],
+    /// How many of `retractions` are this node's own ([`Retraction::own`]), kept as they change.
+    own_records: usize,
+    /// Own retractions refused for want of a record while this node's own records still fitted
+    /// `OWN_RESERVE`: room a peer took. None is expected (`MAX_PEER_RETRACTIONS`).
+    refused_below_reserve: u64,
     dirty: bool,
     /// `--source-modes-file` and `--source-mode`'s list, for `RELOAD_SOURCE_MODES` (ADR-0037).
     modes_config: Option<crate::source_modes::Config>,
@@ -842,6 +854,8 @@ impl<B: Blocklist> BlockTable<B> {
             support_reasons: 0,
             retraction_counts: [0; RETRACTION_RESULTS.len()],
             peer_retraction_overflow: [0; PEER_RETRACTION_OVERFLOW.len()],
+            own_records: 0,
+            refused_below_reserve: 0,
             dirty: false,
             modes_config: None,
             restore_dropped: Dropped::default(),
@@ -1152,11 +1166,13 @@ impl<B: Blocklist> BlockTable<B> {
             }
             let mut kept = None;
             for (id, claim_end) in own {
-                let r = self.retractions.entry(id.clone()).or_default();
-                if !r.by_nodes.contains(&self.node_id) {
-                    r.by_nodes.push(self.node_id);
-                }
-                r.forget_ms = claim_end;
+                let node = self.node_id;
+                self.record_retraction(&id, |r| {
+                    if !r.by_nodes.contains(&node) {
+                        r.by_nodes.push(node);
+                    }
+                    r.forget_ms = claim_end;
+                });
                 let held = self.forget_held(&id);
                 if claim_end == end {
                     kept = held.or(kept);
@@ -2139,7 +2155,8 @@ impl<B: Blocklist> BlockTable<B> {
                 .iter()
                 .filter(|(id, _)| !self.retractions.contains_key(id))
                 .count();
-            let records_fit = needed <= MAX_KNOWN_CLAIMS.saturating_sub(self.retractions.len())
+            let short = needed > MAX_KNOWN_CLAIMS.saturating_sub(self.retractions.len());
+            let records_fit = !short
                 && own.iter().all(|(id, _)| {
                     self.retractions.get(id).is_none_or(|r| {
                         r.operator
@@ -2148,7 +2165,7 @@ impl<B: Blocklist> BlockTable<B> {
                     })
                 });
             if !records_fit || (shortening && self.claims.len() >= MAX_KNOWN_CLAIMS) {
-                return DetectorRetraction::Refused;
+                return self.retraction_refused(needed, short);
             }
         }
         if !self.first_sighting(&retract_source, id, now_ms) {
@@ -2221,13 +2238,42 @@ impl<B: Blocklist> BlockTable<B> {
     /// Retained retraction records partitioned into `(own, peer)`: a record is `own` if this
     /// node's operator or node id retracted the claim, else `peer`.
     pub fn retraction_records_by_scope(&self) -> (usize, usize) {
-        self.retractions.values().fold((0, 0), |(own, peer), r| {
-            if r.operator || r.by_nodes.contains(&self.node_id) {
-                (own + 1, peer)
-            } else {
-                (own, peer + 1)
-            }
-        })
+        let peer = self.retractions.len().saturating_sub(self.own_records);
+        (self.own_records, peer)
+    }
+
+    /// Own retractions refused for want of a record while own records still fitted the reserve.
+    pub fn retractions_refused_below_reserve(&self) -> u64 {
+        self.refused_below_reserve
+    }
+
+    /// Writes the retraction record of `id`, new or held, and keeps `own_records`. The caller has
+    /// found the room.
+    fn record_retraction(&mut self, id: &ClaimId, write: impl FnOnce(&mut Retraction)) {
+        let r = self.retractions.entry(id.clone()).or_default();
+        let was = r.own(self.node_id);
+        write(r);
+        if !was && r.own(self.node_id) {
+            self.own_records += 1;
+        }
+    }
+
+    /// This node's retraction found no room. With `needed` records short while its own still fit
+    /// `OWN_RESERVE`, a peer holds room kept for this node: counted, and expected never.
+    fn retraction_refused(&mut self, needed: usize, records_short: bool) -> DetectorRetraction {
+        let (own, peer) = self.retraction_records_by_scope();
+        if records_short && own.saturating_add(needed) <= OWN_RESERVE {
+            self.refused_below_reserve += 1;
+        }
+        log::debug!(
+            "own retraction refused: records_short={} needed={} own={} peer={} claims={}",
+            records_short,
+            needed,
+            own,
+            peer,
+            self.claims.len()
+        );
+        DetectorRetraction::Refused
     }
 
     /// Retained peer-claim lease bound records.
@@ -2564,25 +2610,17 @@ impl<B: Blocklist> BlockTable<B> {
                 }
                 continue;
             }
-            match self.retractions.entry(id.clone()) {
-                std::collections::hash_map::Entry::Vacant(v) => {
-                    v.insert(Retraction {
-                        operator: false,
-                        by_nodes: vec![issuer],
-                        forget_ms,
-                    });
+            let new = !self.retractions.contains_key(id);
+            self.record_retraction(id, |r| {
+                if !r.by_nodes.contains(&issuer) && r.by_nodes.len() < MAX_RETRACTORS {
+                    r.by_nodes.push(issuer);
                 }
-                std::collections::hash_map::Entry::Occupied(mut o) => {
-                    let r = o.get_mut();
-                    if !r.by_nodes.contains(&issuer) && r.by_nodes.len() < MAX_RETRACTORS {
-                        r.by_nodes.push(issuer);
-                    }
-                    r.forget_ms = match (r.forget_ms, forget_ms) {
-                        (Some(a), Some(b)) => Some(a.max(b)),
-                        _ => None,
-                    };
-                }
-            }
+                r.forget_ms = match (r.forget_ms, forget_ms) {
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                    _ if new => forget_ms,
+                    _ => None,
+                };
+            });
             self.release_slot(id);
             self.forget_retracted(id, issuer);
         }
@@ -2622,16 +2660,18 @@ impl<B: Blocklist> BlockTable<B> {
             // that never had one, e.g. one waiting for a slot, would get a fresh lease when it
             // is resent after the record is gone). A claim that never expires keeps it for good.
             let forget_ms = h.end_local;
-            let r = self.retractions.entry(id.clone()).or_default();
-            if !r.operator {
-                out.claims += 1;
-            }
-            r.operator = true;
-            r.forget_ms = forget_ms;
-            if own_detector {
-                if !r.by_nodes.contains(&self.node_id) {
-                    r.by_nodes.push(self.node_id);
+            let node = self.node_id;
+            self.record_retraction(&id, |r| {
+                if !r.operator {
+                    out.claims += 1;
                 }
+                r.operator = true;
+                r.forget_ms = forget_ms;
+                if own_detector && !r.by_nodes.contains(&node) {
+                    r.by_nodes.push(node);
+                }
+            });
+            if own_detector {
                 self.forget_retracted(&id, self.node_id);
                 out.retracted.push(id);
             } else {
@@ -2834,11 +2874,12 @@ impl<B: Blocklist> BlockTable<B> {
         }
         self.waiting.retain(|_, q| !q.is_empty());
         // A forgotten record must not leave its target's kernel entry stale.
-        let claims = &self.claims;
+        let (claims, node, own_records) = (&self.claims, self.node_id, &mut self.own_records);
         self.retractions.retain(|id, r| {
             // The same bound as a lease record (`lease_kept`): LEASE-C1.
             let keep = lease_kept(r.forget_ms, now_ms);
             if !keep {
+                *own_records = own_records.saturating_sub(usize::from(r.own(node)));
                 if let Some(h) = claims.get(id) {
                     touched.push(h.net);
                 }
@@ -3241,9 +3282,10 @@ impl<B: Blocklist> BlockTable<B> {
                 continue;
             }
             let forget_ms = forget_ms.map(|f| self.to_local(f));
-            let r = self.retractions.entry(id).or_default();
-            r.operator = true;
-            r.forget_ms = forget_ms;
+            self.record_retraction(&id, |r| {
+                r.operator = true;
+                r.forget_ms = forget_ms;
+            });
         }
         for (id, forget_ms) in state.retracted {
             if !self.retractions.contains_key(&id) && self.retractions_full() {
@@ -3251,11 +3293,13 @@ impl<B: Blocklist> BlockTable<B> {
                 continue;
             }
             let forget_ms = forget_ms.map(|f| self.to_local(f));
-            let r = self.retractions.entry(id).or_default();
-            if !r.by_nodes.contains(&self.node_id) {
-                r.by_nodes.push(self.node_id);
-            }
-            r.forget_ms = forget_ms;
+            let node = self.node_id;
+            self.record_retraction(&id, |r| {
+                if !r.by_nodes.contains(&node) {
+                    r.by_nodes.push(node);
+                }
+                r.forget_ms = forget_ms;
+            });
         }
         let (mut restored, mut refused) = (0, 0);
         let mut nets = Vec::new();
@@ -3658,6 +3702,29 @@ mod tests {
         let past = t.retract_detection("crowdsec", "18", ip("203.0.113.10"), T0 + 2 * S);
         assert_eq!(past.label(), "refused");
         assert!(t.is_blocked(ip("203.0.113.10")));
+        assert_eq!(
+            t.retraction_records_by_scope(),
+            (OWN_RESERVE, MAX_PEER_RETRACTIONS)
+        );
+        assert_eq!(t.retractions_refused_below_reserve(), 0);
+    }
+
+    /// A refusal while this node's own records still fit its reserve is counted: the records of
+    /// peers are put there past their bound, as no call does.
+    #[test]
+    fn an_own_retraction_refused_below_the_reserve_is_counted() {
+        let mut t = table(1, 64);
+        signal(&mut t, "crowdsec", "17", "203.0.113.9", T0, None).unwrap();
+        fill_retraction_memory(&mut t, 0);
+        let refused = |t: &mut BlockTable<FakeLists>| {
+            let at = ip("203.0.113.9");
+            let out = t.retract_detection("crowdsec", "17", at, T0 + S);
+            (out.label(), t.retractions_refused_below_reserve())
+        };
+        t.own_records = OWN_RESERVE - 1; // with the one it needs, exactly the reserve
+        assert_eq!(refused(&mut t), ("refused", 1));
+        t.own_records = OWN_RESERVE;
+        assert_eq!(refused(&mut t), ("refused", 1));
     }
 
     /// With no room for its record, a peer's retraction of a claim it holds here still lifts it:
@@ -7148,6 +7215,12 @@ mod tests {
                 "the refused count is the ids held"
             );
             prop_assert!(t.refused_count <= MAX_REFUSED_CLAIMS);
+            prop_assert_eq!(
+                t.own_records,
+                t.retractions.values().filter(|r| r.own(t.node_id)).count(),
+                "the count of own records is the own records held"
+            );
+            prop_assert_eq!(t.refused_below_reserve, 0);
             prop_assert_eq!(
                 &t.lists.nets,
                 &t.applied,
