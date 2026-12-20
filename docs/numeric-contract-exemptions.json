@@ -1,6 +1,6 @@
 {
   "format": "interdict.numeric-contract-exemptions@1",
-  "about": "Explicitly exempted non-test constants and statics of any type but words in common/src, ebpf/src and orchestrator/src, and command-line flags that take a number (flag_exemptions), and numbers read from a file the node never writes (setting_exemptions; a per-peer-override names the contract of the bound it sets), not contracted in docs/numeric-contracts.json (obligation 7a1a6196); and numbers of the scripts that decide a source's mode (script_exemptions; a mirror names the contract of the number it copies, and equals it); and the other numbers written in the code itself, by the function they stand in (in_place; a 0 that is no length of time and a 1 that is a step or an index are not asked for); and every function that reads a number from text by hand (readings; an operator-input names the contracts of what it reads). `value` is what the code declares, for a flag its attribute: one changed in the code alone is refused, and the listing at the end of docs/NUMERIC-CONTRACTS.md shows it. Enforced together with nc!, flag!, setting!, argument!, script! and the contracts that quote the code by scripts/check-numeric-contracts.py.",
+  "about": "Explicitly exempted non-test constants and statics of any type but words in common/src, ebpf/src and orchestrator/src, and command-line flags that take a number (flag_exemptions), and numbers read from a file the node never writes (setting_exemptions; a per-peer-override names the contract of the bound it sets), not contracted in docs/numeric-contracts.json (obligation 7a1a6196); and numbers of the scripts that decide a source's mode (script_exemptions; a mirror names the contract of the number it copies, and equals it); and the other numbers written in the code itself, by the function they stand in (in_place; a 0 that is no length of time and a 1 that is a step or an index are not asked for); and every function that reads a number from text by hand (readings; an operator-input names the contracts of what it reads). `value` is what the code declares, for a flag its attribute: one changed in the code alone is refused, and the listing at the end of docs/NUMERIC-CONTRACTS.md shows it. Enforced together with nc!, flag!, setting!, argument! and the contracts that quote the code or name a number of a script by scripts/check-numeric-contracts.py. `past` says what lies past a number that could be a bound: nothing (a pause, a step or a buffer), shown (only what a person is shown is cut), later (the rest of the same work is done in the next round) or format (another format, not more of the same). A number past which something is refused, closed, lost or marked has no word here: it gets a contract.",
   "exemptions": [
     {
       "path": "common/src/audit_log.rs",
@@ -15,13 +15,6 @@
       "value": "4 + 4 + 8 + 8",
       "category": "protocol-format",
       "reason": "Fixed binary audit record frame header width (magic + len + seq + ts)"
-    },
-    {
-      "path": "common/src/audit_log.rs",
-      "const": "LOCK_SETTLE",
-      "value": "Duration::from_millis(100)",
-      "category": "internal-heuristic",
-      "reason": "File lock retry sleep before next NonBlocking try_lock poll"
     },
     {
       "path": "common/src/audit_log.rs",
@@ -50,13 +43,6 @@
       "value": "&[$(Kind::$kind),*]",
       "category": "identifier",
       "reason": "Every kind of audit record, as the macro lists them; not a bound"
-    },
-    {
-      "path": "common/src/canonical.rs",
-      "const": "MAX_KEYS",
-      "value": "32",
-      "category": "protocol-format",
-      "reason": "Fixed canonical JSON key limit per schema helper"
     },
     {
       "path": "common/src/civil.rs",
@@ -286,15 +272,17 @@
       "path": "common/src/load.rs",
       "const": "MAX_TELEMETRY_INTERVAL_MS",
       "value": "PEER_SILENCE_MS / 2 - REPORT_TICK_MS",
-      "category": "internal-heuristic",
-      "reason": "Derived from PEER_SILENCE_MS: the shadow proposal's upper bound, held by no_proposed_interval_takes_the_node_out_of_its_peers_view"
+      "category": "derived",
+      "reason": "Derived from PEER_SILENCE_MS: the shadow proposal's upper bound, held by no_proposed_interval_takes_the_node_out_of_its_peers_view",
+      "contract": "NC-PEER-SILENCE"
     },
     {
       "path": "common/src/load.rs",
       "const": "REPORT_TICK_MS",
       "value": "1_000",
       "category": "internal-heuristic",
-      "reason": "The main loop's one-second tick, on which reports are sent"
+      "reason": "The main loop's one-second tick, on which reports are sent",
+      "past": "nothing"
     },
     {
       "path": "common/src/storm.rs",
@@ -322,14 +310,16 @@
       "const": "VERSION_MAX",
       "value": "2",
       "category": "protocol-format",
-      "reason": "Maximum supported P2P wire protocol version"
+      "reason": "Maximum supported P2P wire protocol version",
+      "past": "format"
     },
     {
       "path": "common/src/wire.rs",
       "const": "VERSION_MIN",
       "value": "2",
       "category": "protocol-format",
-      "reason": "Minimum supported P2P wire protocol version"
+      "reason": "Minimum supported P2P wire protocol version",
+      "past": "format"
     },
     {
       "path": "ebpf/src/main.rs",
@@ -469,77 +459,24 @@
       "const": "BANS_REFRESH",
       "value": "Duration::from_secs(5)",
       "category": "cli-display",
-      "reason": "CTL live bans view refresh interval"
-    },
-    {
-      "path": "orchestrator/src/bin/interdict-ctl.rs",
-      "const": "BANS_STALE_AFTER",
-      "value": "Duration::from_secs(15)",
-      "category": "cli-display",
-      "reason": "CTL live bans display staleness indicator threshold"
+      "reason": "CTL live bans view refresh interval",
+      "past": "nothing"
     },
     {
       "path": "orchestrator/src/bin/interdict-ctl.rs",
       "const": "CONTROL_ERROR_CHARS",
       "value": "512",
       "category": "cli-display",
-      "reason": "CTL terminal error message truncation width"
-    },
-    {
-      "path": "orchestrator/src/bin/interdict-ctl.rs",
-      "const": "CONTROL_REPLY_BYTES",
-      "value": "256 * 1024",
-      "category": "cli-display",
-      "reason": "CTL client socket read cap for control query responses"
-    },
-    {
-      "path": "orchestrator/src/bin/interdict-ctl.rs",
-      "const": "CONTROL_TIMEOUT",
-      "value": "Duration::from_secs(3)",
-      "category": "cli-display",
-      "reason": "CTL client socket request timeout"
+      "reason": "CTL terminal error message truncation width",
+      "past": "shown"
     },
     {
       "path": "orchestrator/src/bin/interdict-ctl.rs",
       "const": "MAX_LISTED_BANS",
       "value": "4096",
-      "category": "cli-display",
-      "reason": "Maximum rows displayed per CTL list-bans query"
-    },
-    {
-      "path": "orchestrator/src/bin/interdict-ctl.rs",
-      "const": "NODE_FORGET_AFTER",
-      "value": "Duration::from_secs(3600)",
-      "category": "cli-display",
-      "reason": "CTL UI prune threshold for vanished nodes in watch view"
-    },
-    {
-      "path": "orchestrator/src/bin/interdict-ctl.rs",
-      "const": "NODE_STALE_AFTER",
-      "value": "Duration::from_secs(15)",
-      "category": "cli-display",
-      "reason": "CTL UI staleness badge threshold for quiet nodes"
-    },
-    {
-      "path": "orchestrator/src/bin/interdict-ctl.rs",
-      "const": "TELEMETRY_IDLE",
-      "value": "Duration::from_secs(10)",
-      "category": "cli-display",
-      "reason": "CTL telemetry listener idle client timeout"
-    },
-    {
-      "path": "orchestrator/src/bin/interdict-ctl.rs",
-      "const": "TELEMETRY_MAX_CONNS",
-      "value": "32",
-      "category": "cli-display",
-      "reason": "CTL telemetry listener concurrent client cap"
-    },
-    {
-      "path": "orchestrator/src/bin/interdict-ctl.rs",
-      "const": "TELEMETRY_MAX_LINE",
-      "value": "8192",
-      "category": "cli-display",
-      "reason": "CTL telemetry JSON line read cap"
+      "category": "mirror",
+      "reason": "The view takes as many targets as a node lists",
+      "contract": "NC-LISTED-BANS"
     },
     {
       "path": "orchestrator/src/bin/interdict-fastnetmon-notify.rs",
@@ -560,35 +497,40 @@
       "const": "RETRY_POLL",
       "value": "Duration::from_millis(100)",
       "category": "adapter-local",
-      "reason": "Poll sleep between transient IPC reconnect attempts"
+      "reason": "Poll sleep between transient IPC reconnect attempts",
+      "past": "nothing"
     },
     {
       "path": "orchestrator/src/bin/interdict-suricata.rs",
       "const": "MAX_POLL_BYTES",
       "value": "1024 * 1024",
       "category": "adapter-local",
-      "reason": "Maximum EVE file bytes drained per poll iteration"
+      "reason": "Maximum EVE file bytes drained per poll iteration",
+      "past": "later"
     },
     {
       "path": "orchestrator/src/bin/interdict-suricata.rs",
       "const": "MAX_POLL_LINES",
       "value": "256",
       "category": "adapter-local",
-      "reason": "Maximum EVE lines drained per poll iteration"
+      "reason": "Maximum EVE lines drained per poll iteration",
+      "past": "later"
     },
     {
       "path": "orchestrator/src/bin/monitor.rs",
       "const": "RELAPSE_MS",
       "value": "10 * 60 * 1000",
       "category": "adapter-local",
-      "reason": "How soon a new decision after an operator's lift is shown as a relapse in monitor's report; the shadow gate does not read it"
+      "reason": "How soon a new decision after an operator's lift is shown as a relapse in monitor's report; the shadow gate does not read it",
+      "past": "shown"
     },
     {
       "path": "orchestrator/src/bin/trident_trap.rs",
       "const": "DEFAULT_TRAP_PORTS",
       "value": "[22, 80, 443, 3306, 6379, 8443]",
       "category": "adapter-local",
-      "reason": "The ports the trap listens on when none are given; which ports, not how many"
+      "reason": "The ports the trap listens on when none are given; which ports, not how many",
+      "past": "nothing"
     },
     {
       "path": "orchestrator/src/bin/trident_trap.rs",
@@ -616,7 +558,8 @@
       "const": "OFF",
       "value": "Quorum { k: 1, wide_v4: 0, wide_v6: 0, }",
       "category": "internal-heuristic",
-      "reason": "The quorum rule switched off: one witness is enough; --quorum sets the rule in force"
+      "reason": "The quorum rule switched off: one witness is enough; --quorum sets the rule in force",
+      "past": "nothing"
     },
     {
       "path": "orchestrator/src/block_table.rs",
@@ -637,7 +580,8 @@
       "const": "ANSWER_READ_SLICE",
       "value": "Duration::from_millis(100)",
       "category": "adapter-local",
-      "reason": "Non-blocking IPC read poll interval while awaiting answer line"
+      "reason": "Non-blocking IPC read poll interval while awaiting answer line",
+      "past": "nothing"
     },
     {
       "path": "orchestrator/src/detections.rs",
@@ -658,7 +602,8 @@
       "const": "CLEANUP_PAUSE",
       "value": "Duration::from_millis(500)",
       "category": "adapter-local",
-      "reason": "Shutdown delay waiting for gobgp rule cleanup process exit"
+      "reason": "Shutdown delay waiting for gobgp rule cleanup process exit",
+      "past": "nothing"
     },
     {
       "path": "orchestrator/src/flowspec.rs",
@@ -666,20 +611,6 @@
       "value": "64512",
       "category": "protocol-format",
       "reason": "RFC 4360 / internal default AS number for FlowSpec traffic-rate communities"
-    },
-    {
-      "path": "orchestrator/src/flowspec.rs",
-      "const": "MAX_COMMAND_OUTPUT_BYTES",
-      "value": "64 * 1024",
-      "category": "adapter-local",
-      "reason": "Bounded stdout/stderr read capture per gobgp CLI invocation"
-    },
-    {
-      "path": "orchestrator/src/flowspec.rs",
-      "const": "MAX_DIAGNOSTIC_BYTES",
-      "value": "64 * 1024",
-      "category": "adapter-local",
-      "reason": "Bounded error diagnostic excerpt from gobgp stderr"
     },
     {
       "path": "orchestrator/src/heap_count.rs",
@@ -700,21 +631,24 @@
       "const": "INSERT_FAILED",
       "value": "log_gate::LogGate::new(10_000)",
       "category": "cli-display",
-      "reason": "At most one log line in 10 s about failed kernel inserts; the rest are counted in it"
+      "reason": "At most one log line in 10 s about failed kernel inserts; the rest are counted in it",
+      "past": "shown"
     },
     {
       "path": "orchestrator/src/main.rs",
       "const": "PEER_SILENCE",
       "value": "Duration::from_millis(common::load::PEER_SILENCE_MS)",
-      "category": "internal-heuristic",
-      "reason": "common::load::PEER_SILENCE_MS as a Duration, the cluster view's TTL"
+      "category": "derived",
+      "reason": "common::load::PEER_SILENCE_MS as a Duration, the cluster view's TTL",
+      "contract": "NC-PEER-SILENCE"
     },
     {
       "path": "orchestrator/src/main.rs",
       "const": "REFUSED",
       "value": "log_gate::LogGate::new(10_000)",
       "category": "cli-display",
-      "reason": "At most one log line in 10 s about refused detections; the rest are counted in it"
+      "reason": "At most one log line in 10 s about refused detections; the rest are counted in it",
+      "past": "shown"
     },
     {
       "path": "orchestrator/src/main.rs",
@@ -727,22 +661,25 @@
       "path": "orchestrator/src/main.rs",
       "const": "TELEMETRY_INTERVAL",
       "value": "Duration::from_millis(common::load::TELEMETRY_INTERVAL_MS)",
-      "category": "internal-heuristic",
-      "reason": "Periodic telemetry summary broadcast interval"
+      "category": "derived",
+      "reason": "Periodic telemetry summary broadcast interval",
+      "contract": "NC-LOAD-REPORT"
     },
     {
       "path": "orchestrator/src/mesh_dispatch.rs",
       "const": "REFUSED",
       "value": "LogGate::new(10_000)",
       "category": "cli-display",
-      "reason": "At most one log line in 10 s about refused mesh blocks; the rest are counted in it"
+      "reason": "At most one log line in 10 s about refused mesh blocks; the rest are counted in it",
+      "past": "shown"
     },
     {
       "path": "orchestrator/src/mesh_sync.rs",
       "const": "AUDIT_HEAD_INTERVAL",
       "value": "std::time::Duration::from_secs(60)",
-      "category": "internal-heuristic",
-      "reason": "Periodic mesh broadcast cadence for signed audit log heads"
+      "category": "derived",
+      "reason": "What the flag --audit-head-secs is when it is not given",
+      "contract": "NC-AUDIT-HEAD-INTERVAL"
     },
     {
       "path": "orchestrator/src/p2p.rs",
@@ -776,8 +713,9 @@
       "path": "orchestrator/src/p2p.rs",
       "const": "REPLAY_WINDOW_MS",
       "value": "common::replay::REPLAY_WINDOW_MS",
-      "category": "internal-heuristic",
-      "reason": "Local alias of contracted common::replay::REPLAY_WINDOW_MS (NC-REPLAY-WINDOW)"
+      "category": "derived",
+      "reason": "Local alias of contracted common::replay::REPLAY_WINDOW_MS (NC-REPLAY-WINDOW)",
+      "contract": "NC-REPLAY-WINDOW"
     },
     {
       "path": "orchestrator/src/p2p.rs",
@@ -791,98 +729,72 @@
       "const": "VERIFY_SMALL_MICROS",
       "value": "25.0",
       "category": "internal-heuristic",
-      "reason": "Calibration constant estimating small-frame ML-DSA verify CPU cost"
+      "reason": "Calibration constant estimating small-frame ML-DSA verify CPU cost",
+      "past": "nothing"
     },
     {
       "path": "orchestrator/src/p2p.rs",
       "const": "WIRE_VERSION_MAX",
       "value": "common::wire::VERSION_MAX",
       "category": "protocol-format",
-      "reason": "Alias of common::wire::VERSION_MAX"
+      "reason": "Alias of common::wire::VERSION_MAX",
+      "past": "format"
     },
     {
       "path": "orchestrator/src/p2p.rs",
       "const": "WIRE_VERSION_MIN",
       "value": "common::wire::VERSION_MIN",
       "category": "protocol-format",
-      "reason": "Alias of common::wire::VERSION_MIN"
+      "reason": "Alias of common::wire::VERSION_MIN",
+      "past": "format"
     },
     {
       "path": "orchestrator/src/replay.rs",
       "const": "MAX_DIAGNOSTIC_BYTES",
       "value": "512",
       "category": "internal-heuristic",
-      "reason": "Bounded replay mismatch diagnostic string width"
+      "reason": "Bounded replay mismatch diagnostic string width",
+      "past": "shown"
     },
     {
       "path": "orchestrator/src/replay.rs",
       "const": "MAX_INSUFFICIENT_REASONS",
       "value": "32",
       "category": "internal-heuristic",
-      "reason": "Maximum explanatory reasons collected per non-reproducible challenge"
+      "reason": "Maximum explanatory reasons collected per non-reproducible challenge",
+      "past": "shown"
     },
     {
       "path": "orchestrator/src/replay.rs",
       "const": "MAX_MISMATCH_EXAMPLES",
       "value": "128",
       "category": "internal-heuristic",
-      "reason": "Maximum divergence samples attached to a replay diagnostic"
-    },
-    {
-      "path": "orchestrator/src/state_input.rs",
-      "const": "MAX_EVENT_BYTES",
-      "value": "32",
-      "category": "protocol-format",
-      "reason": "Maximum UTF-8 byte length of an event id parsed from state JSON"
-    },
-    {
-      "path": "orchestrator/src/state_input.rs",
-      "const": "MAX_ID_BYTES",
-      "value": "64",
-      "category": "protocol-format",
-      "reason": "Maximum UTF-8 byte length of a generic record/node id in state JSON"
-    },
-    {
-      "path": "orchestrator/src/state_input.rs",
-      "const": "MAX_JSON_ATOM_BYTES",
-      "value": "32",
-      "category": "protocol-format",
-      "reason": "Maximum token length for scalar JSON numbers/atoms in streaming reader"
+      "reason": "Maximum divergence samples attached to a replay diagnostic",
+      "past": "shown"
     },
     {
       "path": "orchestrator/src/state_input.rs",
       "const": "MAX_JSON_STRING_BYTES",
       "value": "6 * block_table::MAX_REASON_BYTES",
-      "category": "protocol-format",
-      "reason": "JSON string cap derived from contracted MAX_REASON_BYTES"
-    },
-    {
-      "path": "orchestrator/src/state_input.rs",
-      "const": "MAX_SOURCE_BYTES",
-      "value": "64",
-      "category": "protocol-format",
-      "reason": "Maximum UTF-8 byte length of a source label in state JSON"
-    },
-    {
-      "path": "orchestrator/src/state_input.rs",
-      "const": "MAX_TARGET_BYTES",
-      "value": "43",
-      "category": "protocol-format",
-      "reason": "Maximum UTF-8 byte length of a canonical CIDR target in state JSON"
+      "category": "derived",
+      "reason": "JSON string cap derived from contracted MAX_REASON_BYTES",
+      "contract": "NC-REASON-BYTES"
     },
     {
       "path": "orchestrator/src/state_input.rs",
       "const": "READ_BUFFER_BYTES",
       "value": "65_536",
       "category": "adapter-local",
-      "reason": "Internal 64 KiB BufReader prefetch size independent of admission bounds"
+      "reason": "Internal 64 KiB BufReader prefetch size independent of admission bounds",
+      "past": "nothing"
     },
     {
       "path": "orchestrator/src/state_store.rs",
       "const": "STATE_WRITE_BUFFER",
       "value": "1 << 20",
       "category": "internal-heuristic",
-      "reason": "Internal 1 MiB BufWriter chunk size for state snapshot serialization"
+      "reason": "Internal 1 MiB BufWriter chunk size for state snapshot serialization",
+      "past": "nothing"
     }
   ],
   "flag_exemptions": [
@@ -1208,28 +1120,16 @@
       "name": "--now",
       "value": "type=int",
       "category": "adapter-local",
-      "reason": "The time a run takes for now, for a test or to ask what a past moment gave; the clock otherwise"
-    },
-    {
-      "path": "scripts/mode-compiler.py",
-      "name": "CONTROL_SECONDS",
-      "value": "10",
-      "category": "internal-heuristic",
-      "reason": "How long the compiler waits for the node's answer; past it the run fails with the table already written, and the next run asks again"
+      "reason": "The time a run takes for now, for a test or to ask what a past moment gave; the clock otherwise",
+      "past": "nothing"
     },
     {
       "path": "scripts/mode-compiler.py",
       "name": "LOCK_POLL_SECONDS",
       "value": "0.05",
       "category": "internal-heuristic",
-      "reason": "How often a run that waits for another looks again"
-    },
-    {
-      "path": "scripts/mode-compiler.py",
-      "name": "LOCK_SECONDS",
-      "value": "60",
-      "category": "adapter-local",
-      "reason": "How long a run waits for another; past it nothing is written"
+      "reason": "How often a run that waits for another looks again",
+      "past": "nothing"
     },
     {
       "path": "scripts/mode-compiler.py",
@@ -1249,13 +1149,6 @@
     },
     {
       "path": "scripts/mode-compiler.py",
-      "name": "MAX_REPLY_BYTES",
-      "value": "1024",
-      "category": "internal-heuristic",
-      "reason": "The longest answer of the node the compiler reads; a longer one fails the run"
-    },
-    {
-      "path": "scripts/mode-compiler.py",
       "name": "MAX_SOURCES",
       "value": "16",
       "category": "mirror",
@@ -1267,49 +1160,40 @@
       "name": "LOCK_POLL_SECONDS",
       "value": "0.05",
       "category": "internal-heuristic",
-      "reason": "How often a run that waits for another looks again"
+      "reason": "How often a run that waits for another looks again",
+      "past": "nothing"
     },
     {
       "path": "scripts/shadow-bridge.py",
       "name": "LOCK_SECONDS",
       "value": "MONITOR_SECONDS + 60",
-      "category": "adapter-local",
-      "reason": "How long a run waits for another; past it nothing is filed, and NC-VERDICT-GAP says what old verdicts come to"
+      "category": "derived",
+      "reason": "How long a run waits for another; past it nothing is filed, and NC-VERDICT-GAP says what old verdicts come to",
+      "contract": "NC-BRIDGE-MONITOR"
     },
     {
       "path": "scripts/shadow-bridge.py",
       "name": "MAX_INT",
       "value": "2 ** 53 - 1",
       "category": "protocol-format",
-      "reason": "The largest whole number a Warrant record holds"
-    },
-    {
-      "path": "scripts/shadow-bridge.py",
-      "name": "MAX_OUTPUT_BYTES",
-      "value": "1024 * 1024",
-      "category": "adapter-local",
-      "reason": "The longest answer of monitor the bridge reads; past it nothing is filed, and NC-VERDICT-GAP says what old verdicts come to"
-    },
-    {
-      "path": "scripts/shadow-bridge.py",
-      "name": "MONITOR_SECONDS",
-      "value": "600",
-      "category": "adapter-local",
-      "reason": "How long the bridge lets monitor run; past it nothing is filed, and NC-VERDICT-GAP says what old verdicts come to"
+      "reason": "The largest whole number a Warrant record holds",
+      "past": "format"
     },
     {
       "path": "scripts/source-challenge.py",
       "name": "LOCK_POLL_SECONDS",
       "value": "0.05",
       "category": "internal-heuristic",
-      "reason": "How often a run that waits for another looks again"
+      "reason": "How often a run that waits for another looks again",
+      "past": "nothing"
     },
     {
       "path": "scripts/source-challenge.py",
       "name": "LOCK_SECONDS",
       "value": "MONITOR_SECONDS + 60",
-      "category": "adapter-local",
-      "reason": "How long a run waits for another; past it nothing is filed"
+      "category": "derived",
+      "reason": "How long a run waits for another; past it nothing is filed",
+      "contract": "NC-CHALLENGE-MONITOR"
     },
     {
       "path": "scripts/source-challenge.py",
@@ -1318,34 +1202,6 @@
       "category": "mirror",
       "contract": "NC-CHALLENGERS",
       "reason": "A replay names as many challengers as the compiler does"
-    },
-    {
-      "path": "scripts/source-challenge.py",
-      "name": "MAX_DUMP_BYTES",
-      "value": "256 * 1024 * 1024",
-      "category": "adapter-local",
-      "reason": "The longest dump of the audit log the script reads; past it nothing is filed"
-    },
-    {
-      "path": "scripts/source-challenge.py",
-      "name": "MAX_GOOD",
-      "value": "16",
-      "category": "adapter-local",
-      "reason": "Networks one run takes; a command with more is refused"
-    },
-    {
-      "path": "scripts/source-challenge.py",
-      "name": "MAX_RECORDS",
-      "value": "16",
-      "category": "adapter-local",
-      "reason": "Records one challenge cites, one being enough for it; the next run cites the rest"
-    },
-    {
-      "path": "scripts/source-challenge.py",
-      "name": "MONITOR_SECONDS",
-      "value": "600",
-      "category": "adapter-local",
-      "reason": "How long the script lets monitor run; past it nothing is filed"
     }
   ],
   "in_place": [
@@ -2142,13 +1998,6 @@
     },
     {
       "path": "orchestrator/src/p2p.rs",
-      "fn": "migrate_legacy",
-      "value": "1000",
-      "category": "internal-heuristic",
-      "reason": "The names tried for the old key file that is kept aside; with all taken the migration fails and says so"
-    },
-    {
-      "path": "orchestrator/src/p2p.rs",
       "fn": "next_backoff",
       "value": "2",
       "category": "internal-heuristic",
@@ -2244,13 +2093,6 @@
       "value": "1",
       "category": "internal-heuristic",
       "reason": "The one answer a channel carries"
-    },
-    {
-      "path": "orchestrator/src/state_store.rs",
-      "fn": "keep_aside",
-      "value": "1000",
-      "category": "internal-heuristic",
-      "reason": "The names tried for a damaged state file that is kept aside; with all taken it keeps its place"
     },
     {
       "path": "orchestrator/src/state_store.rs",

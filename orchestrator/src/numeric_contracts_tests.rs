@@ -147,20 +147,6 @@ macro_rules! argument {
     }};
 }
 
-/// A number of a script that decides a source's mode: the value is read from its line in the script.
-macro_rules! script {
-    ($id:literal, $script:literal, $name:literal) => {
-        (
-            $id,
-            concat!($script, ":", $name),
-            script_number(
-                include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../", $script)),
-                $name,
-            ),
-        )
-    };
-}
-
 /// The contracts of numbers that stand in the code itself, or in a constant or a flag the list below
 /// cannot name (another binary's, the kernel program's): the contract quotes the code, and the value is
 /// the quote's one number. scripts/check-numeric-contracts.py holds the quote to one place of the
@@ -176,6 +162,23 @@ fn quotes() -> Vec<(&'static str, &'static str, Value)> {
             let text = std::fs::read_to_string(docs().join("..").join(file)).expect(file);
             let (shown, value) = quoted(file, &text, code);
             Some((&*id.to_string().leak(), &*shown.leak(), value))
+        })
+        .collect()
+}
+
+/// The contracts of the numbers of the scripts that decide a source's mode: each names its script and the
+/// number in it, and the value is read from there.
+fn script_numbers() -> Vec<(&'static str, &'static str, Value)> {
+    let doc = load("numeric-contracts.json");
+    let groups = doc["groups"].as_array().into_iter().flatten();
+    groups
+        .flat_map(|g| g["contracts"].as_array().into_iter().flatten())
+        .filter_map(|c| {
+            let of = |k: &str| c["script"][k].as_str();
+            let (id, file, name) = (c["id"].as_str()?, of("file")?, of("name")?);
+            let text = std::fs::read_to_string(docs().join("..").join(file)).expect(file);
+            let shown = format!("{file}:{name}").leak();
+            Some((&*id.to_string().leak(), &*shown, script_number(&text, name)))
         })
         .collect()
 }
@@ -360,6 +363,21 @@ fn constants() -> Vec<(&'static str, &'static str, Value)> {
         nc!("NC-TICK-SETTLES", crate::block_table::MAX_TICK_SETTLES),
         nc!("NC-MESH-FLOORS", crate::block_table::MAX_MESH_FLOORS),
         nc!("NC-STATE-FILE-BYTES", crate::state_input::MAX_STATE_BYTES),
+        nc!(
+            "NC-STATE-TARGET-BYTES",
+            crate::state_input::MAX_TARGET_BYTES
+        ),
+        nc!("NC-STATE-ID-BYTES", crate::state_input::MAX_ID_BYTES),
+        nc!("NC-STATE-EVENT-BYTES", crate::state_input::MAX_EVENT_BYTES),
+        nc!(
+            "NC-STATE-SOURCE-BYTES",
+            crate::state_input::MAX_SOURCE_BYTES
+        ),
+        nc!(
+            "NC-STATE-NUMBER-BYTES",
+            crate::state_input::MAX_JSON_ATOM_BYTES
+        ),
+        nc!("NC-PAYLOAD-KEYS", common::canonical::MAX_KEYS),
         nc!("NC-DURABLE-WAIT", crate::state_store::DURABLE_WAIT),
         nc!("NC-STALE-AFTER", crate::state_store::STALE_AFTER),
         nc!("NC-COPY-SPACING", crate::state_store::COPY_SPACING),
@@ -379,6 +397,14 @@ fn constants() -> Vec<(&'static str, &'static str, Value)> {
         ),
         nc!("NC-FLOWSPEC-CALL-TIMEOUT", crate::flowspec::CALL_TIMEOUT),
         nc!("NC-FLOWSPEC-RIB-BYTES", crate::flowspec::MAX_RIB_BYTES),
+        nc!(
+            "NC-FLOWSPEC-COMMAND-BYTES",
+            crate::flowspec::MAX_COMMAND_OUTPUT_BYTES
+        ),
+        nc!(
+            "NC-FLOWSPEC-STDERR-BYTES",
+            crate::flowspec::MAX_DIAGNOSTIC_BYTES
+        ),
         nc!("NC-FLOWSPEC-SHUTDOWN", crate::flowspec::SHUTDOWN_BUDGET),
         nc!("NC-SOURCE-MODES", crate::block_table::MAX_SOURCE_NAMES),
         nc!("NC-SOURCE-MODES-FILE", crate::source_modes::MAX_FILE_BYTES),
@@ -404,52 +430,6 @@ fn constants() -> Vec<(&'static str, &'static str, Value)> {
             common::shadow::ShadowPolicy,
             max_regret_num,
             "--shadow-gate NUM/DEN"
-        ),
-        script!(
-            "NC-VERDICT-RENEWAL",
-            "scripts/shadow-bridge.py",
-            "REFRESH_SECONDS"
-        ),
-        script!(
-            "NC-VERDICT-SOURCES",
-            "scripts/shadow-bridge.py",
-            "MAX_SOURCES"
-        ),
-        script!(
-            "NC-VERDICT-GAP",
-            "scripts/mode-compiler.py",
-            "MAX_VERDICT_GAP_SECONDS"
-        ),
-        script!("NC-BRAKE", "scripts/mode-compiler.py", "--brake"),
-        script!(
-            "NC-BRAKE-MIN",
-            "scripts/mode-compiler.py",
-            "MIN_BRAKE_SECONDS"
-        ),
-        script!(
-            "NC-BRAKE-MAX",
-            "scripts/mode-compiler.py",
-            "MAX_BRAKE_SECONDS"
-        ),
-        script!(
-            "NC-CHALLENGERS",
-            "scripts/mode-compiler.py",
-            "MAX_CHALLENGERS"
-        ),
-        script!(
-            "NC-CHALLENGE-WINDOW",
-            "scripts/mode-compiler.py",
-            "CHALLENGE_WINDOW_SECONDS"
-        ),
-        script!(
-            "NC-CHALLENGES-PER-WINDOW",
-            "scripts/mode-compiler.py",
-            "MAX_CHALLENGES_PER_WINDOW"
-        ),
-        script!(
-            "NC-REPLAYS-PER-RUN",
-            "scripts/source-challenge.py",
-            "MAX_REPLAYS"
         ),
         nc!("NC-GATE-FLUSHES", orchestrator::limits::MAX_FLUSHES),
         nc!("NC-GATE-ENDS", orchestrator::limits::MAX_ENDS),
@@ -510,6 +490,7 @@ fn constants() -> Vec<(&'static str, &'static str, Value)> {
         ),
     ];
     all.extend(quotes());
+    all.extend(script_numbers());
     all
 }
 
