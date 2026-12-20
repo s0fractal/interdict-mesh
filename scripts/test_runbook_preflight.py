@@ -9,15 +9,23 @@ any real change, so the stubs are never asked to do one).
     python3 scripts/test_runbook_preflight.py
 """
 import base64
+import contextlib
+import importlib.util
+import io
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
+import unittest.mock
 
 SCRIPT = Path(__file__).resolve().parent / 'runbook-rehearsal.sh'
+_spec = importlib.util.spec_from_file_location('holds_key', SCRIPT.parent / 'holds-key.py')
+HOLDS = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(HOLDS)
 MUTATING = ('systemctl stop', 'systemctl start', 'ip link del', 'ip link add', 'ip netns del',
             'ip netns add', 'ip addr', 'ip link set')
 
@@ -115,16 +123,18 @@ class HoldsKey(unittest.TestCase):
     """The rehearsal's search of the support bundle for the node key. It was two greps over shell strings: a key with a
     newline byte first was reported in a clean bundle (the red run of #154), and a key with zero bytes was not seen."""
 
-    def look(self, key, data):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / 'bundle' / 'sub').mkdir(parents=True)
-            (root / 'key').write_bytes(key)
+    def look(self, key, data, name='sub/file', link=None):
+        out = io.BytesIO()
+        with tarfile.open(fileobj=out, mode='w:gz') as tar:
             if data is not None:
-                (root / 'bundle' / 'sub' / 'file').write_bytes(data)
-            r = subprocess.run([sys.executable, str(SCRIPT.parent / 'holds-key.py'), str(root / 'key'), str(root / 'bundle')],
-                               capture_output=True, text=True, timeout=60)
-            return r.returncode, r.stdout + r.stderr
+                entry = tarfile.TarInfo(name)
+                entry.size = len(data)
+                tar.addfile(entry, io.BytesIO(data))
+            if link is not None:
+                entry = tarfile.TarInfo('link')
+                entry.type, entry.linkname = tarfile.SYMTYPE, link
+                tar.addfile(entry)
+        return HOLDS.search(key, out.getvalue())
 
     def test_keys_a_shell_string_cannot_hold(self):
         keys = (b'\n' + bytes(range(65, 96)), bytes(range(65, 77)) + b'\nab\n' + bytes(range(100, 116)),
@@ -146,6 +156,19 @@ class HoldsKey(unittest.TestCase):
         self.assertEqual(self.look(b'', b'data')[0], 2)
         self.assertEqual(self.look(bytes(range(15)), b'data')[0], 2)
         self.assertEqual(self.look(bytes(range(32)), None)[0], 2)
+        self.assertEqual(HOLDS.search(bytes(range(32)), b'')[0], 2)
+        self.assertEqual(HOLDS.search(bytes(range(32)), b'not an archive')[0], 2)
+        with tempfile.TemporaryDirectory() as tmp, unittest.mock.patch.object(HOLDS, 'KEY', Path(tmp) / 'none'), \
+                unittest.mock.patch.object(sys, 'stdin', io.TextIOWrapper(io.BytesIO(b''))), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(HOLDS.main(), 2)
+
+    def test_a_name_is_searched_and_a_link_is_not_followed(self):
+        key = bytes(range(32))
+        self.assertEqual(self.look(key, b'data', name=key.hex())[0], 1)
+        self.assertEqual(self.look(key, b'data', link='/x/' + key.hex())[0], 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / 'k').write_bytes(key)
+            self.assertEqual(self.look(key, b'data', link=str(Path(tmp) / 'k')), (0, ''))
 
     def test_the_rehearsal_tells_the_three_answers_apart(self):
         text = SCRIPT.read_text()
@@ -153,7 +176,7 @@ class HoldsKey(unittest.TestCase):
         for code, said in ((0, 'PASS the bundle holds no key bytes'), (1, 'FAIL the bundle contains key bytes: f: raw'),
                            (2, 'FAIL the bundle was not searched for key bytes: f: raw')):
             stubs = f'set -euo pipefail\npass() {{ echo "PASS $1"; }}\nfail() {{ echo "FAIL $1"; }}\nsudo() {{ echo "f: raw"; return {code}; }}\n'
-            r = subprocess.run(['bash', '-c', stubs + 'REPO=r; tmp=t\n' + block], capture_output=True, text=True, timeout=10)
+            r = subprocess.run(['bash', '-c', stubs + 'REPO=r; bundle=/dev/null\n' + block], capture_output=True, text=True, timeout=10)
             self.assertEqual(r.stdout.strip(), said, r.stderr)
 
 
