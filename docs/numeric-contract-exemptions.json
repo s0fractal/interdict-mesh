@@ -452,38 +452,10 @@
     },
     {
       "path": "orchestrator/src/bin/monitor.rs",
-      "const": "CORRECTION_HORIZON_MS",
-      "value": "3_600_000",
-      "category": "adapter-local",
-      "reason": "Monitor regret lookahead window after source block emission"
-    },
-    {
-      "path": "orchestrator/src/bin/monitor.rs",
-      "const": "FLUSH_WINDOW_MS",
-      "value": "3000",
-      "category": "adapter-local",
-      "reason": "Monitor false-positive burst coalescing window"
-    },
-    {
-      "path": "orchestrator/src/bin/monitor.rs",
-      "const": "MAX_ENDS",
-      "value": "16",
-      "category": "adapter-local",
-      "reason": "Bounded tail window of recent ended-claim timestamps in monitor"
-    },
-    {
-      "path": "orchestrator/src/bin/monitor.rs",
-      "const": "MAX_FLUSHES",
-      "value": "4096",
-      "category": "adapter-local",
-      "reason": "Bounded ring of recent flush events tracked by monitor"
-    },
-    {
-      "path": "orchestrator/src/bin/monitor.rs",
       "const": "RELAPSE_MS",
       "value": "10 * 60 * 1000",
       "category": "adapter-local",
-      "reason": "Monitor relapse classification horizon for re-blocked prefixes"
+      "reason": "How soon a new decision after an operator's lift is shown as a relapse in monitor's report; the shadow gate does not read it"
     },
     {
       "path": "orchestrator/src/bin/trident_trap.rs",
@@ -676,13 +648,6 @@
     },
     {
       "path": "orchestrator/src/p2p.rs",
-      "const": "REPLAY_PER_SENDER",
-      "value": "2 * (FRAME_BURST as usize + FRAMES_PER_SEC as usize * (REPLAY_WINDOW_MS / 1000) as usize)",
-      "category": "internal-heuristic",
-      "reason": "Per-peer bounded nonce ring capacity computed from frame rate and replay window"
-    },
-    {
-      "path": "orchestrator/src/p2p.rs",
       "const": "REPLAY_WINDOW_MS",
       "value": "common::replay::REPLAY_WINDOW_MS",
       "category": "internal-heuristic",
@@ -736,27 +701,6 @@
       "value": "128",
       "category": "internal-heuristic",
       "reason": "Maximum divergence samples attached to a replay diagnostic"
-    },
-    {
-      "path": "orchestrator/src/source_modes.rs",
-      "const": "MAX_CAUSE_BYTES",
-      "value": "256",
-      "category": "protocol-format",
-      "reason": "Maximum UTF-8 byte length of a source-mode switch cause string"
-    },
-    {
-      "path": "orchestrator/src/source_modes.rs",
-      "const": "MAX_FILE_BYTES",
-      "value": "64 * 1024",
-      "category": "adapter-local",
-      "reason": "Maximum byte size of signed source-modes table file read at startup/reload"
-    },
-    {
-      "path": "orchestrator/src/source_modes.rs",
-      "const": "MAX_NAME_BYTES",
-      "value": "64",
-      "category": "protocol-format",
-      "reason": "Maximum UTF-8 byte length of a source identifier in source_modes"
     },
     {
       "path": "orchestrator/src/state_input.rs",

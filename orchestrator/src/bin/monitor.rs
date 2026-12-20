@@ -25,6 +25,7 @@ use std::time::Duration;
 
 use common::audit_log::{rotated_segments, verify_chain, AuditReader, ChainVerifyError};
 use common::audit_record::{Kind, Record};
+use orchestrator::limits::{CORRECTION_HORIZON_MS, FLUSH_WINDOW_MS, MAX_ENDS, MAX_FLUSHES};
 
 const DB_FILE: &str = "/var/lib/interdict/audit.log";
 
@@ -325,12 +326,6 @@ fn corrects(how: Ended) -> bool {
     matches!(how, Ended::OperatorLift(_) | Ended::Protected)
 }
 
-/// Flushes remembered for the gate (see `regret`); the oldest go first.
-const MAX_FLUSHES: usize = 4096;
-
-/// Ends remembered per target before their outcomes (see `regret`).
-const MAX_ENDS: usize = 16;
-
 /// Per target: how a block ended, when that was written, and when it happened on the node's
 /// table clock (`At:`), if the record says.
 type Ends = HashMap<String, std::collections::VecDeque<(Ended, u64, Option<u64>)>>;
@@ -350,10 +345,6 @@ fn push_bounded<T>(queue: &mut std::collections::VecDeque<T>, item: T, max: usiz
 }
 
 /// Records how a target's block ended, keeping at most MAX_ENDS per target (the oldest dropped).
-/// How long the gate keeps a correction: an outcome is written within a tick or two of its
-/// block's removal, so a correction older than this covers no outcome still to come.
-const CORRECTION_HORIZON_MS: u64 = 3_600_000;
-
 /// Keeps a correction for the gate (an operator lift or a protected release), forgetting the
 /// target's corrections past CORRECTION_HORIZON_MS; whether one still within it was dropped
 /// for room (MAX_ENDS), which leaves the gate unable to judge.
@@ -378,10 +369,6 @@ fn note_correction(
 fn push_end(ended: &mut Ends, ip: String, how: Ended, at: u64, event: Option<u64>) -> bool {
     push_bounded(ended.entry(ip).or_default(), (how, at, event), MAX_ENDS)
 }
-
-/// A flush names no targets. An outcome is taken for a flush's only when it follows it within
-/// this window and no record names another end; anything later is `other`, not a guess.
-const FLUSH_WINDOW_MS: u64 = 3000;
 
 /// Whether a flush releases blocks of this cause: OPERATOR_FLUSH only detector claims (local,
 /// trap, telemetry, peers), OPERATOR_FLUSH_ALL also the operator's; never static ones.
