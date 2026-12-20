@@ -19,6 +19,8 @@ enum Value {
     Int(u128),
     Float(f64),
     Dur(Duration),
+    /// An operator gives it each time.
+    Given,
 }
 
 impl From<usize> for Value {
@@ -73,6 +75,7 @@ fn grouped(n: u128) -> String {
 /// The value in the contract's unit, or why it cannot be shown in it.
 fn render_value(v: &Value, unit: &str) -> Result<String, String> {
     let n = match v {
+        Value::Given => return Ok("given, no default".into()),
         Value::Int(n) => *n,
         // A share is the one unit with a fraction: shown as the shortest text that reads back equal.
         Value::Float(f) if unit == "share" && (0.0..=1.0).contains(f) => return Ok(f.to_string()),
@@ -135,7 +138,47 @@ macro_rules! setting {
     }};
 }
 
-/// Every contracted constant, flag and setting: the id its entry in docs/numeric-contracts.json carries.
+/// A number an operator gives on a command line read by hand: shown as it is typed. It has no value of
+/// its own: the command refuses to run without it.
+macro_rules! argument {
+    ($id:literal, $policy:path, $field:ident, $typed:literal) => {{
+        let _ = |p: &$policy| p.$field; // what the argument sets
+        ($id, $typed, Value::Given)
+    }};
+}
+
+/// A number of a script that decides a source's mode: the value is read from its line in the script.
+macro_rules! script {
+    ($id:literal, $script:literal, $name:literal) => {
+        (
+            $id,
+            concat!($script, ":", $name),
+            script_number(
+                include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../", $script)),
+                $name,
+            ),
+        )
+    };
+}
+
+/// `NAME = 2 * 3600` of a script as its number; a `--flag` it takes is the operator's.
+fn script_number(text: &str, name: &str) -> Value {
+    if name.starts_with("--") {
+        assert!(text.contains(&format!("add_argument(\"{name}\", required=True")));
+        return Value::Given;
+    }
+    let line = text
+        .lines()
+        .find_map(|l| l.strip_prefix(name)?.strip_prefix(" = "))
+        .unwrap_or_else(|| panic!("no {name}"));
+    Value::Int(
+        line.split('*')
+            .map(|n| n.trim().parse::<u128>().unwrap())
+            .product(),
+    )
+}
+
+/// Every contracted constant, flag, setting, argument and script's number: the id its entry in docs/numeric-contracts.json carries.
 fn constants() -> Vec<(&'static str, &'static str, Value)> {
     let args = no_flags();
     let peers = super::PeerLimits::from_args(&args);
@@ -282,6 +325,70 @@ fn constants() -> Vec<(&'static str, &'static str, Value)> {
             "NC-SOURCE-CAUSE-BYTES",
             crate::source_modes::MAX_CAUSE_BYTES
         ),
+        argument!(
+            "NC-GATE-MIN-DECISIONS",
+            common::shadow::ShadowPolicy,
+            min_decisions,
+            "--shadow-gate MIN_DECISIONS"
+        ),
+        argument!(
+            "NC-GATE-MIN-USEFUL",
+            common::shadow::ShadowPolicy,
+            min_useful_blocks,
+            "--shadow-gate MIN_USEFUL"
+        ),
+        argument!(
+            "NC-GATE-MAX-REGRET",
+            common::shadow::ShadowPolicy,
+            max_regret_num,
+            "--shadow-gate NUM/DEN"
+        ),
+        script!(
+            "NC-VERDICT-RENEWAL",
+            "scripts/shadow-bridge.py",
+            "REFRESH_SECONDS"
+        ),
+        script!(
+            "NC-VERDICT-SOURCES",
+            "scripts/shadow-bridge.py",
+            "MAX_SOURCES"
+        ),
+        script!(
+            "NC-VERDICT-GAP",
+            "scripts/mode-compiler.py",
+            "MAX_VERDICT_GAP_SECONDS"
+        ),
+        script!("NC-BRAKE", "scripts/mode-compiler.py", "--brake"),
+        script!(
+            "NC-BRAKE-MIN",
+            "scripts/mode-compiler.py",
+            "MIN_BRAKE_SECONDS"
+        ),
+        script!(
+            "NC-BRAKE-MAX",
+            "scripts/mode-compiler.py",
+            "MAX_BRAKE_SECONDS"
+        ),
+        script!(
+            "NC-CHALLENGERS",
+            "scripts/mode-compiler.py",
+            "MAX_CHALLENGERS"
+        ),
+        script!(
+            "NC-CHALLENGE-WINDOW",
+            "scripts/mode-compiler.py",
+            "CHALLENGE_WINDOW_SECONDS"
+        ),
+        script!(
+            "NC-CHALLENGES-PER-WINDOW",
+            "scripts/mode-compiler.py",
+            "MAX_CHALLENGES_PER_WINDOW"
+        ),
+        script!(
+            "NC-REPLAYS-PER-RUN",
+            "scripts/source-challenge.py",
+            "MAX_REPLAYS"
+        ),
         nc!("NC-GATE-FLUSHES", orchestrator::limits::MAX_FLUSHES),
         nc!("NC-GATE-ENDS", orchestrator::limits::MAX_ENDS),
         nc!(
@@ -407,7 +514,7 @@ fn check_and_render(
          Generated from `docs/numeric-contracts.json` and the constants themselves by\n\
          `orchestrator/src/numeric_contracts_tests.rs`; do not edit (roadmap goal G5). The value\n\
          column is read from the code (for a flag or a setting of the peers file, what the node runs\n\
-         with when it is not given); the words are the contract. Behaviour that depends on a\n\
+         with when it is not given; an argument has no value but the one typed); the words are the contract. Behaviour that depends on a\n\
          bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.\n",
     );
     let mut seen = BTreeSet::new();
@@ -512,14 +619,22 @@ fn render_exempted(doc: &serde_json::Value) -> String {
         ("exemptions", "const"),
         ("flag_exemptions", "flag"),
         ("setting_exemptions", "setting"),
+        ("script_exemptions", "name"),
     ] {
         for e in doc[list].as_array().into_iter().flatten() {
             let f = |k: &str| cell(e[k].as_str().unwrap_or(""));
             let value = f("value");
+            // a script's flag is cited with its script: no binary of ours declares it
+            let shown = match (list, f(name)) {
+                ("script_exemptions", flag) if flag.starts_with("--") => {
+                    format!("{}:{flag}", f("path"))
+                }
+                (_, shown) => shown,
+            };
             out.push_str(&format!(
                 "| {} | `{}` | {} | {} | {} |\n",
                 f("path"),
-                f(name),
+                shown,
                 if value.is_empty() {
                     "read from the file".to_string()
                 } else {

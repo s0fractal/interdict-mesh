@@ -24,7 +24,10 @@ class NumericContractsCheckerTest(unittest.TestCase):
                       exemptions: list | None = None, nc_extra: str = "",
                       json_extra: list | None = None,
                       flag_exemptions: list | None = None,
-                      setting_exemptions: list | None = None) -> pathlib.Path:
+                      setting_exemptions: list | None = None,
+                      readings: list | None = None,
+                      scripts: dict[str, str] | None = None,
+                      script_exemptions: list | None = None) -> pathlib.Path:
         r = self.tmp / "repo"
         if r.exists():
             shutil.rmtree(r)
@@ -57,7 +60,12 @@ class NumericContractsCheckerTest(unittest.TestCase):
             "exemptions": ex,
             "flag_exemptions": flag_exemptions or [],
             "setting_exemptions": setting_exemptions or [],
+            "readings": readings or [],
+            "script_exemptions": script_exemptions or [],
         }))
+        (r / "scripts").mkdir()
+        for name, text in (scripts or {}).items():
+            (r / "scripts" / name).write_text(text)
         return r
 
     def test_real_repository_passes(self):
@@ -70,6 +78,85 @@ class NumericContractsCheckerTest(unittest.TestCase):
         problems, summary = CNC.check_repository(r)
         self.assertEqual(problems, [], problems)
         self.assertIn("2 numeric constants checked (1 contracted, 1 exempted, 0 uncovered)", summary)
+
+    def test_a_function_that_reads_a_number_from_text_is_asked_for(self):
+        """The shadow gate's policy was typed on a command line no check read (Codex on 5b17924f8557)."""
+        for call in ("args[1].parse::<u64>()", "args[1]\n        .parse()", "args[1].parse::<std::num::NonZeroU8>()",
+                     "args.get(1).map(|a| str::parse::<u8>(a))", "u8::from_str_radix(&args[1], 16)", "f64::from_str(&args[1])",
+                     "<u8 as FromStr>::from_str(&args[1])", "value.as_u64()"):
+            rust = "impl Cli {\n    fn before() {}\n    fn gate(args: &[String]) {\n        let n = " + call + ";\n    }\n}\n"
+            problems, _ = CNC.check_repository(self._minimal_repo(extra_rust=rust))
+            self.assertEqual(len(problems), 1, (call, problems))
+            self.assertIn("unlisted reading of a number orchestrator/src/main.rs:gate:", problems[0])
+        for rust in ("fn f(a: &str) {\n    a.parse::<std::net::IpAddr>();\n    serde_json::from_str::<Config>(a);\n}\n",
+                     "impl FromStr for X {\n    fn from_str(a: &str) {}\n}\n", "fn f() {\n    Args::parse();\n}\n",
+                     "#[cfg(test)]\nmod tests {\n    fn f(a: &str) {\n        a.parse::<u8>();\n    }\n}\n",
+                     "#[cfg(all(test, feature = \"std\"))]\nmod tests {\n    fn f(a: &str) {\n        a.parse::<u8>();\n    }\n}\n"):
+            problems, _ = CNC.check_repository(self._minimal_repo(extra_rust=rust))
+            self.assertEqual(problems, [], rust)
+        for cfg in ("any(test, unix)", "not(test)", "all(unix, not(test))"):     # these ship
+            problems, _ = CNC.check_repository(self._minimal_repo(extra_rust=f"#[cfg({cfg})]\nfn f(a: &str) {{\n    a.parse::<u8>();\n}}\n"))
+            self.assertEqual(len(problems), 1, (cfg, problems))
+
+    def test_a_listed_reading_is_held_to_the_code_and_an_operators_to_its_contract(self):
+        rust = "fn gate(a: &str) {\n    a.parse::<u8>();\n}\n"
+        nc = '    argument!(\n        "NC-GATE",\n        common::Policy,\n        floor,\n        "--gate FLOOR"\n    );\n'
+        contract = {"id": "NC-GATE", "unit": "blocks", "scope": "s", "source": "operator", "promises": "p", "not": "n", "refs": ["ADR-0001"]}
+        entry = {"path": "orchestrator/src/main.rs", "fn": "gate", "value": "1 time", "category": CNC.OPERATOR,
+                 "contracts": ["NC-GATE"], "reason": "the gate's floor"}
+
+        def said(rust=rust, nc=nc, **change):
+            repo = self._minimal_repo(extra_rust=rust, nc_extra=nc, json_extra=[contract] if nc else [],
+                                      readings=[{k: v for k, v in {**entry, **change}.items() if v is not None}])
+            return "\n".join(CNC.check_repository(repo)[0])
+
+        self.assertEqual(said(), "")
+        self.assertEqual(said(nc="", contracts=["NC-CAP"]), "")      # a flag's or a constant's contract will do
+        self.assertIn("gate is '2 times' in the code", said(rust="fn gate(a: &str) {\n    a.parse::<u8>();\n    a.parse::<u8>();\n}\n"))
+        self.assertIn("stale exemption orchestrator/src/main.rs:gate", said(rust=""))
+        self.assertIn("names its `contracts`", said(contracts=None))
+        self.assertIn("names its `contracts`", said(contracts=[]))
+        self.assertIn("no contract 'NC-NONE'", said(contracts=["NC-GATE", "NC-NONE"]))
+        self.assertIn("argument! NC-GATE: no reading", said(category="record-field"))
+        self.assertIn("argument! NC-GATE: no reading", said(contracts=["NC-CAP"]))
+
+    def test_a_number_of_a_script_that_decides_a_mode_is_asked_for(self):
+        """The age past which a verdict no longer lets a source drop stood in Python, which no check read."""
+        for text, name in (("GAP = 2 * 3600\n", "GAP"), ("GAP: int = 7200\n", "GAP"), ("gap = -1\n", "gap"),
+                           ("GAPS = (60, 3600)\n", "GAPS"), ("GAP = float('7200') + 1\n", "GAP"),
+                           ("p.add_argument('--gap', type=int)\n", "--gap"), ("p.add_argument('--gap', type=seconds)\n", "--gap"),
+                           ("def f(p):\n    p.add_argument('--gap', required=True, type=float)\n", "--gap")):
+            problems, _ = CNC.check_repository(self._minimal_repo(scripts={"mode-compiler.py": text}))
+            self.assertIn(f"uncovered number scripts/mode-compiler.py:{name}:", "\n".join(problems), text)
+        problems, _ = CNC.check_repository(self._minimal_repo(scripts={"mode-compiler.py": "A = 5\nB = A\n"}))
+        self.assertEqual([p.split(":")[1] for p in problems], ["A", "B"])
+        problems, _ = CNC.check_repository(self._minimal_repo(scripts={"mode-compiler.py": "def f(a):\n    return int(a)\n"}))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("unlisted reading of a number scripts/mode-compiler.py:f:", problems[0])
+        quiet = "NAME = 'x'\nQUIET = True\np.add_argument('--store', type=Path)\np.add_argument('--node')\ndef f():\n    return 5\n"
+        self.assertEqual(CNC.check_repository(self._minimal_repo(scripts={"mode-compiler.py": quiet}))[0], [])
+        other = {"new-judge.py": "SCHEMA = 'shadow-verdict@1'\n", "test_new_judge.py": "SCHEMA = 'shadow-verdict@1'\n"}
+        problems, _ = CNC.check_repository(self._minimal_repo(scripts=other))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("scripts/new-judge.py: names the shadow verdicts", problems[0])
+
+    def test_a_scripts_contract_names_one_number_and_a_copy_equals_what_it_copies(self):
+        contract = {"id": "NC-GAP", "unit": "s", "scope": "s", "source": "script", "promises": "p", "not": "n", "refs": ["ADR-0001"]}
+        nc = '    script!(\n        "NC-GAP",\n        "scripts/mode-compiler.py",\n        "GAP"\n    );\n'
+        mirror = {"path": "scripts/mode-compiler.py", "name": "ROOM", "value": "8 * 8", "category": CNC.MIRROR, "contract": "NC-CAP",
+                  "reason": "the node's own bound"}
+
+        def said(text="GAP = 7200\nROOM = 8 * 8\n", **change):
+            return "\n".join(CNC.check_repository(self._minimal_repo(
+                nc_extra=nc, json_extra=[contract], scripts={"mode-compiler.py": text}, script_exemptions=[{**mirror, **change}]))[0])
+
+        self.assertEqual(said(), "")                                # CAP is 64
+        self.assertIn("is '8 * 9' in the code", said("GAP = 7200\nROOM = 8 * 9\n"))
+        self.assertIn("'8 * 9' is not the number of 'NC-CAP', '64'", said("GAP = 7200\nROOM = 8 * 9\n", value="8 * 9"))
+        self.assertIn("is not the number of 'NC-NONE'", said(contract="NC-NONE"))
+        self.assertIn("script! NC-GAP: scripts/mode-compiler.py has no number GAP", said("ROOM = 8 * 8\n"))
+        self.assertIn("script! NC-GAP", said("GAP = 7200\nGAP = 60\nROOM = 8 * 8\n"))
+        self.assertEqual([CNC.product(t) for t in ("64 * 1024", "1_000", "2 ** 3", "-1", "1.5", "", None)], [65536, 1000] + [None] * 5)
 
     def test_new_uncontracted_scalar_or_duration_const_fails(self):
         r = self._minimal_repo(extra_rust="pub const NEW_BOUND: usize = 128;\npub const WAIT: Duration = Duration::from_secs(5);\n")

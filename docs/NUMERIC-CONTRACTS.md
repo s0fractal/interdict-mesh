@@ -3,7 +3,7 @@
 Generated from `docs/numeric-contracts.json` and the constants themselves by
 `orchestrator/src/numeric_contracts_tests.rs`; do not edit (roadmap goal G5). The value
 column is read from the code (for a flag or a setting of the peers file, what the node runs
-with when it is not given); the words are the contract. Behaviour that depends on a
+with when it is not given; an argument has no value but the one typed); the words are the contract. Behaviour that depends on a
 bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.
 
 ## Mesh handshake and connections (ADR-0013)
@@ -189,10 +189,28 @@ bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.
 
 | Id | Constant, flag or setting | Value | Unit | Scope | Source | Promises | Does not promise | Refs |
 |---|---|---|---|---|---|---|---|---|
+| NC-GATE-MIN-DECISIONS | `--shadow-gateMIN_DECISIONS` | given, no default | blocks | one source: those of its blocks that have an outcome in the audit log the gate reads | operator, in the command that runs the gate: monitor --regret or --shadow-verdicts, or scripts/shadow-bridge.py file --gate, which files it with the verdict; mode-compiler.py compile --gate counts only verdicts filed under the same one | a source with fewer is INSUFFICIENT_DECISIONS, whatever its other counts; 0, or a command without it, is refused and judges nobody | that this many blocks are evidence enough, or a value to start from: the gate has no default, and says nothing of how old the blocks are | ADR-0014, ADR-0036, `shadow_gate_enforces_policy_partition_utility_unknown_and_exact_ratio` |
+| NC-GATE-MIN-USEFUL | `--shadow-gateMIN_USEFUL` | given, no default | blocks | one source: those of its blocks whose outcome the log holds as useful | operator, in the command that runs the gate: monitor --regret or --shadow-verdicts, or scripts/shadow-bridge.py file --gate, which files it with the verdict; mode-compiler.py compile --gate counts only verdicts filed under the same one | a source with enough blocks but fewer useful ones is INSUFFICIENT_UTILITY; 0 is refused | that a useful block stopped an attack: it is one that dropped at least one packet and that no correction followed | ADR-0014, ADR-0036, `shadow_gate_enforces_policy_partition_utility_unknown_and_exact_ratio` |
+| NC-GATE-MAX-REGRET | `--shadow-gateNUM/DEN` | given, no default | share, as a fraction of two whole numbers | one source: its regretted and its unknown blocks together, out of all its blocks | operator, in the command that runs the gate: monitor --regret or --shadow-verdicts, or scripts/shadow-bridge.py file --gate, which files it with the verdict; mode-compiler.py compile --gate counts only verdicts filed under the same one | a source above NUM/DEN is REGRET_EXCEEDED and one exactly at it is not, compared in whole numbers without rounding; DEN 0 or NUM above DEN is refused | a share of regret alone: a block whose outcome is unknown counts against the source; and at 1/1 nothing is above it | ADR-0014, ADR-0036, `shadow_gate_enforces_policy_partition_utility_unknown_and_exact_ratio` |
 | NC-GATE-FLUSHES | `orchestrator::limits::MAX_FLUSHES` | 4 096 | flushes | operator flushes monitor keeps while it reads one audit log | compile-time constant | when one is dropped for room, the gate answers AUDIT_GAP for every source instead of judging without it | a bound on the log's length or on how long reading it takes | ADR-0036 |
 | NC-GATE-ENDS | `orchestrator::limits::MAX_ENDS` | 16 | records | one target: ends that wait for their outcome, and, apart from them, corrections | compile-time constant | when a correction still within NC-GATE-CORRECTIONS is dropped for room, the gate answers AUDIT_GAP for every source instead of judging without it | that a target's every end is matched to its own block: an end dropped from the first list only leaves the human report's reason less exact | ADR-0036, `ends_waiting_for_their_outcome_are_bounded_and_dated` |
 | NC-GATE-CORRECTIONS | `orchestrator::limits::CORRECTION_HORIZON_MS` | 3 600 000 | ms | one target's operator lifts and protected releases, kept for outcomes still to come | compile-time constant | a correction is kept at least this long, unless NC-GATE-ENDS drops it and the gate says AUDIT_GAP, so an outcome written within it is counted as regret where the correction covers it | that a correction is known at all: harm nobody reported leaves no record | ADR-0036 |
 | NC-GATE-FLUSH-WINDOW | `orchestrator::limits::FLUSH_WINDOW_MS` | 3 000 | ms | an outcome that follows a flush with no record naming its end | compile-time constant | within it the outcome counts as corrected by the flush, which is regret; later it is listed as other | that an outcome past it was right: what its end was is not known | ADR-0036, `a_flush_is_counted_only_for_what_it_can_have_released` |
+
+## From a verdict to a mode (scripts; ADR-0036, ADR-0037, ADR-0038)
+
+| Id | Constant, flag or setting | Value | Unit | Scope | Source | Promises | Does not promise | Refs |
+|---|---|---|---|---|---|---|---|---|
+| NC-VERDICT-RENEWAL | `scripts/shadow-bridge.py:REFRESH_SECONDS` | 3 600 | s | one source's shadow verdict in the store | constant of the script | a run that finds the newest version at least this old files it again although it says the same, so a verdict still kept up can be told from an old one | that anything runs the bridge this often: the operator's timer does | ADR-0036 |
+| NC-VERDICT-SOURCES | `scripts/shadow-bridge.py:MAX_SOURCES` | 64 | sources | one run of the bridge | constant of the script | a run that judged more local sources files nothing and fails | that the node keeps a mode for this many: it keeps NC-SOURCE-MODES, and the compiler refuses a store that judges more | ADR-0036 |
+| NC-VERDICT-GAP | `scripts/mode-compiler.py:MAX_VERDICT_GAP_SECONDS` | 7 200 | s | one source's verdicts: from one version to the next, and from the newest to the run | constant of the script | a source whose newest verdict is older observes; a longer gap between two versions ends the run of ELIGIBLE ones that NC-BRAKE measures | that a source stops dropping this soon after the bridge stops: the table changes only when the compiler runs, and the node keeps the table it has | ADR-0037 |
+| NC-BRAKE | `scripts/mode-compiler.py:--brake` | given, no default | s | one source: how long its verdicts have been ELIGIBLE without a break | operator: --brake of mode-compiler.py compile, within NC-BRAKE-MIN and NC-BRAKE-MAX | a source drops only once they have been so for this long, under the --gate policy and since its last reproduced challenge | that the source was right for this long, or a value to start from: the command has no default | ADR-0037 |
+| NC-BRAKE-MIN | `scripts/mode-compiler.py:MIN_BRAKE_SECONDS` | 60 | s | --brake of one run | constant of the script | a run with a shorter one is refused and writes nothing | that this long is enough to judge a source | ADR-0037 |
+| NC-BRAKE-MAX | `scripts/mode-compiler.py:MAX_BRAKE_SECONDS` | 2 592 000 | s | --brake of one run | constant of the script | a run with a longer one is refused and writes nothing | that a source observed for this long drops: its verdicts decide | ADR-0037 |
+| NC-CHALLENGERS | `scripts/mode-compiler.py:MAX_CHALLENGERS` | 8 | actors | one run of the compiler, and one of source-challenge.py replay | constant of mode-compiler.py; source-challenge.py holds a copy the check keeps equal | a run that names more is refused, so at most this many actors can return a source to observe | that each is another person: an actor is a key the store trusts | ADR-0037, ADR-0038 |
+| NC-CHALLENGE-WINDOW | `scripts/mode-compiler.py:CHALLENGE_WINDOW_SECONDS` | 86 400 | s | one challenger | constant of the script | the window NC-CHALLENGES-PER-WINDOW counts in, by the time of the first replay that reproduced each challenge | that a challenge stops counting when it has passed: one that counted ends the ELIGIBLE run it stands against for good | ADR-0037 |
+| NC-CHALLENGES-PER-WINDOW | `scripts/mode-compiler.py:MAX_CHALLENGES_PER_WINDOW` | 4 | challenges | one challenger in any NC-CHALLENGE-WINDOW | constant of the script | later reproduced ones change no mode, and the run names them in its answer | that a true counterexample is always heard: one past it waits for another challenger, or to be filed again | ADR-0037 |
+| NC-REPLAYS-PER-RUN | `scripts/source-challenge.py:MAX_REPLAYS` | 64 | challenges | one run of source-challenge.py replay | constant of the script | a run attests on at most this many, and the next run takes the rest | when the next run is: until it, a source with an unreplayed challenge keeps its mode | ADR-0038 |
 
 ## Numbers without a contract
 
@@ -325,3 +343,23 @@ As the code declares them (`docs/numeric-contract-exemptions.json`, held to the 
 | orchestrator/src/p2p.rs | `PeerEntry.node_id` | read from the file | identifier | Which node the entry pins |
 | orchestrator/src/state_input.rs | `State.saved_ms` | read from the file | protocol-format | When the node's own state file was written |
 | orchestrator/src/state_input.rs | `State.schema` | read from the file | protocol-format | Version of the node's own state file |
+| scripts/mode-compiler.py | `scripts/mode-compiler.py:--now` | `type=int` | adapter-local | The time a run takes for now, for a test or to ask what a past moment gave; the clock otherwise |
+| scripts/mode-compiler.py | `CONTROL_SECONDS` | `10` | internal-heuristic | How long the compiler waits for the node's answer; past it the run fails with the table already written, and the next run asks again |
+| scripts/mode-compiler.py | `LOCK_POLL_SECONDS` | `0.05` | internal-heuristic | How often a run that waits for another looks again |
+| scripts/mode-compiler.py | `LOCK_SECONDS` | `60` | adapter-local | How long a run waits for another; past it nothing is written |
+| scripts/mode-compiler.py | `MAX_CAUSE_BYTES` | `256` | mirror | The compiler cuts a cause to what the node takes |
+| scripts/mode-compiler.py | `MAX_FILE_BYTES` | `64 * 1024` | mirror | The compiler writes no table the node would not read |
+| scripts/mode-compiler.py | `MAX_REPLY_BYTES` | `1024` | internal-heuristic | The longest answer of the node the compiler reads; a longer one fails the run |
+| scripts/mode-compiler.py | `MAX_SOURCES` | `16` | mirror | The compiler writes no more sources than the node keeps modes for |
+| scripts/shadow-bridge.py | `LOCK_POLL_SECONDS` | `0.05` | internal-heuristic | How often a run that waits for another looks again |
+| scripts/shadow-bridge.py | `LOCK_SECONDS` | `MONITOR_SECONDS + 60` | adapter-local | How long a run waits for another; past it nothing is filed, and NC-VERDICT-GAP says what old verdicts come to |
+| scripts/shadow-bridge.py | `MAX_INT` | `2 ** 53 - 1` | protocol-format | The largest whole number a Warrant record holds |
+| scripts/shadow-bridge.py | `MAX_OUTPUT_BYTES` | `1024 * 1024` | adapter-local | The longest answer of monitor the bridge reads; past it nothing is filed, and NC-VERDICT-GAP says what old verdicts come to |
+| scripts/shadow-bridge.py | `MONITOR_SECONDS` | `600` | adapter-local | How long the bridge lets monitor run; past it nothing is filed, and NC-VERDICT-GAP says what old verdicts come to |
+| scripts/source-challenge.py | `LOCK_POLL_SECONDS` | `0.05` | internal-heuristic | How often a run that waits for another looks again |
+| scripts/source-challenge.py | `LOCK_SECONDS` | `MONITOR_SECONDS + 60` | adapter-local | How long a run waits for another; past it nothing is filed |
+| scripts/source-challenge.py | `MAX_CHALLENGERS` | `8` | mirror | A replay names as many challengers as the compiler does |
+| scripts/source-challenge.py | `MAX_DUMP_BYTES` | `256 * 1024 * 1024` | adapter-local | The longest dump of the audit log the script reads; past it nothing is filed |
+| scripts/source-challenge.py | `MAX_GOOD` | `16` | adapter-local | Networks one run takes; a command with more is refused |
+| scripts/source-challenge.py | `MAX_RECORDS` | `16` | adapter-local | Records one challenge cites, one being enough for it; the next run cites the rest |
+| scripts/source-challenge.py | `MONITOR_SECONDS` | `600` | adapter-local | How long the script lets monitor run; past it nothing is filed |

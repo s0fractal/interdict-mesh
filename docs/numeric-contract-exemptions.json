@@ -1,6 +1,6 @@
 {
   "format": "interdict.numeric-contract-exemptions@1",
-  "about": "Explicitly exempted non-test constants and statics of any type but words in common/src and orchestrator/src, and command-line flags that take a number (flag_exemptions), and numbers read from a file the node never writes (setting_exemptions; a per-peer-override names the contract of the bound it sets), not contracted in docs/numeric-contracts.json (obligation 7a1a6196). `value` is what the code declares, for a flag its attribute: one changed in the code alone is refused, and the listing at the end of docs/NUMERIC-CONTRACTS.md shows it. Enforced together with nc!, flag! and setting! by scripts/check-numeric-contracts.py.",
+  "about": "Explicitly exempted non-test constants and statics of any type but words in common/src and orchestrator/src, and command-line flags that take a number (flag_exemptions), and numbers read from a file the node never writes (setting_exemptions; a per-peer-override names the contract of the bound it sets), not contracted in docs/numeric-contracts.json (obligation 7a1a6196); and numbers of the scripts that decide a source's mode (script_exemptions; a mirror names the contract of the number it copies, and equals it); and every function that reads a number from text by hand (readings; an operator-input names the contracts of what it reads). `value` is what the code declares, for a flag its attribute: one changed in the code alone is refused, and the listing at the end of docs/NUMERIC-CONTRACTS.md shows it. Enforced together with nc!, flag!, setting!, argument! and script! by scripts/check-numeric-contracts.py.",
   "exemptions": [
     {
       "path": "common/src/audit_log.rs",
@@ -870,6 +870,405 @@
       "setting": "State.schema",
       "category": "protocol-format",
       "reason": "Version of the node's own state file"
+    }
+  ],
+  "readings": [
+    {
+      "path": "common/src/audit_log.rs",
+      "fn": "rotated_segments",
+      "value": "1 time",
+      "category": "protocol-format",
+      "reason": "The first record number in a segment's file name, twenty digits"
+    },
+    {
+      "path": "orchestrator/src/attack_reports.rs",
+      "fn": "parse",
+      "value": "1 time",
+      "category": "record-field",
+      "reason": "Packets per second a detector reports; shown and logged, not compared with a bound"
+    },
+    {
+      "path": "orchestrator/src/audit_anchor.rs",
+      "fn": "parse",
+      "value": "3 times",
+      "category": "record-field",
+      "reason": "Node, record count and head of an anchor line the node wrote"
+    },
+    {
+      "path": "orchestrator/src/audit_witness.rs",
+      "fn": "parse",
+      "value": "3 times",
+      "category": "record-field",
+      "reason": "Issuer, record count and head of a witness record the node wrote"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-crowdsec.rs",
+      "fn": "batch_from",
+      "value": "3 times",
+      "category": "identifier",
+      "reason": "The id of a CrowdSec decision"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-crowdsec.rs",
+      "fn": "duration_secs",
+      "value": "1 time",
+      "category": "record-field",
+      "reason": "How long a CrowdSec decision lasts; the node holds the block to NC-BLOCK-TTL-MAX"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-ctl.rs",
+      "fn": "node_uids_from_env",
+      "value": "1 time",
+      "category": "identifier",
+      "reason": "INTERDICT_NODE_UIDS: the users whose telemetry is taken"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-ctl.rs",
+      "fn": "parse_bans",
+      "value": "1 time",
+      "category": "record-field",
+      "reason": "The count at the head of the node's LIST_BANS answer"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-ctl.rs",
+      "fn": "process_trident_telemetry",
+      "value": "2 times",
+      "category": "identifier",
+      "reason": "The node id of a heartbeat and of a telemetry record"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-suricata.rs",
+      "fn": "decide",
+      "value": "3 times",
+      "category": "record-field",
+      "reason": "Severity and signature id of an alert, and the address it was sent to; the severity a block needs is the flag --max-severity"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-suricata.rs",
+      "fn": "forwarding_age_secs",
+      "value": "1 time",
+      "category": "adapter-local",
+      "reason": "The value of the flag --max-alert-age-secs, listed with the flags"
+    },
+    {
+      "path": "orchestrator/src/bin/monitor.rs",
+      "fn": "get_ebpf_active_blocks",
+      "value": "1 time",
+      "category": "cli-display",
+      "reason": "Bytes of an address in bpftool's dump"
+    },
+    {
+      "path": "orchestrator/src/bin/monitor.rs",
+      "fn": "parse_outcome",
+      "value": "2 times",
+      "category": "record-field",
+      "reason": "Drops and seconds of an outcome record the node wrote"
+    },
+    {
+      "path": "orchestrator/src/bin/monitor.rs",
+      "fn": "parse_regret_args",
+      "value": "4 times",
+      "category": "operator-input",
+      "contracts": [
+        "NC-GATE-MIN-DECISIONS",
+        "NC-GATE-MIN-USEFUL",
+        "NC-GATE-MAX-REGRET"
+      ],
+      "reason": "The policy of the shadow gate, typed after --shadow-gate"
+    },
+    {
+      "path": "orchestrator/src/bin/monitor.rs",
+      "fn": "regret_counted",
+      "value": "4 times",
+      "category": "record-field",
+      "reason": "Times and counts of the audit records the node wrote"
+    },
+    {
+      "path": "orchestrator/src/bin/trident_trap.rs",
+      "fn": "parse",
+      "value": "2 times",
+      "category": "identifier",
+      "reason": "INTERDICT_TRAP_PORTS and the address in INTERDICT_JAIL_ADDR"
+    },
+    {
+      "path": "orchestrator/src/block_policy.rs",
+      "fn": "builtin",
+      "value": "1 time",
+      "category": "identifier",
+      "reason": "The networks protected without being asked, written in the source"
+    },
+    {
+      "path": "orchestrator/src/block_policy.rs",
+      "fn": "parse_ipv4_default_gateways",
+      "value": "1 time",
+      "category": "record-field",
+      "reason": "A gateway's address in the kernel's route table"
+    },
+    {
+      "path": "orchestrator/src/block_policy.rs",
+      "fn": "parse_ipv6_default_gateways",
+      "value": "1 time",
+      "category": "record-field",
+      "reason": "A gateway's address in the kernel's route table"
+    },
+    {
+      "path": "orchestrator/src/cluster_state.rs",
+      "fn": "parse_storm_threshold",
+      "value": "1 time",
+      "category": "operator-input",
+      "contracts": [
+        "NC-STORM-THRESHOLD"
+      ],
+      "reason": "The value of the flag --storm-threshold"
+    },
+    {
+      "path": "orchestrator/src/delivery.rs",
+      "fn": "push_with_deadline",
+      "value": "2 times",
+      "category": "record-field",
+      "reason": "The ttl of a line an adapter built, read back to count it down; the node holds the block to NC-BLOCK-TTL-MAX"
+    },
+    {
+      "path": "orchestrator/src/flowspec.rs",
+      "fn": "has_canonical_discard",
+      "value": "6 times",
+      "category": "protocol-format",
+      "reason": "Types, lengths and the rate of a route in GoBGP's answer"
+    },
+    {
+      "path": "orchestrator/src/flowspec.rs",
+      "fn": "parse_rib",
+      "value": "5 times",
+      "category": "protocol-format",
+      "reason": "Types, offsets and lengths of a route in GoBGP's answer"
+    },
+    {
+      "path": "orchestrator/src/main.rs",
+      "fn": "main",
+      "value": "4 times",
+      "category": "identifier",
+      "reason": "The addresses of --p2p-bind and --upstream-router, and the two halves of --flowspec-community"
+    },
+    {
+      "path": "orchestrator/src/mesh_sync.rs",
+      "fn": "dispatch_flowspec_v6",
+      "value": "1 time",
+      "category": "identifier",
+      "reason": "The address of a prefix"
+    },
+    {
+      "path": "orchestrator/src/metrics.rs",
+      "fn": "vm_rss_kb",
+      "value": "1 time",
+      "category": "runtime-state",
+      "reason": "The process's resident memory as the kernel states it"
+    },
+    {
+      "path": "orchestrator/src/replay.rs",
+      "fn": "at",
+      "value": "1 time",
+      "category": "record-field",
+      "reason": "The time of a record the node wrote"
+    },
+    {
+      "path": "orchestrator/src/replay.rs",
+      "fn": "consume",
+      "value": "1 time",
+      "category": "record-field",
+      "reason": "The ttl a recorded signal asked for"
+    },
+    {
+      "path": "orchestrator/src/replay.rs",
+      "fn": "parse",
+      "value": "1 time",
+      "category": "record-field",
+      "reason": "The bounds a recorded start ran with, which the replay takes over"
+    },
+    {
+      "path": "orchestrator/src/signal.rs",
+      "fn": "split_verb",
+      "value": "1 time",
+      "category": "record-field",
+      "reason": "The ttl a signal asks for, 1 or more; the node holds the block to NC-BLOCK-TTL-MAX"
+    },
+    {
+      "path": "scripts/mode-compiler.py",
+      "fn": "parse_gate",
+      "value": "4 times",
+      "category": "operator-input",
+      "contracts": [
+        "NC-GATE-MIN-DECISIONS",
+        "NC-GATE-MIN-USEFUL",
+        "NC-GATE-MAX-REGRET"
+      ],
+      "reason": "The policy a verdict must have been judged under, typed after --gate"
+    },
+    {
+      "path": "scripts/mode-compiler.py",
+      "fn": "run",
+      "value": "1 time",
+      "category": "runtime-state",
+      "reason": "The clock, in whole seconds"
+    },
+    {
+      "path": "scripts/shadow-bridge.py",
+      "fn": "file",
+      "value": "1 time",
+      "category": "runtime-state",
+      "reason": "The clock, in whole seconds"
+    },
+    {
+      "path": "scripts/source-challenge.py",
+      "fn": "read_chain",
+      "value": "2 times",
+      "category": "protocol-format",
+      "reason": "The number of a record in monitor's dump"
+    }
+  ],
+  "script_exemptions": [
+    {
+      "path": "scripts/mode-compiler.py",
+      "name": "--now",
+      "value": "type=int",
+      "category": "adapter-local",
+      "reason": "The time a run takes for now, for a test or to ask what a past moment gave; the clock otherwise"
+    },
+    {
+      "path": "scripts/mode-compiler.py",
+      "name": "CONTROL_SECONDS",
+      "value": "10",
+      "category": "internal-heuristic",
+      "reason": "How long the compiler waits for the node's answer; past it the run fails with the table already written, and the next run asks again"
+    },
+    {
+      "path": "scripts/mode-compiler.py",
+      "name": "LOCK_POLL_SECONDS",
+      "value": "0.05",
+      "category": "internal-heuristic",
+      "reason": "How often a run that waits for another looks again"
+    },
+    {
+      "path": "scripts/mode-compiler.py",
+      "name": "LOCK_SECONDS",
+      "value": "60",
+      "category": "adapter-local",
+      "reason": "How long a run waits for another; past it nothing is written"
+    },
+    {
+      "path": "scripts/mode-compiler.py",
+      "name": "MAX_CAUSE_BYTES",
+      "value": "256",
+      "category": "mirror",
+      "contract": "NC-SOURCE-CAUSE-BYTES",
+      "reason": "The compiler cuts a cause to what the node takes"
+    },
+    {
+      "path": "scripts/mode-compiler.py",
+      "name": "MAX_FILE_BYTES",
+      "value": "64 * 1024",
+      "category": "mirror",
+      "contract": "NC-SOURCE-MODES-FILE",
+      "reason": "The compiler writes no table the node would not read"
+    },
+    {
+      "path": "scripts/mode-compiler.py",
+      "name": "MAX_REPLY_BYTES",
+      "value": "1024",
+      "category": "internal-heuristic",
+      "reason": "The longest answer of the node the compiler reads; a longer one fails the run"
+    },
+    {
+      "path": "scripts/mode-compiler.py",
+      "name": "MAX_SOURCES",
+      "value": "16",
+      "category": "mirror",
+      "contract": "NC-SOURCE-MODES",
+      "reason": "The compiler writes no more sources than the node keeps modes for"
+    },
+    {
+      "path": "scripts/shadow-bridge.py",
+      "name": "LOCK_POLL_SECONDS",
+      "value": "0.05",
+      "category": "internal-heuristic",
+      "reason": "How often a run that waits for another looks again"
+    },
+    {
+      "path": "scripts/shadow-bridge.py",
+      "name": "LOCK_SECONDS",
+      "value": "MONITOR_SECONDS + 60",
+      "category": "adapter-local",
+      "reason": "How long a run waits for another; past it nothing is filed, and NC-VERDICT-GAP says what old verdicts come to"
+    },
+    {
+      "path": "scripts/shadow-bridge.py",
+      "name": "MAX_INT",
+      "value": "2 ** 53 - 1",
+      "category": "protocol-format",
+      "reason": "The largest whole number a Warrant record holds"
+    },
+    {
+      "path": "scripts/shadow-bridge.py",
+      "name": "MAX_OUTPUT_BYTES",
+      "value": "1024 * 1024",
+      "category": "adapter-local",
+      "reason": "The longest answer of monitor the bridge reads; past it nothing is filed, and NC-VERDICT-GAP says what old verdicts come to"
+    },
+    {
+      "path": "scripts/shadow-bridge.py",
+      "name": "MONITOR_SECONDS",
+      "value": "600",
+      "category": "adapter-local",
+      "reason": "How long the bridge lets monitor run; past it nothing is filed, and NC-VERDICT-GAP says what old verdicts come to"
+    },
+    {
+      "path": "scripts/source-challenge.py",
+      "name": "LOCK_POLL_SECONDS",
+      "value": "0.05",
+      "category": "internal-heuristic",
+      "reason": "How often a run that waits for another looks again"
+    },
+    {
+      "path": "scripts/source-challenge.py",
+      "name": "LOCK_SECONDS",
+      "value": "MONITOR_SECONDS + 60",
+      "category": "adapter-local",
+      "reason": "How long a run waits for another; past it nothing is filed"
+    },
+    {
+      "path": "scripts/source-challenge.py",
+      "name": "MAX_CHALLENGERS",
+      "value": "8",
+      "category": "mirror",
+      "contract": "NC-CHALLENGERS",
+      "reason": "A replay names as many challengers as the compiler does"
+    },
+    {
+      "path": "scripts/source-challenge.py",
+      "name": "MAX_DUMP_BYTES",
+      "value": "256 * 1024 * 1024",
+      "category": "adapter-local",
+      "reason": "The longest dump of the audit log the script reads; past it nothing is filed"
+    },
+    {
+      "path": "scripts/source-challenge.py",
+      "name": "MAX_GOOD",
+      "value": "16",
+      "category": "adapter-local",
+      "reason": "Networks one run takes; a command with more is refused"
+    },
+    {
+      "path": "scripts/source-challenge.py",
+      "name": "MAX_RECORDS",
+      "value": "16",
+      "category": "adapter-local",
+      "reason": "Records one challenge cites, one being enough for it; the next run cites the rest"
+    },
+    {
+      "path": "scripts/source-challenge.py",
+      "name": "MONITOR_SECONDS",
+      "value": "600",
+      "category": "adapter-local",
+      "reason": "How long the script lets monitor run; past it nothing is filed"
     }
   ]
 }

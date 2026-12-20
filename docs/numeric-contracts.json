@@ -1,6 +1,6 @@
 {
   "format": "interdict.numeric-contracts@1",
-  "about": "Numeric contracts of the node's critical bounds (roadmap goal G5). Each entry names one constant, or one flag of the node, by a stable id and says its unit, its scope, where its value comes from, what it promises and what it does not. The value is never written here: orchestrator/src/numeric_contracts_tests.rs reads it from the constant itself (for a flag, from the node's arguments parsed with no flag given), holds this file's ids to the constants and flags it lists (both ways) and renders docs/NUMERIC-CONTRACTS.md, which CI compares byte for byte (NUMERIC_CONTRACTS_WRITE=1 rewrites it). Behaviour that depends on a bound stays a sokol-contract@1 row of docs/INVARIANTS.md; an entry here cites it.",
+  "about": "Numeric contracts of the node's critical bounds (roadmap goal G5). Each entry names one constant, one flag of the node, one argument an operator types or one number of a script that decides a source's mode, by a stable id and says its unit, its scope, where its value comes from, what it promises and what it does not. The value is never written here: orchestrator/src/numeric_contracts_tests.rs reads it from the constant itself (for a flag, from the node's arguments parsed with no flag given), holds this file's ids to the constants and flags it lists (both ways) and renders docs/NUMERIC-CONTRACTS.md, which CI compares byte for byte (NUMERIC_CONTRACTS_WRITE=1 rewrites it). Behaviour that depends on a bound stays a sokol-contract@1 row of docs/INVARIANTS.md; an entry here cites it.",
   "groups": [
     {
       "title": "Mesh handshake and connections (ADR-0013)",
@@ -1393,6 +1393,45 @@
       "title": "The shadow gate's reading of the audit log (monitor; ADR-0036)",
       "contracts": [
         {
+          "id": "NC-GATE-MIN-DECISIONS",
+          "unit": "blocks",
+          "scope": "one source: those of its blocks that have an outcome in the audit log the gate reads",
+          "source": "operator, in the command that runs the gate: monitor --regret or --shadow-verdicts, or scripts/shadow-bridge.py file --gate, which files it with the verdict; mode-compiler.py compile --gate counts only verdicts filed under the same one",
+          "promises": "a source with fewer is INSUFFICIENT_DECISIONS, whatever its other counts; 0, or a command without it, is refused and judges nobody",
+          "not": "that this many blocks are evidence enough, or a value to start from: the gate has no default, and says nothing of how old the blocks are",
+          "refs": [
+            "ADR-0014",
+            "ADR-0036",
+            "shadow_gate_enforces_policy_partition_utility_unknown_and_exact_ratio"
+          ]
+        },
+        {
+          "id": "NC-GATE-MIN-USEFUL",
+          "unit": "blocks",
+          "scope": "one source: those of its blocks whose outcome the log holds as useful",
+          "source": "operator, in the command that runs the gate: monitor --regret or --shadow-verdicts, or scripts/shadow-bridge.py file --gate, which files it with the verdict; mode-compiler.py compile --gate counts only verdicts filed under the same one",
+          "promises": "a source with enough blocks but fewer useful ones is INSUFFICIENT_UTILITY; 0 is refused",
+          "not": "that a useful block stopped an attack: it is one that dropped at least one packet and that no correction followed",
+          "refs": [
+            "ADR-0014",
+            "ADR-0036",
+            "shadow_gate_enforces_policy_partition_utility_unknown_and_exact_ratio"
+          ]
+        },
+        {
+          "id": "NC-GATE-MAX-REGRET",
+          "unit": "share, as a fraction of two whole numbers",
+          "scope": "one source: its regretted and its unknown blocks together, out of all its blocks",
+          "source": "operator, in the command that runs the gate: monitor --regret or --shadow-verdicts, or scripts/shadow-bridge.py file --gate, which files it with the verdict; mode-compiler.py compile --gate counts only verdicts filed under the same one",
+          "promises": "a source above NUM/DEN is REGRET_EXCEEDED and one exactly at it is not, compared in whole numbers without rounding; DEN 0 or NUM above DEN is refused",
+          "not": "a share of regret alone: a block whose outcome is unknown counts against the source; and at 1/1 nothing is above it",
+          "refs": [
+            "ADR-0014",
+            "ADR-0036",
+            "shadow_gate_enforces_policy_partition_utility_unknown_and_exact_ratio"
+          ]
+        },
+        {
           "id": "NC-GATE-FLUSHES",
           "unit": "flushes",
           "scope": "operator flushes monitor keeps while it reads one audit log",
@@ -1436,6 +1475,122 @@
           "refs": [
             "ADR-0036",
             "a_flush_is_counted_only_for_what_it_can_have_released"
+          ]
+        }
+      ]
+    },
+    {
+      "title": "From a verdict to a mode (scripts; ADR-0036, ADR-0037, ADR-0038)",
+      "contracts": [
+        {
+          "id": "NC-VERDICT-RENEWAL",
+          "unit": "s",
+          "scope": "one source's shadow verdict in the store",
+          "source": "constant of the script",
+          "promises": "a run that finds the newest version at least this old files it again although it says the same, so a verdict still kept up can be told from an old one",
+          "not": "that anything runs the bridge this often: the operator's timer does",
+          "refs": [
+            "ADR-0036"
+          ]
+        },
+        {
+          "id": "NC-VERDICT-SOURCES",
+          "unit": "sources",
+          "scope": "one run of the bridge",
+          "source": "constant of the script",
+          "promises": "a run that judged more local sources files nothing and fails",
+          "not": "that the node keeps a mode for this many: it keeps NC-SOURCE-MODES, and the compiler refuses a store that judges more",
+          "refs": [
+            "ADR-0036"
+          ]
+        },
+        {
+          "id": "NC-VERDICT-GAP",
+          "unit": "s",
+          "scope": "one source's verdicts: from one version to the next, and from the newest to the run",
+          "source": "constant of the script",
+          "promises": "a source whose newest verdict is older observes; a longer gap between two versions ends the run of ELIGIBLE ones that NC-BRAKE measures",
+          "not": "that a source stops dropping this soon after the bridge stops: the table changes only when the compiler runs, and the node keeps the table it has",
+          "refs": [
+            "ADR-0037"
+          ]
+        },
+        {
+          "id": "NC-BRAKE",
+          "unit": "s",
+          "scope": "one source: how long its verdicts have been ELIGIBLE without a break",
+          "source": "operator: --brake of mode-compiler.py compile, within NC-BRAKE-MIN and NC-BRAKE-MAX",
+          "promises": "a source drops only once they have been so for this long, under the --gate policy and since its last reproduced challenge",
+          "not": "that the source was right for this long, or a value to start from: the command has no default",
+          "refs": [
+            "ADR-0037"
+          ]
+        },
+        {
+          "id": "NC-BRAKE-MIN",
+          "unit": "s",
+          "scope": "--brake of one run",
+          "source": "constant of the script",
+          "promises": "a run with a shorter one is refused and writes nothing",
+          "not": "that this long is enough to judge a source",
+          "refs": [
+            "ADR-0037"
+          ]
+        },
+        {
+          "id": "NC-BRAKE-MAX",
+          "unit": "s",
+          "scope": "--brake of one run",
+          "source": "constant of the script",
+          "promises": "a run with a longer one is refused and writes nothing",
+          "not": "that a source observed for this long drops: its verdicts decide",
+          "refs": [
+            "ADR-0037"
+          ]
+        },
+        {
+          "id": "NC-CHALLENGERS",
+          "unit": "actors",
+          "scope": "one run of the compiler, and one of source-challenge.py replay",
+          "source": "constant of mode-compiler.py; source-challenge.py holds a copy the check keeps equal",
+          "promises": "a run that names more is refused, so at most this many actors can return a source to observe",
+          "not": "that each is another person: an actor is a key the store trusts",
+          "refs": [
+            "ADR-0037",
+            "ADR-0038"
+          ]
+        },
+        {
+          "id": "NC-CHALLENGE-WINDOW",
+          "unit": "s",
+          "scope": "one challenger",
+          "source": "constant of the script",
+          "promises": "the window NC-CHALLENGES-PER-WINDOW counts in, by the time of the first replay that reproduced each challenge",
+          "not": "that a challenge stops counting when it has passed: one that counted ends the ELIGIBLE run it stands against for good",
+          "refs": [
+            "ADR-0037"
+          ]
+        },
+        {
+          "id": "NC-CHALLENGES-PER-WINDOW",
+          "unit": "challenges",
+          "scope": "one challenger in any NC-CHALLENGE-WINDOW",
+          "source": "constant of the script",
+          "promises": "later reproduced ones change no mode, and the run names them in its answer",
+          "not": "that a true counterexample is always heard: one past it waits for another challenger, or to be filed again",
+          "refs": [
+            "ADR-0037"
+          ]
+        },
+        {
+          "id": "NC-REPLAYS-PER-RUN",
+          "unit": "challenges",
+          "scope": "one run of source-challenge.py replay",
+          "source": "constant of the script",
+          "promises": "a run attests on at most this many, and the next run takes the rest",
+          "not": "when the next run is: until it, a source with an unreplayed challenge keeps its mode",
+          "refs": [
+            "ADR-0038"
           ]
         }
       ]
