@@ -6244,6 +6244,20 @@ mod tests {
         assert_eq!(n1.active(), 0);
     }
 
+    /// The time of the kernel's map operations is kept apart, and handed out once.
+    #[test]
+    fn the_kernels_time_is_kept_until_it_is_taken() {
+        let mut t = table(1, 1024);
+        assert_eq!(t.take_kernel_time(), Duration::ZERO);
+        for i in 0..1024u32 {
+            let net = format!("10.8.{}.{}", i / 256, i % 256);
+            signal(&mut t, "ids", &net, &net, T0, Some(60)).unwrap();
+        }
+        assert_eq!(t.active(), 1024);
+        assert!(t.take_kernel_time() > Duration::ZERO);
+        assert_eq!(t.take_kernel_time(), Duration::ZERO, "taken once");
+    }
+
     /// The blocks of a full table end while as many live claims wait for room: each tick gives what
     /// it frees to them, and the table is full again as soon as the last ended block is gone. At
     /// 256 a tick it held 768 of them then.

@@ -2943,6 +2943,35 @@ mod tests {
         }
     }
 
+    /// The metrics' figures of the table, read in one pass under the tick's lock.
+    #[test]
+    fn the_metrics_read_the_table_they_are_given() {
+        let policy = block_table::TtlPolicy {
+            base: Duration::from_secs(60),
+            max: Duration::from_secs(600),
+        };
+        let mut t = BlockTable::with_lists(AcceptLists, policy, 1);
+        let now = block_table::local_ms();
+        for at in ["198.51.100.1", "198.51.100.2", "2001:db8::1"] {
+            t.add_local(
+                parse_target(at).unwrap(),
+                block_table::ClaimKind::Detector,
+                "read once",
+                now,
+            )
+            .unwrap();
+        }
+        let mut s = metrics::Snapshot::default();
+        read_table(&t, &mut s);
+        assert_eq!(
+            (s.blocks_active_v4, s.blocks_active_v6, s.blocks_pending),
+            (2, 1, 0)
+        );
+        assert_eq!(s.blocks_capacity, common::BLOCKLIST_CAPACITY as usize);
+        assert_eq!(s.strikes_remembered, t.strike_memory().0);
+        assert!(s.strikes_remembered > 0, "nothing to tell it from unread");
+    }
+
     mod persistence {
         use super::*;
         use std::future::Future;
