@@ -43,7 +43,8 @@ VALID_CATEGORIES = frozenset({
 
 _CFG_ATTR_RE = re.compile(r"#\[[ \t]*cfg[ \t]*\(([^)]*)\)[ \t]*\]")
 _CFG_TOKEN_RE = re.compile(r"\b(?:test|kani)\b")
-_ITEM_START_RE = re.compile(r"\s*(?:pub\b\s*(?:\([^)]*\)\s*)?)?(?:(?:fn|struct|enum|impl|mod|use|const|static|type|trait|extern|unsafe|async|"
+# An item, but not the type `fn(u8)` or `unsafe extern "C" fn(u8)`, which a tuple's field may begin with.
+_ITEM_START_RE = re.compile(r"\s*(?:pub\b\s*(?:\([^)]*\)\s*)?)?(?!(?:(?:unsafe|extern)\b\s*|\"[^\"]*\"\s*)*fn\s*\()(?:(?:fn|struct|enum|impl|mod|use|const|static|type|trait|extern|unsafe|async|"
                             r"let)\b|union\s+\w|macro_rules\s*!)")
 _ITEM_RE = re.compile(r"\b(?:const|static)\s+(?:mut\s+)?(?:r#)?([A-Za-z]\w*|_\w+)\s*:(?!:)")  # `const _` names nothing
 _MACRO_ITEM_RE = re.compile(r"\b(?:const|static)\s+(?:mut\s+)?\$")
@@ -53,6 +54,8 @@ _NO_NAME_RE = re.compile(r"(?:(?<=\*)const|(?<=')static)\b|\b(?:const|static)\b(
                          r"(?:extern\b\s*(?:\"[^\"]*\"\s*)?)?(?:fn\b|\|)))")
 # Code from a file this check does not read.
 _ELSEWHERE_RE = re.compile(r"\binclude\s*!|#\s*\[[^\]]*\bpath\s*=")
+# A flag or a read type whose attribute is inside another: `#[cfg_attr(unix, derive(Deserialize))]`.
+_HIDDEN_ATTR_RE = re.compile(r"#\s*\[\s*cfg_attr\b[^\]]*\b(?:Deserialize|arg|clap)\b")
 _WORD_RE = re.compile(r"\b(?:const|static)\b")
 _TEXT_RE = re.compile(r"\(\)|str|\[str(?:;.*)?\]", re.DOTALL)
 _NUMERIC_TYPE_RE = re.compile(r"\b(?:[ui](?:8|16|32|64|128|size)|f32|f64|NonZero\w*|Duration)\b")
@@ -60,7 +63,7 @@ _NUMERIC_TYPE_RE = re.compile(r"\b(?:[ui](?:8|16|32|64|128|size)|f32|f64|NonZero
 # would not read as one.
 _PLAIN_FLAG_TYPES = frozenset({"Option", "Vec", "String", "bool", "std", "path", "PathBuf", "net", "SocketAddr",
                                "Enforce", "defense", "StormMode", "XdpMode"})
-_FLAG_FIELD_RE = re.compile(r"\s*(?:pub(?:\([a-z]+\))?\s+)?([a-z_][a-z0-9_]*)\s*:\s*([^\n]+)")
+_FLAG_FIELD_RE = re.compile(r"\s*(?:pub(?:\([a-z]+\))?\s+)?([a-z_][a-z0-9_]*)\s*:\s*(.+)", re.DOTALL)
 _FLAG_RE = re.compile(r'flag!\([ \t\r\n]*"([^"]+)"[ \t\r\n]*,[ \t\r\n]*args[ \t\r\n]*\.[ \t\r\n]*([a-z_0-9]+)')
 _SETTING_RE = re.compile(r'setting!\([ \t\r\n]*"([^"]+)"[ \t\r\n]*,[ \t\r\n]*([A-Za-z0-9_]+)[ \t\r\n]*\.[ \t\r\n]*([a-z_0-9]+)')
 _SCALAR_FIELD_RE = re.compile(r"(?:Option\s*<\s*)?(?:[ui](?:8|16|32|64|128|size)|f32|f64|(?:\w+::)*(?:NonZero\w*|Duration))\s*>?\s*\Z")
@@ -272,17 +275,20 @@ def _sole(declared: Declared, key: tuple[str, str], cid: str, problems: list[str
 
 
 def _until(code: str, i: int, stops: str, angles: bool) -> int:
-    """Where the first of `stops` stands outside every bracket, or what closes the surrounding one."""
-    opens, closes = ("([{<", ")]}>") if angles else ("([{", ")]}")
-    depth = 0
+    """Where the first of `stops` stands outside every bracket, or what closes the surrounding one; the end if neither does.
+    `angles` for a type: `<` and `>` are brackets there, but not inside round, square or curly ones, where an expression
+    compares and shifts: `[u8; 1 << 4]` (Codex on 06b7fca32839). `a<b>` inside those needs no count: no stop is read there."""
+    depth = generic = 0
     while i < len(code):
         ch = code[i]
         if angles and code[i:i + 2] == "->":
             i += 2
             continue
-        if depth == 0 and (ch in stops or ch in closes):
+        if depth == 0 and (ch in ")]}" or (generic == 0 and (ch in stops or (angles and ch == ">")))):
             return i
-        depth += (ch in opens) - (ch in closes)
+        depth += (ch in "([{") - (ch in ")]}")
+        if angles and depth == 0:
+            generic += (ch == "<") - (ch == ">")
         i += 1
     return i
 
@@ -292,12 +298,14 @@ def _is_text(declared: str) -> bool:
     return _TEXT_RE.fullmatch(re.sub(r"'\w+|&|\bmut\b|\s", "", declared)) is not None
 
 
-def _extract_consts(code: str, text: str, rel: str, target: Declared) -> None:
+def _extract_consts(code: str, text: str, rel: str, target: Declared, problems: list[str]) -> None:
     """Every `const` and `static` with a value, whatever its type but words. A type is not judged by its name: an
     alias, a path, a line break or a struct kept a bound out of the list before (Codex on 603e06de64d7). `code` finds it, `text`, with its strings, says it."""
     for m in _ITEM_RE.finditer(code):
         eq = _until(code, m.end(), "=;,", angles=True)
-        if code[eq:eq + 1] == "=" and not _is_text(code[m.end():eq]):
+        if code[eq:eq + 1] not in ("=", ";", ",", ">"):   # a value; none, in a trait or an extern block; a generic's
+            problems.append(f"{rel}:{code.count(chr(10), 0, m.start()) + 1}: the type of {m.group(1)} cannot be read")
+        elif code[eq] == "=" and not _is_text(code[m.end():eq]):
             _declare(target, (rel, m.group(1)), text[eq + 1:_until(code, eq + 1, ";", angles=False)])
 
 
@@ -326,8 +334,11 @@ def discover_constants(root: pathlib.Path, problems: list[str]) -> tuple[Declare
             continue
         built = strip_cfg_test_items(code)
         text = strip_comments_and_strings(texts[rel], preserve_strings=True)
-        _extract_consts(code, text, rel, all_consts)
-        _extract_consts(built, text, rel, non_test)
+        _extract_consts(code, text, rel, all_consts, [])   # what only tests build need not be read
+        _extract_consts(built, text, rel, non_test, problems)
+        for m in _HIDDEN_ATTR_RE.finditer(built):
+            problems.append(f"{rel}:{code.count(chr(10), 0, m.start()) + 1}: an attribute under a cfg_attr that this check reads "
+                            "only when it stands alone")
         for m in _MACRO_ITEM_RE.finditer(built):
             problems.append(f"{rel}:{code.count(chr(10), 0, m.start()) + 1}: a macro that names constants; write them out, "
                             "so that each is contracted or exempted")
@@ -354,7 +365,7 @@ def _read_flag(source: str, code: str, start: int, at: tuple[str, str], flags: D
     """The flag whose attribute begins at `start`, into `flags`; or why it cannot be read, into `problems`."""
     rel, where = at
     end = _after_attributes(code, start)
-    field = _FLAG_FIELD_RE.match(code, end)
+    field = _FLAG_FIELD_RE.match(code[end:_until(code, end, ",", angles=True)])
     if not field:
         problems.append(f"{where}: an #[arg] whose field cannot be read")
     elif _NUMERIC_TYPE_RE.search(field.group(2)):
@@ -390,13 +401,12 @@ def discover_flags(root: pathlib.Path, test_files: set[str], problems: list[str]
 
 def _fields(body: str) -> list[str]:
     """The comma-separated parts of a struct's body, commas inside brackets left alone."""
-    parts, depth, start = [], 0, 0
-    for i, ch in enumerate(body):
-        depth += (ch in "<([{") - (ch in ">)]}")
-        if ch == "," and depth == 0:
-            parts.append(body[start:i])
-            start = i + 1
-    return [p for p in [*parts, body[start:]] if p.strip()]
+    parts, start = [], 0
+    while start < len(body):
+        end = _until(body, start, ",", angles=True)
+        parts.append(body[start:end])
+        start = end + 1
+    return [p for p in parts if p.strip()]
 
 
 def _without_attributes(code: str) -> str:
