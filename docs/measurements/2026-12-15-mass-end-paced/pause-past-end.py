@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""End every block of node A's full table in one tick: `pause-past-end.py OUT_DIR` beside run-mesh.sh (root).
+"""End every block of node A's full table in one tick: `pause-past-end.py OUT_DIR [KNOWN TTL]` beside run-mesh.sh (root).
 
 A's table is watched until the first block is in force and until all CAPACITY are. A block's lease is TTL seconds from
 then, so A is stopped (SIGSTOP) just before the first one ends and let go just after the last: its clock has run on, and
-the next tick finds them all ended. OUT_DIR/marks.json has the times and what A held before and after the stop;
+the next tick finds them all ended. With KNOWN and TTL (the run's CLAIM_TTL) it waits for that many targets, blocked or
+waiting for room, and stops A until the last of those claims has ended too. OUT_DIR/marks.json has the times and what A held before and after the stop;
 OUT_DIR/after.csv has A's table, its removed entries and its tick ten times a second for a minute after."""
 import json
 import os
@@ -13,7 +14,7 @@ import sys
 import time
 import urllib.request
 
-CAPACITY, TTL = 65_536, 900
+CAPACITY = 65_536
 URL = "http://127.0.0.1:9471/metrics"
 OUTCOMES = ["interdict_block_outcomes_total{effect=\"%s\"}" % e for e in ("dropped", "none", "unknown")]
 COLUMNS = {
@@ -44,17 +45,17 @@ def wait(test):
         time.sleep(0.1)
 
 
-def main(out):
+def main(out, known=0, ttl=900):
     os.makedirs(out, exist_ok=True)
     first = wait(lambda m: m["active"] > 0)
-    full = wait(lambda m: m["active"] >= CAPACITY)
+    full = wait(lambda m: m["active"] >= CAPACITY and m["active"] + m["pending"] >= known)
     pid = int(subprocess.check_output(["pgrep", "-x", "-f", r".*--interface ima0 .*"]).split()[0])
-    time.sleep(max(0.0, first + TTL - 5 - time.monotonic()))
+    time.sleep(max(0.0, first + ttl - 5 - time.monotonic()))
     before, parts_before = read()
     os.kill(pid, signal.SIGSTOP)
     stopped = time.monotonic()
     try:
-        time.sleep(max(0.0, full + TTL + 5 - time.monotonic()))
+        time.sleep(max(0.0, full + ttl + 5 - time.monotonic()))
     finally:
         os.kill(pid, signal.SIGCONT)
     let_go = time.monotonic()
@@ -74,4 +75,4 @@ def main(out):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(sys.argv[1], *map(int, sys.argv[2:4]))

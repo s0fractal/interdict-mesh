@@ -936,6 +936,21 @@
           ]
         },
         {
+          "id": "NC-TICK-FORGETS",
+          "unit": "claims",
+          "scope": "ended claims forgotten per tick",
+          "source": "compile-time constant",
+          "promises": "every claim a node can know may end at once and the tick stays within S7; from that tick on none of them counts for a block or for anyone's room, and a new claim that needs a place in a full table takes one of theirs",
+          "not": "that the memory of ended claims is free within one tick: all NC-KNOWN-CLAIMS take eight",
+          "refs": [
+            "ADR-0025",
+            "claims_that_end_together_are_forgotten_over_ticks_and_leave_their_room_at_once",
+            "a_table_full_of_ended_claims_takes_new_ones_at_once_within_its_bound",
+            "an_ended_claim_still_held_is_answered_as_a_forgotten_one",
+            "room_made_on_the_same_target_does_not_offer_an_observed_claim"
+          ]
+        },
+        {
           "id": "NC-MESH-FLOORS",
           "unit": "floors",
           "scope": "saved mesh replay floors in one state file",

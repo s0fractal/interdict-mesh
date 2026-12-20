@@ -223,7 +223,8 @@ What to plan with:
   0.39 s at most while detectors only signalled. With the full table changed by retractions, it
   reached 0.88 s: each retraction's answer copies the state under the table lock
   ([measurement](measurements/2026-11-06-tick-at-bounds/README.md); ROADMAP 0a).
-  All 65 536 blocks of a full table ended in one tick of 0.37 s (2026-12-20,
+  All 65 536 blocks of a full table ended in one tick of 0.37 s, and all 262 144 claims of a node
+  at the claim bound in one of 0.28 s (2026-12-20,
   [measurement](measurements/2026-12-15-mass-end-paced/README.md)); a tick that has taken 0.25 s
   leaves the node's digest to the next, at most 15 in a row.
 
