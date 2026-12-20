@@ -63,25 +63,25 @@ _JUDGED = frozenset({"cli-display", "adapter-local", "internal-heuristic"})
 _BOUND_RE = re.compile(r"(?:^|_)(?:MAX|MIN|LIMIT|TIMEOUT|BUDGET|DEADLINE|CAP|CAPACITY)(?:_|$)")
 
 
+def _past_problem(entry: dict, name: str, known: set[str], values: dict[str, str]) -> str | None:
+    cat, cid = entry.get("category"), str(entry.get("contract"))
+    if cat == MIRROR:
+        mine, theirs = product(entry.get("value")), product(values.get(cid))
+        return None if mine is not None and mine == theirs else f"{entry.get('value')!r} is not the number of {cid!r}, {values.get(cid)!r}"
+    if cat == DERIVED:
+        return None if cid in known else f"a derived number names the contract of what it is made of, not {cid!r}"
+    if cat in _JUDGED or (cat not in ("bit-layout", "time-unit") and _BOUND_RE.search(name)):
+        return None if entry.get("past") in PAST else (
+            f"`past` says what lies past it, one of {sorted(PAST)}; if something is refused, closed, lost or marked there, "
+            "it needs a contract")
+    return None
+
+
 def _check_past(entries: object, field: str, known: set[str], values: dict[str, str], problems: list[str]) -> None:
     """An exempted constant that could be a bound says what lies past it; a copy equals what it copies."""
-    for entry in entries if isinstance(entries, list) else []:
-        if not isinstance(entry, dict):
-            continue
-        where, cat, cid = f"exemption {entry.get('path')}:{entry.get(field)}", entry.get("category"), entry.get("contract")
-        if cat == MIRROR:
-            mine, theirs = product(entry.get("value")), product(values.get(str(cid)))
-            if mine is None or mine != theirs:
-                problems.append(f"{where}: {entry.get('value')!r} is not the number of {cid!r}, {values.get(str(cid))!r}")
-            continue
-        if cat == DERIVED:
-            if cid not in known:
-                problems.append(f"{where}: a derived number names the contract of what it is made of, not {cid!r}")
-            continue
-        bound = cat in _JUDGED or (cat not in ("bit-layout", "time-unit") and _BOUND_RE.search(str(entry.get(field))))
-        if bound and entry.get("past") not in PAST:
-            problems.append(f"{where}: `past` says what lies past it, one of {sorted(PAST)}; if something is refused, closed, "
-                            f"lost or marked there, it needs a contract")
+    for entry in (e for e in (entries if isinstance(entries, list) else []) if isinstance(e, dict)):
+        if why := _past_problem(entry, str(entry.get(field)), known, values):
+            problems.append(f"exemption {entry.get('path')}:{entry.get(field)}: {why}")
 
 
 # what only tests build: cfg(test) or cfg(all(test, ...)), never any(test, ...) or not(test)
@@ -118,7 +118,6 @@ _READS_ADDRESS_RE = re.compile(r"\s*::\s*<\s*(?:\w+\s*::\s*)*(?:Ip(?:v[46])?Addr
 _LITERAL_RE = re.compile(r"(?<!\w)(?:(?<!\.)|(?<=\.\.))(?:(0x[0-9a-fA-F_]+|0[bo][0-7_]+|[0-9][0-9_]*(?:\.[0-9][0-9_]*)?(?:[eE][+-]?[0-9_]+)?)"
                          r"(?:_?(?:[ui](?:8|16|32|64|128|size)|f(?:32|64)))?\b|([0-9]\w*))")
 _FN_RE = re.compile(r"\bfn\s+(\w+)")
-_SCRIPT_RE = re.compile(r'script!\([ \t\r\n]*"([^"]+)"[ \t\r\n]*,[ \t\r\n]*"([^"]+)"[ \t\r\n]*,[ \t\r\n]*"([^"]+)"')
 _PRODUCT_RE = re.compile(r"[0-9][0-9_]*(?:\s*\*\s*[0-9][0-9_]*)*")
 _ARGUMENT_RE = re.compile(r'argument!\([ \t\r\n]*"([^"]+)"[ \t\r\n]*,[ \t\r\n]*([A-Za-z0-9_:]+)[ \t\r\n]*,[ \t\r\n]*([a-z_0-9]+)')
 _NC_RE = re.compile(r'nc!\([ \t\r\n]*"([^"]+)"[ \t\r\n]*,([^)]+)\)')
@@ -628,15 +627,15 @@ def _check_scripts(ex_doc: dict, entries: list[tuple[str, str, str]], numbers: D
     contracted: dict[tuple[str, str], str] = {}
     for cid, rel, name in entries:
         if (rel, name) not in numbers:
-            problems.append(f"script! {cid}: {rel} has no number {name}")
+            problems.append(f"{cid} script: {rel} has no number {name}")
         elif (rel, name) in contracted:
-            problems.append(f"duplicate script! mapping for {rel}:{name} ({contracted[(rel, name)]} and {cid})")
+            problems.append(f"duplicate contract of {rel}:{name} ({contracted[(rel, name)]} and {cid})")
         contracted[(rel, name)] = cid
-        _sole(numbers, (rel, name), f"script! {cid}", problems)
+        _sole(numbers, (rel, name), f"{cid} script", problems)
         values[cid] = numbers.get((rel, name), "")
     exempted = _validate_exemptions(ex_doc, "script_exemptions", "name", numbers, contracted, problems)
     for rel, name in sorted(set(numbers) - set(contracted) - exempted):
-        problems.append(f"uncovered number {rel}:{name}: add script!(...) to {CONTRACTS_TEST_REL} + {CONTRACTS_JSON_REL}, "
+        problems.append(f"uncovered number {rel}:{name}: name it as the `script` of a contract of {CONTRACTS_JSON_REL}, "
                         f"or record a script exemption in {EXEMPTIONS_JSON_REL}")
 
 
@@ -704,15 +703,16 @@ def discover_in_place(root: pathlib.Path, test_files: set[str], quotes: list[tup
     return out
 
 
-def _quotes(contracts_doc: dict, problems: list[str]) -> list[tuple[str, str, str]]:
-    """`(id, file, code)` of every contract that quotes the code its value stands in."""
+def _named_in_json(contracts_doc: dict, field: str, first: str, second: str, problems: list[str]) -> list[tuple[str, str, str]]:
+    """`(id, file, what)` of every contract whose own entry says where its value stands: the code it `quotes`, or the
+    number of a `script`."""
     out = []
-    for c in (c for g in contracts_doc.get("groups", []) for c in g.get("contracts", []) if "quotes" in c):
-        q = c["quotes"]
-        if isinstance(q, dict) and set(q) == {"file", "code"} and all(isinstance(v, str) and v.strip() for v in q.values()):
-            out.append((c.get("id"), q["file"], q["code"]))
+    for c in (c for g in contracts_doc.get("groups", []) for c in g.get("contracts", []) if field in c):
+        q = c[field]
+        if isinstance(q, dict) and set(q) == {first, second} and all(isinstance(v, str) and v.strip() for v in q.values()):
+            out.append((c.get("id"), q[first], q[second]))
         else:
-            problems.append(f"{c.get('id')} quotes: give `file` and `code`, and nothing else")
+            problems.append(f"{c.get('id')} {field}: give `{first}` and `{second}`, and nothing else")
     return out
 
 
@@ -902,7 +902,6 @@ def check_repository(root: pathlib.Path) -> tuple[list[str], str]:
     nc_entries = [(cid, " ".join(rp.split())) for cid, rp in _NC_RE.findall(nc_text)]
     flag_entries = [(cid, "--" + field.replace("_", "-")) for cid, field in _FLAG_RE.findall(nc_text)]
     setting_entries = _SETTING_RE.findall(nc_text)
-    script_entries = _SCRIPT_RE.findall(nc_text)
     argument_ids = [cid for cid, _, _ in _ARGUMENT_RE.findall(nc_text)]
     flags = discover_flags(root, test_files, problems)
     if not nc_entries:
@@ -913,7 +912,8 @@ def check_repository(root: pathlib.Path) -> tuple[list[str], str]:
     if contracts_doc is None or ex_doc is None:
         return problems, ""
 
-    quotes = _quotes(contracts_doc, problems)
+    quotes = _named_in_json(contracts_doc, "quotes", "file", "code", problems)
+    script_entries = _named_in_json(contracts_doc, "script", "file", "name", problems)
     if ex_doc.get("format") != EXEMPTIONS_FORMAT:
         problems.append(f"{EXEMPTIONS_JSON_REL}: format must be {EXEMPTIONS_FORMAT!r}")
     _check_contract_ids(contracts_doc, nc_entries + flag_entries + [(cid, f) for cid, _, f in setting_entries]

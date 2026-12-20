@@ -221,21 +221,21 @@ class NumericContractsCheckerTest(unittest.TestCase):
         self.assertIn("scripts/new-judge.py: names the shadow verdicts", problems[0])
 
     def test_a_scripts_contract_names_one_number_and_a_copy_equals_what_it_copies(self):
-        contract = {"id": "NC-GAP", "unit": "s", "scope": "s", "source": "script", "promises": "p", "not": "n", "refs": ["ADR-0001"]}
-        nc = '    script!(\n        "NC-GAP",\n        "scripts/mode-compiler.py",\n        "GAP"\n    );\n'
+        contract = {"id": "NC-GAP", "unit": "s", "scope": "s", "source": "script", "promises": "p", "not": "n", "refs": ["ADR-0001"],
+                    "script": {"file": "scripts/mode-compiler.py", "name": "GAP"}}
         mirror = {"path": "scripts/mode-compiler.py", "name": "ROOM", "value": "8 * 8", "category": CNC.MIRROR, "contract": "NC-CAP",
                   "reason": "the node's own bound"}
 
         def said(text="GAP = 7200\nROOM = 8 * 8\n", **change):
             return "\n".join(CNC.check_repository(self._minimal_repo(
-                nc_extra=nc, json_extra=[contract], scripts={"mode-compiler.py": text}, script_exemptions=[{**mirror, **change}]))[0])
+                json_extra=[contract], scripts={"mode-compiler.py": text}, script_exemptions=[{**mirror, **change}]))[0])
 
         self.assertEqual(said(), "")                                # CAP is 64
         self.assertIn("is '8 * 9' in the code", said("GAP = 7200\nROOM = 8 * 9\n"))
         self.assertIn("'8 * 9' is not the number of 'NC-CAP', '64'", said("GAP = 7200\nROOM = 8 * 9\n", value="8 * 9"))
         self.assertIn("is not the number of 'NC-NONE'", said(contract="NC-NONE"))
-        self.assertIn("script! NC-GAP: scripts/mode-compiler.py has no number GAP", said("ROOM = 8 * 8\n"))
-        self.assertIn("script! NC-GAP", said("GAP = 7200\nGAP = 60\nROOM = 8 * 8\n"))
+        self.assertIn("NC-GAP script: scripts/mode-compiler.py has no number GAP", said("ROOM = 8 * 8\n"))
+        self.assertIn("NC-GAP script", said("GAP = 7200\nGAP = 60\nROOM = 8 * 8\n"))
         self.assertEqual([CNC.product(t) for t in ("64 * 1024", "1_000", "2 ** 3", "-1", "1.5", "", None)], [65536, 1000] + [None] * 5)
 
     def test_new_uncontracted_scalar_or_duration_const_fails(self):

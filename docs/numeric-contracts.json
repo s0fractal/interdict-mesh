@@ -2317,6 +2317,10 @@
           "source": "constant of the script",
           "promises": "a run that finds the newest version at least this old files it again although it says the same, so a verdict still kept up can be told from an old one",
           "not": "that anything runs the bridge this often: the operator's timer does",
+          "script": {
+            "file": "scripts/shadow-bridge.py",
+            "name": "REFRESH_SECONDS"
+          },
           "refs": [
             "ADR-0036"
           ]
@@ -2328,6 +2332,10 @@
           "source": "constant of the script",
           "promises": "a run that judged more local sources files nothing and fails",
           "not": "that the node keeps a mode for this many: it keeps NC-SOURCE-MODES, and the compiler refuses a store that judges more",
+          "script": {
+            "file": "scripts/shadow-bridge.py",
+            "name": "MAX_SOURCES"
+          },
           "refs": [
             "ADR-0036"
           ]
@@ -2339,6 +2347,10 @@
           "source": "constant of the script",
           "promises": "a source whose newest verdict is older observes; a longer gap between two versions ends the run of ELIGIBLE ones that NC-BRAKE measures",
           "not": "that a source stops dropping this soon after the bridge stops: the table changes only when the compiler runs, and the node keeps the table it has",
+          "script": {
+            "file": "scripts/mode-compiler.py",
+            "name": "MAX_VERDICT_GAP_SECONDS"
+          },
           "refs": [
             "ADR-0037"
           ]
@@ -2350,6 +2362,10 @@
           "source": "operator: --brake of mode-compiler.py compile, within NC-BRAKE-MIN and NC-BRAKE-MAX",
           "promises": "a source drops only once they have been so for this long, under the --gate policy and since its last reproduced challenge",
           "not": "that the source was right for this long, or a value to start from: the command has no default",
+          "script": {
+            "file": "scripts/mode-compiler.py",
+            "name": "--brake"
+          },
           "refs": [
             "ADR-0037"
           ]
@@ -2361,6 +2377,10 @@
           "source": "constant of the script",
           "promises": "a run with a shorter one is refused and writes nothing",
           "not": "that this long is enough to judge a source",
+          "script": {
+            "file": "scripts/mode-compiler.py",
+            "name": "MIN_BRAKE_SECONDS"
+          },
           "refs": [
             "ADR-0037"
           ]
@@ -2372,6 +2392,10 @@
           "source": "constant of the script",
           "promises": "a run with a longer one is refused and writes nothing",
           "not": "that a source observed for this long drops: its verdicts decide",
+          "script": {
+            "file": "scripts/mode-compiler.py",
+            "name": "MAX_BRAKE_SECONDS"
+          },
           "refs": [
             "ADR-0037"
           ]
@@ -2383,6 +2407,10 @@
           "source": "constant of mode-compiler.py; source-challenge.py holds a copy the check keeps equal",
           "promises": "a run that names more is refused, so at most this many actors can return a source to observe",
           "not": "that each is another person: an actor is a key the store trusts",
+          "script": {
+            "file": "scripts/mode-compiler.py",
+            "name": "MAX_CHALLENGERS"
+          },
           "refs": [
             "ADR-0037",
             "ADR-0038"
@@ -2395,6 +2423,10 @@
           "source": "constant of the script",
           "promises": "the window NC-CHALLENGES-PER-WINDOW counts in, by the time of the first replay that reproduced each challenge",
           "not": "that a challenge stops counting when it has passed: one that counted ends the ELIGIBLE run it stands against for good",
+          "script": {
+            "file": "scripts/mode-compiler.py",
+            "name": "CHALLENGE_WINDOW_SECONDS"
+          },
           "refs": [
             "ADR-0037"
           ]
@@ -2406,6 +2438,10 @@
           "source": "constant of the script",
           "promises": "later reproduced ones change no mode, and the run names them in its answer",
           "not": "that a true counterexample is always heard: one past it waits for another challenger, or to be filed again",
+          "script": {
+            "file": "scripts/mode-compiler.py",
+            "name": "MAX_CHALLENGES_PER_WINDOW"
+          },
           "refs": [
             "ADR-0037"
           ]
@@ -2417,6 +2453,10 @@
           "source": "constant of the script",
           "promises": "a run attests on at most this many, and the next run takes the rest",
           "not": "when the next run is: until it, a source with an unreplayed challenge keeps its mode",
+          "script": {
+            "file": "scripts/source-challenge.py",
+            "name": "MAX_REPLAYS"
+          },
           "refs": [
             "ADR-0038"
           ]
@@ -2428,6 +2468,10 @@
           "source": "constant of the script",
           "promises": "a longer one is stopped and the run files nothing; NC-VERDICT-GAP says what an old verdict comes to",
           "not": "that a log of any size is read in time",
+          "script": {
+            "file": "scripts/shadow-bridge.py",
+            "name": "MONITOR_SECONDS"
+          },
           "refs": [
             "ADR-0036"
           ]
@@ -2439,6 +2483,10 @@
           "source": "constant of the script",
           "promises": "with more the run files nothing",
           "not": "a bound on memory: it is measured once monitor has ended",
+          "script": {
+            "file": "scripts/shadow-bridge.py",
+            "name": "MAX_OUTPUT_BYTES"
+          },
           "refs": [
             "ADR-0036"
           ]
@@ -2450,6 +2498,10 @@
           "source": "constant of the script",
           "promises": "past it the run fails, with the table already written",
           "not": "that the node did not take the table: a later reload or start reads it",
+          "script": {
+            "file": "scripts/mode-compiler.py",
+            "name": "CONTROL_SECONDS"
+          },
           "refs": [
             "ADR-0037"
           ]
@@ -2461,6 +2513,10 @@
           "source": "constant of the script",
           "promises": "a longer answer fails the run, with the table already written",
           "not": "that the node did not take the table",
+          "script": {
+            "file": "scripts/mode-compiler.py",
+            "name": "MAX_REPLY_BYTES"
+          },
           "refs": [
             "ADR-0037"
           ]
@@ -2472,6 +2528,10 @@
           "source": "constant of the script",
           "promises": "past it the run fails and writes nothing",
           "not": "that the run it waited for ends",
+          "script": {
+            "file": "scripts/mode-compiler.py",
+            "name": "LOCK_SECONDS"
+          },
           "refs": [
             "ADR-0037"
           ]
@@ -2483,6 +2543,10 @@
           "source": "constant of the script",
           "promises": "a longer one is stopped and the run files nothing",
           "not": "that a log of any size is read in time",
+          "script": {
+            "file": "scripts/source-challenge.py",
+            "name": "MONITOR_SECONDS"
+          },
           "refs": [
             "ADR-0038"
           ]
@@ -2494,6 +2558,10 @@
           "source": "constant of the script",
           "promises": "with more the run files nothing",
           "not": "a bound on memory: it is measured once monitor has ended",
+          "script": {
+            "file": "scripts/source-challenge.py",
+            "name": "MAX_DUMP_BYTES"
+          },
           "refs": [
             "ADR-0038"
           ]
@@ -2505,6 +2573,10 @@
           "source": "constant of the script",
           "promises": "a command with more is refused",
           "not": "that the networks are good: the operator says so",
+          "script": {
+            "file": "scripts/source-challenge.py",
+            "name": "MAX_GOOD"
+          },
           "refs": [
             "ADR-0038"
           ]
@@ -2516,6 +2588,10 @@
           "source": "constant of the script",
           "promises": "a run cites no more, and a replay does not attest on a challenge that cites more",
           "not": "that every record there is is cited: the next run cites the rest",
+          "script": {
+            "file": "scripts/source-challenge.py",
+            "name": "MAX_RECORDS"
+          },
           "refs": [
             "ADR-0038"
           ]
