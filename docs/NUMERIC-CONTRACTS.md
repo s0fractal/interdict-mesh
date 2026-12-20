@@ -16,6 +16,9 @@ bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.
 | NC-CONNECTIONS-PER-NODE | `crate::p2p::MAX_CONNECTIONS_PER_NODE` | 2 | connections | one authenticated peer node | compile-time constant | at most this many authenticated connections per node: the one it dialled and the one this node dialled | a bound on the number of peer nodes | ADR-0013 |
 | NC-DIAL-BACKOFF-MIN | `crate::p2p::DIAL_BACKOFF_MIN` | 1 | s | each seed peer this node dials | compile-time constant | the pause before the next dial starts at this, doubles after each failed dial or dropped connection, and starts over after a connection that lived at least NC-DIAL-BACKOFF-MAX | that a peer is reached within it: the dial itself comes after the pause | `backoff_grows_to_a_cap_and_resets_after_a_stable_connection` |
 | NC-DIAL-BACKOFF-MAX | `crate::p2p::DIAL_BACKOFF_MAX` | 30 | s | each seed peer this node dials | compile-time constant | the pause between two dials never grows past this, so a peer that came back is dialled within it | how long the dial and the handshake take (NC-HANDSHAKE-TIMEOUT bounds an inbound one) | `backoff_grows_to_a_cap_and_resets_after_a_stable_connection` |
+| NC-MESH-CONNECTIONS | `orchestrator/src/main.rs:mesh_cmd_tx.clone(),100,` | 100 | connections | the node, all inbound mesh connections, authenticated or not | written in the code | a connection past it is closed at once, and the log says so; those already open keep their places | a place for every pinned peer: more peers than this cannot all dial in to one node, though it may dial them | ADR-0013 |
+| NC-LINK-PING | `orchestrator/src/p2p.rs:interval(Duration::from_secs(10))` | 10 | s | one mesh link | written in the code | this node sends a ping this often, a third of NC-LINK-SILENCE, so one lost in a pause does not end the link | that the peer answers, or that its block table agrees with this one's: that is the digest's work | ADR-0013, `heartbeat_messages_seal_and_open` |
+| NC-LINK-SILENCE | `orchestrator/src/p2p.rs:Duration::from_secs(30),` | 30 | s | one authenticated mesh link, from the last frame read to the next one's first bytes | written in the code | a link that brings nothing for longer is closed, and its place with it; a seed peer is dialled again | that the peer is down; nor that its claims are dropped: they stay until they expire | ADR-0013 |
 
 ## Mesh traffic of an authenticated peer (ADR-0013)
 
@@ -31,6 +34,9 @@ bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.
 | NC-URGENT-QUEUE | `crate::p2p::URGENT_QUEUE` | 256 | messages | one peer link, the urgent send queue (claims, retractions, digests, sync requests, keepalives) | compile-time constant | the writer empties this queue before the bulk queue | that an urgent message is never dropped on a link that stays full | ADR-0013, `claims_go_first_and_reports_are_dropped_first`, `the_writer_empties_the_urgent_queue_first` |
 | NC-BULK-QUEUE | `crate::p2p::BULK_QUEUE` | 64 | messages | one peer link, the bulk send queue (snapshots, telemetry, alerts, audit heads) | compile-time constant | on a full link telemetry, alerts and audit heads are dropped first, and each loss is counted by class; a snapshot waits for room instead | delivery of telemetry, alerts or audit heads, or how soon a snapshot arrives | ADR-0013, `claims_go_first_and_reports_are_dropped_first` |
 | NC-DIGEST-INTERVAL | `crate::mesh_sync::DIGEST_INTERVAL` | 15 | s | this node's digest of its own claims, to every connected peer | compile-time constant | a digest is queued on the first one-second tick this long after the last one that was queued, so a peer whose view differs can ask for a snapshot | that a peer received it, or that a difference is repaired within it: the answer is bounded by NC-SYNC-COOLDOWN and the queues | ADR-0013 |
+| NC-FRAME-READ | `orchestrator/src/p2p.rs:Some(_)=>tokio::time::Instant::now()+Duration::from_secs(5),` | 5 | s | one frame of an authenticated peer, from its length to its last byte | written in the code | a frame that has not come whole by then ends the link | a bound on handling it once it is read | ADR-0013 |
+| NC-FRAME-WRITE | `orchestrator/src/p2p.rs:timeout(Duration::from_secs(5),writer.write_all(&frame))` | 5 | s | one frame written to one peer | written in the code | a peer that does not take a frame by then loses its link, so it holds only its own queues | delivery of the frame, or of those waiting behind it: the next link starts with digests, and they find what is missing | ADR-0013 |
+| NC-PEER-COMMANDS | `orchestrator/src/main.rs:channel::<MeshCommand>(1000)` | 1 000 | messages | commands of all peers, read and checked, waiting for the node to act on them | written in the code | while it is full the links are not read: a peer waits and nothing read is dropped | an order between peers, or how soon a command is carried out | ADR-0013, `a_fast_peer_is_paced_not_dropped` |
 
 ## Replay memory (ADR-0013, common::replay)
 
@@ -57,6 +63,10 @@ bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.
 | NC-CONTROL-LINE-RATE | `super::CONTROL_LINES_PER_SEC` | 50 | lines/s | one control connection | compile-time constant (token bucket refill) | past the budget the reader waits | a bound across control connections | ADR-0013 |
 | NC-CONTROL-LINE-BURST | `super::CONTROL_LINE_BURST` | 500 | lines | one control connection, token bucket capacity | compile-time constant | this many commands pass at once before pacing starts | a buffer | ADR-0013 |
 | NC-LISTED-BANS | `super::LIST_BANS_MAX` | 4 096 | targets | one LIST_BANS reply | compile-time constant | a reply names at most this many operator bans, after the total number of them | that every ban is named: past this the total in the reply is larger than its list | ADR-0013 |
+| NC-EVENT-ID | `orchestrator/src/signal.rs:64).contains(&id.len())` | 64 | bytes | one event id in a detector's signal or retraction | written in the code | a longer or an empty id is refused, the signal with it, and the answer says so | that an id is unique: one used again is the same event while NC-EVENT-MEMORY remembers it | ADR-0009, `splits_the_verb_and_the_event_id` |
+| NC-SIGNAL-REASON | `orchestrator/src/signal.rs:.take(200)` | 200 | characters | the reason in one detector signal | written in the code | the rest of a longer one is cut off and the signal is still taken | that the claim's whole reason fits: NC-REASON-BYTES bounds it with what the node adds | ADR-0013 |
+| NC-OPERATOR-TOKEN | `orchestrator/src/bin/interdict-ctl.rs:token.len()>=16` | 16 | bytes | INTERDICT_OPERATOR_TOKEN of the operator's web view | written in the code | the view does not start with a shorter one; with none given it makes one of 32 random hex digits for that run | that the token given is hard to guess: only its length is checked | `an_operator_token_shorter_than_16_characters_is_refused`, `api_requires_the_token` |
+| NC-STATUS-FRESH | `orchestrator/src/metrics.rs:age<=std::time::Duration::from_secs(5)` | 5 | s | the sample behind one status answer | written in the code | an answer made from an older sample says STALE, one with no sample says UNKNOWN | that the node works when it says FRESH: only that its main loop ran lately | `a_status_snapshot_never_invents_freshness_before_observation_or_after_expiry` |
 
 ## Block table memory (ADR-0009, ADR-0013, ADR-0025)
 
@@ -84,6 +94,7 @@ bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.
 | NC-RETRACTORS | `crate::block_table::MAX_RETRACTORS` | 4 | nodes | each retracted claim id, the nodes remembered as having retracted it | compile-time constant | at most this many nodes are remembered per id; with the set full this node's own detector retraction of that claim is refused and the claim's support kept, not dropped without a record | that a further peer's retraction is remembered: its name is not kept | ADR-0019, `a_full_retractor_set_preserves_support_until_its_owner_fits` |
 | NC-OUTCOMES | `crate::block_table::MAX_OUTCOMES` | 4 096 | outcomes | outcomes of removed kernel entries waiting for the one-second tick to record them | compile-time constant | at most this many wait; past it the oldest is dropped and counted, and the count is an audit record | that every outcome reaches the audit log | `every_removed_block_leaves_its_outcome`, `uncollected_outcomes_are_bounded_and_counted`, `dropped_outcomes_are_recorded_and_none_is_no_record` |
 | NC-CAPACITY-WARNING | `crate::block_table::WATERMARK` | 0.8 | share | each blocklist family, of NC-BLOCKLIST-CAPACITY | compile-time constant | the operator is told once when the entries in use reach this share, and once when they fall below it | that anything is refused at this share: new blocks fail only at the capacity itself | `counts_by_family_and_reports_watermark_crossings_once` |
+| NC-RENEWAL-PART | `orchestrator/src/block_table.rs:have.saturating_add(ms(t)/4)` | 4 | parts of the new block's duration | a detector's repeated signal about a target this node already blocks | written in the code | a new claim is made and sent only if the block would end later by at least one such part, so repeats do not flood the mesh | that each repeat moves the end: a smaller gain leaves it, and the block may end up to one part earlier than the last signal asked | ADR-0013 |
 
 ## What may be blocked, and for how long (flags; ADR-0007)
 
@@ -121,6 +132,9 @@ bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.
 | NC-RX-RATE-ALERT | `--rx-rate-alert-pps` | 500 | packets/s | this node, packets received between two ticks | the flag's default; no value is refused, and NaN never alerts | a rate above this is logged once when it is crossed and once when it falls back | a block, an attack report or an anomaly model: the threshold is fixed and steady traffic above it stays above it | `a_rate_is_compared_with_the_threshold`, `a_rate_alert_reports_crossings_only` |
 | NC-LOAD-REPORT | `common::load::TELEMETRY_INTERVAL_MS` | 5 000 | ms | this node's load reports, to itself and its peers | compile-time constant | a report is made on the first one-second tick this long after the last one | that a peer receives it: reports are the first thing a full queue drops | `claims_go_first_and_reports_are_dropped_first` |
 | NC-PEER-SILENCE | `common::load::PEER_SILENCE_MS` | 15 000 | ms | each peer in this node's view of the cluster | compile-time constant | a peer not heard for longer than this leaves the view, and with it the share of nodes under attack that NC-STORM-THRESHOLD is compared with; it is three report intervals, so one lost report does not remove a node | that the peer is down: only its reports are missing | ADR-0006, `no_proposed_interval_takes_the_node_out_of_its_peers_view` |
+| NC-LOAD-REPORTS-WAITING | `orchestrator/src/main.rs:channel::<NodeTelemetry>(1000)` | 1 000 | reports | load reports of this node and its peers, waiting to be counted in its view of the cluster | written in the code | a full queue does not hold up the reader: the report is dropped, and the next one comes after NC-LOAD-REPORT | that a dropped report is counted or logged | ADR-0006 |
+| NC-LOCAL-COMMANDS | `orchestrator/src/main.rs:channel::<mesh_sync::LocalCommand>(1000)` | 1 000 | commands | this node's own detections and storm decisions, waiting for the node to act on them | written in the code | while it is full their sender waits; none is dropped | how soon the defence is engaged | ADR-0006 |
+| NC-STORM-HOLD | `orchestrator/src/main.rs:args.ipv6_prefix.clone(),Duration::from_secs(30),` | 30 | s | the storm defence, once engaged | written in the code | it is lifted only after the share of nodes under attack has stayed under NC-STORM-THRESHOLD this long without a break | that the attack is over then: if the share rises again it is engaged again at once | ADR-0006, `latch_follows_the_transition_table`, `engage_and_disengage_strictly_alternate_for_any_input` |
 
 ## State file and durability (RC-2)
 
@@ -131,6 +145,7 @@ bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.
 | NC-STALE-AFTER | `crate::state_store::STALE_AFTER` | 5 | s | a change waiting for its state write | compile-time constant | a change not durable after this long makes the node DEGRADED | a bound on when it becomes durable | ADR-0013 |
 | NC-COPY-SPACING | `crate::state_store::COPY_SPACING` | 4 | times the previous copy's duration | state copies handed to the writer | compile-time constant | a copy starts at least this many times its predecessor's duration after that one started, so copies hold the table lock at most a quarter of the time | a wall-clock period between copies | ADR-0013 |
 | NC-STATE-RETRY | `crate::state_store::RETRY_AFTER` | 1 | s | a state write that failed | compile-time constant | it is tried again after this pause, or at once when a newer state is handed over, which then takes its place | that the next write succeeds: a file that stays old is reported by NC-STALE-AFTER | ADR-0013 |
+| NC-FINAL-STATE-WAIT | `orchestrator/src/main.rs:persist_now(&state_store,&blocks,Duration::from_secs(5))` | 5 | s | the last state write, at shutdown | written in the code | shutdown waits at most this long for it, and a write not confirmed by then is an error in the log | that the last decisions are on disk when the node stops: without the confirmation the file may be the previous one | R26-04 |
 
 ## Audit log
 
@@ -156,6 +171,9 @@ bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.
 | NC-SOURCE-LABELS | `crate::detections::MAX_SOURCES` | 16 | labels | detection source labels in metrics, besides other | compile-time constant | the first this many source names get their own label; every later one counts as other | a bound on the sources the node accepts | ADR-0013 |
 | NC-ISSUER-LABELS | `crate::detections::MAX_ISSUERS` | 64 | labels | issuer labels in metrics, besides other | compile-time constant | the first this many issuers get their own label; later ones count as other | a bound on the peers the node trusts | ADR-0013 |
 | NC-CLOCK-STEP | `crate::clock_watch::STEP_THRESHOLD_MS` | 5 000 | ms | the disagreement between the wall clock and the monotonic clock | compile-time constant | a disagreement below this is drift or scheduling, not a step | clock correction | ADR-0013 |
+| NC-EVENT-SAMPLE | `ebpf/src/main.rs:stats.observed_packets)&0xFF)` | 255 | drops not reported between two that are | one CPU, drops other than trap hits | written in the code | one drop in 256 is offered to the ring, and every trap hit | that a given drop is seen: the counters hold all of them, the events a sample | ADR-0013 |
+| NC-EVENT-WINDOW | `ebpf/src/main.rs:>=1_000_000_000` | 1 000 000 000 | ns | one CPU, the time NC-EVENTS-PER-CPU is counted over | written in the code | the count starts again when this much has passed since it last did, so the ceiling is per second | an even spread: up to two ceilings may come close together around a restart of the count | ADR-0013 |
+| NC-IPV6-EXTENSIONS | `ebpf/src/main.rs:..4{matchcurr_next{` | 4 | headers | one IPv6 packet, its extension headers | written in the code | the kernel program looks for the TCP header past at most this many; the packet's source is looked up in the blocklist before that, so a blocked one is dropped however many there are | the trap or the check of TCP flags for a packet with more: it passes as one of another protocol | ADR-0013 |
 
 ## FlowSpec (ADR-0020)
 
@@ -184,6 +202,18 @@ bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.
 | NC-TRAP-OUTBOX | `orchestrator::limits::TRAP_OUTBOX` | 1 024 | lines | signals the trap holds for a node that has not answered | compile-time constant | past this the oldest signal is dropped and counted, and the newer ones stay | that no ban is lost in a long outage | `a_full_queue_drops_the_oldest_and_counts_it` |
 | NC-TRAP-CONNECTIONS | `orchestrator::limits::TRAP_CONNECTIONS` | 256 | connections | connections the trap serves at once, over all its ports | compile-time constant | one more is closed at once, so a flood cannot exhaust the host's memory or file descriptors | a ban for a connection closed this way: it makes no signal | TRAP-S1 |
 | NC-TRAP-SESSION | `orchestrator::limits::TRAP_SESSION` | 300 | s | one connection of the trap | compile-time constant | a connection gives its place back by then, however slowly the client reads or writes | a minimum: most sessions end with the client | TRAP-S1, `a_trickling_client_cannot_hold_a_trap_slot_past_the_session_deadline` |
+| NC-HOOK-BUDGET | `orchestrator/src/bin/interdict-fastnetmon-notify.rs:DELIVERY_BUDGET` | 3 | s | one report of the FastNetMon hook, from its first attempt | compile-time constant | the hook tries again until then; past it the report is lost, the hook says so and exits 1 | delivery, or a second chance: the hook keeps nothing between runs. An attempt begun in time may end later, by up to its own deadlines (NC-ANSWER-TIMEOUT) | ADR-0006, `a_node_that_never_answers_makes_the_hook_fail_within_its_budget_without_claiming_delivery`, `a_node_that_comes_up_within_the_budget_still_gets_the_report` |
+| NC-LAPI-TIMEOUT | `orchestrator/src/bin/interdict-crowdsec.rs:.timeout(Duration::from_secs(10))` | 10 | s | one request of the CrowdSec adapter to the Local API | written in the code | a request without a whole answer by then fails, the log says so, and the next poll asks again | that decisions made meanwhile reach the node before that poll | `a_poll_returns_the_lapi_body_and_names_the_key_and_the_adapter` |
+| NC-CROWDSEC-POLL | `orchestrator/src/bin/interdict-crowdsec.rs:--poll-secs` | 5 | s | the CrowdSec adapter, from the end of one poll to the next | the flag's default | a new decision waits at most this long to be asked for, when the polls answer | a bound on the poll itself (NC-LAPI-TIMEOUT), or on sending what it brought | `cli_pacing_accepts_positive_u32_bounds_and_zero_poll_interval` |
+| NC-CROWDSEC-RATE | `orchestrator/src/bin/interdict-crowdsec.rs:--max-signals-per-sec` | 200 | lines/s | signals the CrowdSec adapter sends | the flag's default | the pause between two signals is never shorter than this rate asks; what waits stays in NC-CROWDSEC-OUTBOX | that the node reads as fast: its own bound is NC-IPC-LINE-RATE | `ipc_pacing_interval_does_not_round_below_the_configured_budget`, `ipc_pacing_intervals_are_positive_minimal_integer_budgets` |
+| NC-SURICATA-SEVERITY | `orchestrator/src/bin/interdict-suricata.rs:--max-severity` | 2 | severity (1 is the most serious) | alerts in Suricata's EVE file | the flag's default | an alert with a greater number is not forwarded | that it is counted: it is passed over like any other record of the file | `filters_by_type_severity_and_sid` |
+| NC-SURICATA-NO-SEVERITY | `orchestrator/src/bin/interdict-suricata.rs:unwrap_or(3)` | 3 | severity (1 is the most serious) | an alert whose record names no severity | written in the code | it is read as this severity, so with the default NC-SURICATA-SEVERITY it is not forwarded | that the log says so | `filters_by_type_severity_and_sid` |
+| NC-SURICATA-COOLDOWN | `orchestrator/src/bin/interdict-suricata.rs:--cooldown-secs` | 60 | s | one source address of the Suricata adapter | the flag's default | after an alert about it is taken, further ones are skipped for this long, and counted | that the address stays blocked so long: the block's end is the node's (NC-BLOCK-TTL) | `gate_suppresses_repeats_and_caps_rate`, `every_gate_refusal_has_one_counted_policy_reason` |
+| NC-SURICATA-RATE | `orchestrator/src/bin/interdict-suricata.rs:--max-signals-per-sec` | 50 | alerts/s | alerts the Suricata adapter takes in one fixed second | the flag's default | one past it is skipped and counted, and starts no cooldown, so the address's next alert may pass | that every attacking address reaches the node in a flood of alerts | `gate_suppresses_repeats_and_caps_rate`, `gate_rate_refusal_does_not_start_cooldown_and_zero_policies_are_defined` |
+| NC-SURICATA-AGE | `orchestrator/src/bin/interdict-suricata.rs:--max-alert-age-secs` | 600 | s | one alert with a timestamp, from that time until it is sent, waiting included | the flag's default | an older one is dropped, so a log read late does not block by old alerts; one that grew old waiting to be sent is counted in the log | anything about an alert with no readable timestamp: it has no age; nor that one already old when it is read is counted, or that a signal already sent is taken back | `forwarding_budget_ages_exactly_and_future_timestamps_cannot_enlarge_it`, `cli_forwarding_age_accepts_zero_and_normal_intervals_but_rejects_bad_numbers` |
+| NC-TRAP-FIRST-BYTES | `orchestrator/src/bin/trident_trap.rs:timeout(Duration::from_secs(5),stream.read(&mutbuf))` | 5 | s | one connection of the trap, until its client sends something | written in the code | a silent one is ended then, and its address is blocked like any other that connected | how soon a client that does send is blocked: that comes when its session ends, by NC-TRAP-SESSION | TRAP-S1 |
+| NC-TRAP-CAPTURE | `orchestrator/src/bin/trident_trap.rs:2*1024*1024` | 2 097 152 (2 MiB) | bytes | what the trap keeps of one client that sent shellcode-like bytes | written in the code | past it the capture ends, so NC-TRAP-CONNECTIONS of them bound the trap's memory | the whole payload: the rest is not read. One read more than this may be kept | TRAP-S1 |
+| NC-TRAP-JAIL-CAPTURE | `orchestrator/src/bin/trident_trap.rs:captured_data.len()>1024*1024` | 1 048 576 (1 MiB) | bytes | what the trap keeps of one client in its own mock login | written in the code | past it the session ends | anything about a jail of the operator's own (INTERDICT_JAIL_ADDR): its bytes are passed on, not kept | TRAP-S1 |
 
 ## The shadow gate's reading of the audit log (monitor; ADR-0036)
 
@@ -196,6 +226,7 @@ bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.
 | NC-GATE-ENDS | `orchestrator::limits::MAX_ENDS` | 16 | records | one target: ends that wait for their outcome, and, apart from them, corrections | compile-time constant | when a correction still within NC-GATE-CORRECTIONS is dropped for room, the gate answers AUDIT_GAP for every source instead of judging without it | that a target's every end is matched to its own block: an end dropped from the first list only leaves the human report's reason less exact | ADR-0036, `ends_waiting_for_their_outcome_are_bounded_and_dated` |
 | NC-GATE-CORRECTIONS | `orchestrator::limits::CORRECTION_HORIZON_MS` | 3 600 000 | ms | one target's operator lifts and protected releases, kept for outcomes still to come | compile-time constant | a correction is kept at least this long, unless NC-GATE-ENDS drops it and the gate says AUDIT_GAP, so an outcome written within it is counted as regret where the correction covers it | that a correction is known at all: harm nobody reported leaves no record | ADR-0036 |
 | NC-GATE-FLUSH-WINDOW | `orchestrator::limits::FLUSH_WINDOW_MS` | 3 000 | ms | an outcome that follows a flush with no record naming its end | compile-time constant | within it the outcome counts as corrected by the flush, which is regret; later it is listed as other | that an outcome past it was right: what its end was is not known | ADR-0036, `a_flush_is_counted_only_for_what_it_can_have_released` |
+| NC-GATE-EARLY-LIFT | `orchestrator/src/bin/monitor.rs:seconds.saturating_mul(2000)<ttl` | 2 000 | ms of the block's duration, for each second it stood | one block an operator lifted | written in the code | a block lifted before half of its duration had passed counts as regretted; one lifted later does not for that alone; a block with no end is always lifted early | that the block was wrong: an operator's reason is not in the count | ADR-0014, ADR-0036 |
 
 ## From a verdict to a mode (scripts; ADR-0036, ADR-0037, ADR-0038)
 
@@ -266,6 +297,25 @@ As the code declares them (`docs/numeric-contract-exemptions.json`, held to the 
 | common/src/wire.rs | `MAGIC` | `b"SKM"` | protocol-format | The bytes that begin a mesh frame |
 | common/src/wire.rs | `VERSION_MAX` | `2` | protocol-format | Maximum supported P2P wire protocol version |
 | common/src/wire.rs | `VERSION_MIN` | `2` | protocol-format | Minimum supported P2P wire protocol version |
+| ebpf/src/main.rs | `BLOCKLIST_V4` | `LpmTrie::with_max_entries(BLOCKLIST_CAPACITY, BPF_F_NO_PREALLOC)` | runtime-state | The kernel's IPv4 blocklist, NC-BLOCKLIST-CAPACITY entries |
+| ebpf/src/main.rs | `BLOCKLIST_V6` | `LpmTrie::with_max_entries(BLOCKLIST_CAPACITY, BPF_F_NO_PREALLOC)` | runtime-state | The kernel's IPv6 blocklist, NC-BLOCKLIST-CAPACITY entries |
+| ebpf/src/main.rs | `BLOCK_HITS` | `PerCpuArray::with_max_entries(BLOCK_HIT_SLOTS, 0)` | runtime-state | Hit counters of the blocklist's entries, one for each place |
+| ebpf/src/main.rs | `CONFIG` | `Array::with_max_entries(1, 0)` | runtime-state | The node's flags for the kernel program: one word |
+| ebpf/src/main.rs | `ETH_P_8021AD` | `0x88A8` | protocol-format | The number of an EtherType |
+| ebpf/src/main.rs | `ETH_P_8021Q` | `0x8100` | protocol-format | The number of an EtherType |
+| ebpf/src/main.rs | `ETH_P_IP` | `0x0800` | protocol-format | The number of an EtherType |
+| ebpf/src/main.rs | `ETH_P_IPV6` | `0x86DD` | protocol-format | The number of an EtherType |
+| ebpf/src/main.rs | `EVENTS` | `RingBuf::with_byte_size(EVENTS_RING_BYTES, 0)` | runtime-state | The ring of events, NC-EVENTS-RING bytes |
+| ebpf/src/main.rs | `IPPROTO_DSTOPTS` | `60` | protocol-format | The number of an IP protocol |
+| ebpf/src/main.rs | `IPPROTO_FRAGMENT` | `44` | protocol-format | The number of an IP protocol |
+| ebpf/src/main.rs | `IPPROTO_HOPOPTS` | `0` | protocol-format | The number of an IP protocol |
+| ebpf/src/main.rs | `IPPROTO_ROUTING` | `43` | protocol-format | The number of an IP protocol |
+| ebpf/src/main.rs | `IPPROTO_TCP` | `6` | protocol-format | The number of an IP protocol |
+| ebpf/src/main.rs | `IP_MF` | `0x2000` | protocol-format | The more-fragments bit of IPv4 |
+| ebpf/src/main.rs | `IP_OFFSET_MASK` | `0x1FFF` | protocol-format | The bits of the fragment offset of IPv4 |
+| ebpf/src/main.rs | `LICENSE` | `*b"GPL\0"` | protocol-format | The licence text the kernel asks of a program |
+| ebpf/src/main.rs | `STATS` | `PerCpuArray::with_max_entries(1, 0)` | runtime-state | The packet counters, one record for each CPU |
+| ebpf/src/main.rs | `TRAP_PORT` | `Array::with_max_entries(1, 0)` | runtime-state | The trap's port, set by the node; 0 is none |
 | orchestrator/src/bin/interdict-ctl.rs | `BANS_REFRESH` | `Duration::from_secs(5)` | cli-display | CTL live bans view refresh interval |
 | orchestrator/src/bin/interdict-ctl.rs | `BANS_STALE_AFTER` | `Duration::from_secs(15)` | cli-display | CTL live bans display staleness indicator threshold |
 | orchestrator/src/bin/interdict-ctl.rs | `CONTROL_ERROR_CHARS` | `512` | cli-display | CTL terminal error message truncation width |
@@ -277,7 +327,6 @@ As the code declares them (`docs/numeric-contract-exemptions.json`, held to the 
 | orchestrator/src/bin/interdict-ctl.rs | `TELEMETRY_IDLE` | `Duration::from_secs(10)` | cli-display | CTL telemetry listener idle client timeout |
 | orchestrator/src/bin/interdict-ctl.rs | `TELEMETRY_MAX_CONNS` | `32` | cli-display | CTL telemetry listener concurrent client cap |
 | orchestrator/src/bin/interdict-ctl.rs | `TELEMETRY_MAX_LINE` | `8192` | cli-display | CTL telemetry JSON line read cap |
-| orchestrator/src/bin/interdict-fastnetmon-notify.rs | `DELIVERY_BUDGET` | `Duration::from_secs(3)` | adapter-local | How long the FastNetMon hook tries to deliver one report; past it the report is lost, which the hook says and exits 1 |
 | orchestrator/src/bin/interdict-fastnetmon-notify.rs | `EXIT_NOT_ACTED_ON` | `2` | exit-code | CLI exit status when daemon rejects notification |
 | orchestrator/src/bin/interdict-fastnetmon-notify.rs | `EXIT_NOT_DELIVERED` | `1` | exit-code | CLI exit status when IPC delivery fails |
 | orchestrator/src/bin/interdict-fastnetmon-notify.rs | `RETRY_POLL` | `Duration::from_millis(100)` | adapter-local | Poll sleep between transient IPC reconnect attempts |
@@ -327,13 +376,7 @@ As the code declares them (`docs/numeric-contract-exemptions.json`, held to the 
 | orchestrator/src/state_input.rs | `MAX_TARGET_BYTES` | `43` | protocol-format | Maximum UTF-8 byte length of a canonical CIDR target in state JSON |
 | orchestrator/src/state_input.rs | `READ_BUFFER_BYTES` | `65_536` | adapter-local | Internal 64 KiB BufReader prefetch size independent of admission bounds |
 | orchestrator/src/state_store.rs | `STATE_WRITE_BUFFER` | `1 << 20` | internal-heuristic | Internal 1 MiB BufWriter chunk size for state snapshot serialization |
-| orchestrator/src/bin/interdict-crowdsec.rs | `--max-signals-per-sec` | `#[arg(long, default_value = "200")]` | adapter-local | How fast the CrowdSec adapter sends signals; the node's own bound is NC-IPC-LINE-RATE |
-| orchestrator/src/bin/interdict-crowdsec.rs | `--poll-secs` | `#[arg(long, default_value = "5")]` | adapter-local | How often the CrowdSec adapter asks the Local API for decisions |
-| orchestrator/src/bin/interdict-suricata.rs | `--cooldown-secs` | `#[arg(long, default_value = "60")]` | adapter-local | How long the Suricata adapter does not repeat a signal for the same target |
 | orchestrator/src/bin/interdict-suricata.rs | `--ignore-sid` | `#[arg(long, value_name = "SID")]` | identifier | A Suricata signature's number, not a bound |
-| orchestrator/src/bin/interdict-suricata.rs | `--max-alert-age-secs` | `#[arg(long, default_value = "600", value_parser = forwarding_age_secs)]` | adapter-local | Which alerts the Suricata adapter still forwards; described in docs/INTEGRATIONS.md |
-| orchestrator/src/bin/interdict-suricata.rs | `--max-severity` | `#[arg(long, default_value = "2")]` | adapter-local | Which alerts the Suricata adapter forwards; described in docs/INTEGRATIONS.md |
-| orchestrator/src/bin/interdict-suricata.rs | `--max-signals-per-sec` | `#[arg(long, default_value = "50")]` | adapter-local | How fast the Suricata adapter sends signals; the node's own bound is NC-IPC-LINE-RATE |
 | orchestrator/src/main.rs | `--node-id` | `#[arg(long, default_value = "1")]` | identifier | The node's identity, not a bound |
 | orchestrator/src/main.rs | `--trap-port` | `#[arg(long, value_name = "PORT")]` | identifier | A port number, not a bound |
 | orchestrator/src/main.rs | `--xdp-trap-port` | `#[arg(long, default_value_t = 44333)]` | identifier | A port number, not a bound; 0 turns the trap off |
@@ -363,3 +406,93 @@ As the code declares them (`docs/numeric-contract-exemptions.json`, held to the 
 | scripts/source-challenge.py | `MAX_GOOD` | `16` | adapter-local | Networks one run takes; a command with more is refused |
 | scripts/source-challenge.py | `MAX_RECORDS` | `16` | adapter-local | Records one challenge cites, one being enough for it; the next run cites the rest |
 | scripts/source-challenge.py | `MONITOR_SECONDS` | `600` | adapter-local | How long the script lets monitor run; past it nothing is filed |
+| common/src/audit_log.rs | `encode_header` | `4, 4, 8, 8, 16, 16, 24` | bit-layout | Where the fields of a record's header stand |
+| common/src/audit_log.rs | `parse_record_header` | `4, 4, 4, 8, 8, 8, 16` | bit-layout | Where the fields of a record's header stand, and how long each is |
+| common/src/audit_log.rs | `read_segment_header` | `4, 8, 8` | bit-layout | Where the fields of a segment's header stand |
+| common/src/audit_log.rs | `rotated_segments` | `20` | protocol-format | The digits of the first record number in a segment's file name |
+| common/src/audit_log.rs | `segment_header` | `4, 4, 12, 12` | bit-layout | Where the fields of a segment's header stand |
+| common/src/civil.rs | `civil_from_days` | `719_468, 146_096, 146_097, 146_097, 1460, 36_524, 146_096, 365, 365, 4, 100, 5, 153, 153, 5, 10, 3, 9, 400` | time-unit | Arithmetic of the calendar: days, hours, minutes and the places of a timestamp's fields |
+| common/src/civil.rs | `days_from_civil` | `399, 400, 400, 9, 12, 153, 5, 365, 4, 100, 146_097, 719_468` | time-unit | Arithmetic of the calendar: days, hours, minutes and the places of a timestamp's fields |
+| common/src/civil.rs | `days_in_month` | `4, 100, 400, 29, 28, 4, 6, 9, 11, 30, 31` | time-unit | Arithmetic of the calendar: days, hours, minutes and the places of a timestamp's fields |
+| common/src/civil.rs | `digits` | `10` | time-unit | Arithmetic of the calendar: days, hours, minutes and the places of a timestamp's fields |
+| common/src/civil.rs | `fields` | `4, 7, 10, 13, 16, 4, 5, 8, 11, 14, 17, 12, 23, 59, 59, 19, 3, 10, 3, 10, 3, 4, 3, 6, 5, 23, 59, 3600, 60` | time-unit | Arithmetic of the calendar: days, hours, minutes and the places of a timestamp's fields |
+| common/src/civil.rs | `fmt` | `1000, 3600, 60, 60, 60, 1000` | time-unit | Arithmetic of the calendar: days, hours, minutes and the places of a timestamp's fields |
+| common/src/civil.rs | `parse_timestamp_ms` | `86_400, 3600, 60, 1000` | time-unit | Arithmetic of the calendar: days, hours, minutes and the places of a timestamp's fields |
+| common/src/lib.rs | `-` | `4, 16, 32, 36, 38, 39, 40, 42, 44, 44, 8, 8, 16, 24, 24, 8, 160, 168, 176, 184, 192, 192, 8` | bit-layout | Where the fields of the kernel's records stand, held at build against the types themselves |
+| common/src/lib.rs | `resource_estimate` | `8, 1000` | cli-display | Bytes in a counter and milliseconds in a second, for the estimate printed at start |
+| common/src/load.rs | `code` | `3` | identifier | The number of a load reason in the metrics |
+| common/src/load.rs | `default_bounds` | `1_000, 5_000` | internal-heuristic | The bounds of the shadow proposal for the report interval: it is measured and shown, and nothing acts on it |
+| common/src/load.rs | `default_config` | `100_000, 25_000, 60_000, 64, 512, 3, 5` | internal-heuristic | The thresholds of the shadow load estimate: it is measured and shown, and nothing acts on it |
+| common/src/wire.rs | `header` | `6` | bit-layout | The number of parts in a frame's header |
+| common/src/wire.rs | `split` | `3, 8, 8, 16, 24, 28, 28` | bit-layout | Where the fields of a frame's header stand |
+| ebpf/src/main.rs | `parse_v6_next_header` | `8, 8, 0xFFF8` | protocol-format | The unit an IPv6 extension header is counted in, the length of a fragment header and the bits of its offset |
+| ebpf/src/main.rs | `ptr_at` | `0xffff, 0xffff` | bit-layout | The largest offset into a packet the kernel's verifier is told of |
+| ebpf/src/main.rs | `try_xdp_interdict` | `4, 4, 0x0F, 4, 4, 20, 60, 4, 32, 4, 4, 4, 6, 28, 6, 6, 128, 6, 80, 443` | protocol-format | Header fields and lengths of IPv4, IPv6 and TCP, whole addresses as map keys (32 and 128 bits), and the ports 80 and 443, which are passed on without looking at the trap |
+| orchestrator/src/audit_anchor.rs | `parse` | `16` | protocol-format | The base of hexadecimal digits |
+| orchestrator/src/audit_witness.rs | `parse` | `16` | protocol-format | The base of hexadecimal digits |
+| orchestrator/src/bin/interdict-crowdsec.rs | `batch_from` | `160` | adapter-local | The characters of a decision's scenario and origin kept in the reason; the node cuts again (NC-SIGNAL-REASON) |
+| orchestrator/src/bin/interdict-crowdsec.rs | `duration_secs` | `3600.0, 60.0, 1e-3, 1e-6, 1e-9` | time-unit | The units of a duration as the Local API writes it |
+| orchestrator/src/bin/interdict-crowdsec.rs | `main` | `50` | internal-heuristic | How often the adapter looks whether a failed delivery may be tried again; the pause itself is NC-DELIVERY-BACKOFF-MIN and its maximum |
+| orchestrator/src/bin/interdict-crowdsec.rs | `signal_pause` | `1_000_000_000` | time-unit | Nanoseconds in a second |
+| orchestrator/src/bin/interdict-ctl.rs | `operator_token` | `32, 0xF` | internal-heuristic | The length of the token the view makes when none is given: 32 hex digits, 128 random bits |
+| orchestrator/src/bin/interdict-ctl.rs | `process_trident_telemetry` | `50` | cli-display | The alerts the view keeps to show |
+| orchestrator/src/bin/interdict-fastnetmon-notify.rs | `notify` | `20` | adapter-local | The most of FastNetMon's details the hook reads (1 MiB); they are thrown away, and FastNetMon waits until they are read |
+| orchestrator/src/bin/interdict-fastnetmon-notify.rs | `report_line` | `64` | adapter-local | The characters kept of each of the hook's four arguments; an address or a number is shorter |
+| orchestrator/src/bin/interdict-suricata.rs | `decide` | `160, 32` | adapter-local | The characters of the signature kept in the reason (the node cuts again, NC-SIGNAL-REASON), and the hex digits of the event id made from the record |
+| orchestrator/src/bin/interdict-suricata.rs | `deliver` | `64` | internal-heuristic | The signals sent in one round of the loop; what is left goes in the next |
+| orchestrator/src/bin/interdict-suricata.rs | `main` | `50` | internal-heuristic | The pause before the loop looks at the file again when there was nothing to read |
+| orchestrator/src/bin/monitor.rs | `cause_key` | `80` | cli-display | The characters of a cause that monitor groups by in its report |
+| orchestrator/src/bin/monitor.rs | `display_fields` | `30` | cli-display | The characters of a record shown when it has no snippet |
+| orchestrator/src/bin/monitor.rs | `get_ebpf_active_blocks` | `16, 4, 8` | protocol-format | How bpftool prints a key: hexadecimal, after the prefix's length |
+| orchestrator/src/bin/monitor.rs | `main` | `78, 8` | cli-display | The width of a line, and the latest events shown |
+| orchestrator/src/bin/monitor.rs | `outcomes` | `100.0` | cli-display | Per cent |
+| orchestrator/src/bin/monitor.rs | `parse_regret_args` | `3, 4` | identifier | Which argument after --shadow-gate is the share, and how many to step over |
+| orchestrator/src/bin/monitor.rs | `regret_counted` | `1000, 1000, 1000` | time-unit | Milliseconds in a second |
+| orchestrator/src/bin/monitor.rs | `run_regret_report` | `100.0` | cli-display | Per cent |
+| orchestrator/src/bin/trident_trap.rs | `analyze_and_fingerprint` | `32` | cli-display | The bytes of what a client sent that are shown in the log |
+| orchestrator/src/bin/trident_trap.rs | `classify_traffic_tier` | `22, 4, 0.6, 128, 0.4, 16` | internal-heuristic | How the trap tells its visitors apart, and so how it keeps them busy; every one of them is blocked |
+| orchestrator/src/bin/trident_trap.rs | `run_delivery` | `100, 16` | internal-heuristic | How often the delivery thread looks again while signals wait, and how many it sends at once; what is left goes in the next round |
+| orchestrator/src/bin/trident_trap.rs | `run_embedded_mock_jail` | `8, 32` | internal-heuristic | How long the mock login waits for the client's next bytes, and how many of them are shown; NC-TRAP-SESSION ends the session in any case |
+| orchestrator/src/bin/trident_trap.rs | `run_slow_drip_tarpit` | `0xDEADBEEFCAFEBABE, 60, 13, 7, 17, 0xFF, 500` | internal-heuristic | The pace and the bytes of the slow answer; NC-TRAP-SESSION ends the session in any case |
+| orchestrator/src/bin/trident_trap.rs | `run_tier1_bot_tarpit` | `120, 150` | internal-heuristic | The pace and the length of the endless page; NC-TRAP-SESSION ends the session in any case |
+| orchestrator/src/bin/trident_trap.rs | `run_tier2_payload_capture` | `8` | internal-heuristic | How long the capture waits for the client's next bytes; NC-TRAP-SESSION ends the session in any case |
+| orchestrator/src/block_policy.rs | `builtin` | `16, 48` | internal-heuristic | The narrowest prefixes before the flags are read; the node sets NC-MIN-BLOCK-PREFIX-V4 and NC-MIN-BLOCK-PREFIX-V6 over them at start |
+| orchestrator/src/block_policy.rs | `parse_ipv4_default_gateways` | `16` | protocol-format | The base of the addresses in the kernel's route table |
+| orchestrator/src/block_policy.rs | `parse_ipv6_default_gateways` | `16` | protocol-format | The base of the addresses in the kernel's route table |
+| orchestrator/src/block_policy.rs | `set_min_prefix` | `32, 128` | protocol-format | The bits of an address: a flag that asks for more means a whole one |
+| orchestrator/src/block_table.rs | `canonical` | `96, 96` | protocol-format | The leading bits of an IPv4 address written as IPv6 |
+| orchestrator/src/block_table.rs | `event_key` | `16` | bit-layout | The bytes of a hash kept as an event's key |
+| orchestrator/src/block_table.rs | `update` | `100.0` | cli-display | Per cent |
+| orchestrator/src/cluster_state.rs | `code` | `3` | identifier | The number of a cluster state in the metrics |
+| orchestrator/src/detections.rs | `peer_result` | `3` | identifier | The place of a result among the counters |
+| orchestrator/src/detections.rs | `plain` | `64` | cli-display | The longest source name used as a metric's label as it is; a longer one is written in a safe form |
+| orchestrator/src/flowspec.rs | `community_value` | `16` | bit-layout | The halves of a BGP community |
+| orchestrator/src/flowspec.rs | `has_canonical_discard` | `25, 16, 128, 6` | protocol-format | The numbers of BGP attributes and of the discard action (RFC 8955, RFC 8956) |
+| orchestrator/src/flowspec.rs | `parse_rib` | `8, 128` | protocol-format | The number of BGP's community attribute, and the bits of an IPv6 address |
+| orchestrator/src/main.rs | `flush` | `5` | internal-heuristic | How often a caller tries again to queue its flush; how long in all is the caller's to say |
+| orchestrator/src/main.rs | `log_inbound_budget` | `1024.0, 1024.0` | cli-display | Bytes in a MiB |
+| orchestrator/src/main.rs | `main` | `100, 100, 100, 1000.0, 1000, 0.001` | internal-heuristic | The pause after a failed accept on the trap port, the control socket and the detector socket, so that an error does not spin; milliseconds in a second; and the shortest time a rate is divided by |
+| orchestrator/src/main.rs | `result_index` | `3` | identifier | The place of a result among the counters |
+| orchestrator/src/mesh_dispatch.rs | `peer` | `1000` | time-unit | Milliseconds in a second |
+| orchestrator/src/mesh_dispatch.rs | `valid_head` | `64` | protocol-format | The hex digits of an audit head |
+| orchestrator/src/mesh_sync.rs | `dispatch_flowspec_v6` | `8, 16` | protocol-format | Bits in a byte, and the bytes of an IPv6 address |
+| orchestrator/src/mesh_sync.rs | `pack_retraction` | `128, 64, 3` | internal-heuristic | What the frame adds around the ids, reckoned from above, so a packed frame stays under NC-SNAPSHOT-PAYLOAD |
+| orchestrator/src/mesh_sync.rs | `pack_snapshot` | `128, 64, 1024, 3` | internal-heuristic | What the frame adds around the claims, reckoned from above, so a packed frame stays under NC-SNAPSHOT-PAYLOAD |
+| orchestrator/src/mesh_sync.rs | `run_telemetry_processor` | `64, 64` | internal-heuristic | The prefix of the upstream rule a storm would announce: no BGP session is made, so nothing is sent; the log says so |
+| orchestrator/src/metrics.rs | `-` | `3` | identifier | The number of a worker's state |
+| orchestrator/src/metrics.rs | `render_at` | `1000.0, 1000.0` | time-unit | Milliseconds in a second |
+| orchestrator/src/metrics.rs | `status_at` | `3` | identifier | The number of a worker's state |
+| orchestrator/src/p2p.rs | `classify_key` | `1952` | protocol-format | The hex digits of an ML-DSA-65 public key |
+| orchestrator/src/p2p.rs | `from_hex` | `16, 4` | protocol-format | Hexadecimal digits: their base and their bits |
+| orchestrator/src/p2p.rs | `from_key_bytes` | `32` | protocol-format | The bytes of a key's seed |
+| orchestrator/src/p2p.rs | `inbound_worst_case` | `1_000_000.0` | time-unit | Microseconds in a second |
+| orchestrator/src/p2p.rs | `load` | `32, 128` | protocol-format | The bits of an address: a peers file that asks for a longer prefix is refused |
+| orchestrator/src/p2p.rs | `migrate_legacy` | `1000` | internal-heuristic | The names tried for the old key file that is kept aside; with all taken the migration fails and says so |
+| orchestrator/src/p2p.rs | `slot` | `3, 4, 5` | identifier | The place of a refusal among the counters |
+| orchestrator/src/p2p.rs | `spawn_peer_writer` | `4` | bit-layout | The bytes of a frame's length |
+| orchestrator/src/p2p.rs | `to_hex` | `10, 10, 4, 0x0f` | protocol-format | Hexadecimal digits: their base and their bits |
+| orchestrator/src/p2p.rs | `unsigned_bytes` | `3309` | bit-layout | The bytes of an ML-DSA-65 signature, so the buffer is made once |
+| orchestrator/src/replay.rs | `digest` | `16` | protocol-format | The hex digits of a replay's digest |
+| orchestrator/src/signal.rs | `parse` | `4` | protocol-format | The fields of a signal |
+| orchestrator/src/source_modes.rs | `is_cause` | `0x20, 0x7e` | protocol-format | The printable characters of ASCII |
+| orchestrator/src/state_store.rs | `keep_aside` | `1000` | internal-heuristic | The names tried for a damaged state file that is kept aside; with all taken it keeps its place |
