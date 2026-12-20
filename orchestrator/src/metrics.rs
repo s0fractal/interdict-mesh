@@ -215,8 +215,8 @@ fn family(out: &mut String, name: &str, kind: &str, help: &str) {
 }
 
 /// The parts of a maintenance tick, in `TickPart` order.
-pub const TICK_PARTS: [&str; 7] = [
-    "lock", "table", "kernel", "events", "state", "digest", "rest",
+pub const TICK_PARTS: [&str; 8] = [
+    "lock", "table", "kernel", "gauges", "events", "state", "digest", "rest",
 ];
 
 #[derive(Clone, Copy)]
@@ -224,6 +224,7 @@ pub enum TickPart {
     Lock,
     Table,
     Kernel,
+    Gauges,
     Events,
     State,
     Digest,
@@ -236,11 +237,12 @@ pub struct TickParts(pub [f64; TICK_PARTS.len()]);
 
 impl TickParts {
     fn of(&mut self, part: TickPart) -> &mut f64 {
-        let [lock, table, kernel, events, state, digest, rest] = &mut self.0;
+        let [lock, table, kernel, gauges, events, state, digest, rest] = &mut self.0;
         match part {
             TickPart::Lock => lock,
             TickPart::Table => table,
             TickPart::Kernel => kernel,
+            TickPart::Gauges => gauges,
             TickPart::Events => events,
             TickPart::State => state,
             TickPart::Digest => digest,
@@ -563,7 +565,7 @@ fn render_at(s: &Snapshot, now: Instant) -> String {
         &mut out,
         "interdict_tick_longest_part_seconds",
         "gauge",
-        "The longest maintenance tick since start by part: lock (waiting for the table), table (what ended and what takes its place), kernel (its map operations), events (records of what ended, claims taken back), state (the copy handed to the writer), digest, rest.",
+        "The longest maintenance tick since start by part: lock (waiting for the table), table (what ended and what takes its place), kernel (its map operations), gauges (reading the table for these metrics), events (records of what ended, claims taken back), state (the copy handed to the writer), digest, rest.",
     );
     for (part, secs) in TICK_PARTS.iter().zip(s.tick_max_parts.0) {
         let _ = writeln!(
@@ -1387,7 +1389,7 @@ mod tests {
         lap.to(TickPart::State, at(31));
         lap.to(TickPart::Rest, at(32));
         let ms = lap.parts.0.map(|s| (s * 1000.0).round() as u64);
-        assert_eq!(ms, [1, 6, 4, 0, 20, 0, 1]);
+        assert_eq!(ms, [1, 6, 4, 0, 0, 20, 0, 1]);
         // More than the part holds is not taken from it.
         lap.shift(TickPart::Lock, TickPart::Kernel, Duration::from_secs(1));
         assert!((lap.parts.0.iter().sum::<f64>() - 0.032).abs() < 1e-9);
