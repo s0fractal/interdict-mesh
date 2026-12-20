@@ -76,6 +76,49 @@ The sort needs no lock, so the writer does it (`Persisted::sort`). `measure_memo
 
 The writer runs off the lock, so the kept form costs CPU, not ticks; its file is the same byte for byte.
 
+## Every block of a full table ended in one tick (r9 to r11, 2026-12-20)
+
+r6 and r7 counted targets due, not blocks the kernel enforced, and split the tick by a profile that was
+not kept. Codex's challenge of G1's closing `c55052de7687` asked for both: the enforced claims that
+ended, counted, and the tick split into kernel updates, events and state.
+
+**The split.** A node now keeps its longest tick's time by part
+(`interdict_tick_longest_part_seconds{part}`): waiting for the table's lock, the table's own work, the kernel's
+map operations inside it, reading the gauges, the events (a record and a log line for each block that ended, claims taken
+back), the copy of the state, the digest, the rest. The parts add up to the tick.
+
+**The mass end.** Blocks put in force over 20 s end over 20 s. To end all of them in one tick,
+`pause-past-end.py` stops A (SIGSTOP) five seconds before its first block ends and lets it go five seconds after its
+last one does. Its clock has run on, so the next tick finds every block's end past. A block the
+kernel enforced is counted as it is removed (`interdict_block_outcomes_total`).
+
+```
+sudo env CHURN_AT=20000 docs/measurements/2026-12-04-mesh-share-and-reasons/run-mesh.sh target/release/orchestrator OUT 1000 16 none retract
+sudo python3 docs/measurements/2026-12-15-mass-end-paced/pause-past-end.py OUT2     # beside it
+python3 docs/measurements/2026-12-15-mass-end-paced/ticks.py                         # the table below
+```
+
+| | r9 | r10 | r11 |
+|---|---|---|---|
+@@ROWS@@
+
+- **r9 passed S7: 0.632 s.** The kernel was not the cause: 4 096 removals took 6 ms. A third of the tick was waiting. The
+  table's lock is fair, and the tick asked for it five times (the table, the state, the digest, the
+  gauges twice), each time behind everyone who had asked meanwhile: the "rest" took 139 ms instead of 10, and the state's
+  part 206 ms for a copy that took 124 ms at most.
+- **r10 asks for it twice.** The gauges are read under the first lock, the copy and the digest are made
+  under the second. The rest took 0.5 ms and the tick 0.445 s. The margin was luck: the copy took 61 ms in that
+  tick and 163 ms in another of the same run, and with that one the tick would have passed S7.
+- **r11 also leaves the digest out of a tick that is already long** (`NC-DIGEST-PUT-OFF`, 0.25 s), for at most one
+  more interval. @@R11@@
+- **The pause makes the node catch up:** the ticks it missed run one after another, so the backlog of 16 to 20
+  ticks was gone in two seconds. Without a pause it is one such tick a second, as in r6 and r7.
+- **The freed table fills slowly.** With about 130 000 live claims waiting, it took 20 s to be full
+  again, and most of that came from the drivers' new signals: the tick itself retries 256 waiting targets
+  a second (`MAX_RETRIES_PER_TICK`). Not changed here.
+
+Builds: r9 `b51c6f23b654`, r10 `e3199b7cab32`, r11 `5a37c2d90f3b`. Host as before; nothing else ran in the VM.
+
 ## Not covered
 
 - One run of each build. r7 ran without `perf`, r6 with it on both nodes. r4 began while a local model was loaded on the Mac that hosts the VM; r6 did not check for
@@ -89,5 +132,5 @@ The writer runs off the lock, so the kept form costs CPU, not ticks; its file is
 
 ## Files
 
-`rN-gauges.csv`, and per run what earlier measurements keep (`final-metrics.txt`, `state-summary.json`,
+`rN-gauges.csv`, r9 to r11 with `rN/pause-marks.json` and `rN/pause-after.csv`, and per run what earlier measurements keep (`final-metrics.txt`, `state-summary.json`,
 `driven/`, `sampled/`, `counters.csv`). The profiles, node logs, event logs and state files were not kept.
