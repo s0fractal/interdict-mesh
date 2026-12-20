@@ -1,6 +1,6 @@
 # A mass end of claims in a full table, and lease records at their bound (2026-12-15)
 
-Serves G1's obligations `7b111fe72f16` (room freed in a full table), `e4207c0d9ff4` (a full share until room frees), `d1ec9f31` (a tick that ends many claims at once in a full table stays within
+Serves G1's obligations `7b111fe72f16` (room freed in a full table), `d6418acc1f18` (every known claim ending in one tick), `e4207c0d9ff4` (a full share until room frees), `d1ec9f31` (a tick that ends many claims at once in a full table stays within
 S7, 0.5 s) and `d657aaaf744a` (lease records at their bound in a running node).
 
 **In short.**
@@ -216,7 +216,25 @@ sudo python3 docs/measurements/2026-12-15-mass-end-paced/pause-past-end.py OUT2 
 python3 docs/measurements/2026-12-15-mass-end-paced/ticks.py r21 r22
 ```
 
-@@TABLE@@
+| A | r22, before | r21, with the change |
+|---|---|---|
+| enforced, and targets waiting, before | 65 536, 196 608 | 65 536, 196 608 |
+| stopped for | 88 s | 74 s |
+| the tick that found all of them ended | 0.463 s | **0.277 s** |
+| of it: the table | 447 ms | 252 ms |
+| the kernel, the events, the state's copy | 15 ms | 24 ms |
+| waiting for the lock, the digest | 0 | 0 |
+| longest tick before it | 0.203 s | 0.131 s |
+| all 65 536 entries removed, after the node was let go | 0.75 s | 0.94 s |
+| B's longest tick | 0.169 s | 0.210 s |
+
+- **All 262 144 ended in that one tick:** it removed 4 096 entries and left 258 048 targets to the next ones, which took
+  0.056 to 0.065 s each in r21.
+- **r22 did not cross S7, but nothing else ran in it.** Nobody asked for the table meanwhile, so the lock cost nothing, and with no claim left
+  the state's copy was small. In r9 to r12, where drivers kept asking, the lock alone took 125 to 136 ms: with that r22's tick would
+  have taken 0.59 s and r21's 0.41 s.
+- One run of each. r21's build is `47b5f2f7` with this change, not committed yet when it was built: the same node code as the commit that has it.
+  r22's is `530c2d57ad35`, r20's.
 
 ## A full share, until room frees (r15, 2026-12-20)
 

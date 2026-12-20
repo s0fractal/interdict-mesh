@@ -18,11 +18,29 @@ mod timing {
                 let ttl = if i < ends { 60 } else { 600 };
                 let _ = t.detect(net, "test", t0, Some(("ids", &i.to_string())), Some(Duration::from_secs(ttl)));
             }
-            for s in 61..64 {
+            for s in 61..72 {
                 let at = std::time::Instant::now();
                 t.tick(t0 + s * 1000);
-                println!("{what}: tick took {:?} active {} pending {}", at.elapsed(), t.active(), t.pending());
+                println!("{what}: tick took {:?} active {} pending {} held {}", at.elapsed(), t.active(), t.pending(), t.claims.len());
             }
+        }
+    }
+    /// Peers' claims: their slots, their leases (kept ten minutes longer) and the retractions too.
+    #[test]
+    fn whole_queue_of_peers() {
+        let p = TtlPolicy { base: Duration::from_secs(60), max: Duration::from_secs(600) };
+        let mut t = BlockTable::with_lists(L(Default::default()), p, 1);
+        let t0 = 1_700_000_000_000u64;
+        for i in 0..262_144usize - OWN_RESERVE {
+            let c = Claim { issuer: 2, kind: ClaimKind::Detector, target: format!("10.{}.{}.{}", i >> 16, (i >> 8) & 255, i & 255),
+                issued_ms: t0, expires_ms: Some(t0 + 60_000), reason: "peer".into() };
+            let _ = t.adopt(c, true, t0);
+        }
+        println!("peers: held {} leases {}", t.claims.len(), t.lease_records());
+        for s in (61..72).chain(659..662) {
+            let at = std::time::Instant::now();
+            t.tick(t0 + s * 1000);
+            println!("peers, {s} s: tick took {:?} held {} leases {}", at.elapsed(), t.claims.len(), t.lease_records());
         }
     }
 }
