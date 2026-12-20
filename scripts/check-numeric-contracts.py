@@ -22,7 +22,7 @@ import sys
 
 EXEMPTIONS_FORMAT = "interdict.numeric-contract-exemptions@1"
 CONTRACTS_FORMAT = "interdict.numeric-contracts@1"
-SCAN_ROOTS = ("common/src", "orchestrator/src")
+SCAN_ROOTS = ("common/src", "ebpf/src", "orchestrator/src")
 CONTRACTS_TEST_REL = "orchestrator/src/numeric_contracts_tests.rs"
 CONTRACTS_JSON_REL = "docs/numeric-contracts.json"
 EXEMPTIONS_JSON_REL = "docs/numeric-contract-exemptions.json"
@@ -83,6 +83,9 @@ _SCALAR_FIELD_RE = re.compile(r"(?:Option\s*<\s*)?(?:[ui](?:8|16|32|64|128|size)
 # A number read from text: the standard library's ways, and serde_json's of a value already read
 _READ_RE = re.compile(r"(?:\.\s*|\bstr\s*::\s*)parse\b|\bfrom_str_radix\b|(?<!serde_json::)(?<!fn )\bfrom_str\b|\bas_(?:[ui](?:64|128)|f64)\b")
 _READS_ADDRESS_RE = re.compile(r"\s*::\s*<\s*(?:\w+\s*::\s*)*(?:Ip(?:v[46])?Addr|SocketAddr(?:V[46])?|Ip(?:v[46])?Net)\s*>")
+# A number in the code: not a part of a name or of a longer number, nor of a range's dots
+_LITERAL_RE = re.compile(r"(?<![\w.])(0x[0-9a-fA-F_]+|[0-9][0-9_]*(?:\.[0-9]+)?(?:e-?[0-9]+)?)(?:_?(?:[ui](?:8|16|32|64|128|size)|f(?:32|64)))?\b"
+                         r"|(?<=\.\.)([0-9][0-9_]*)\b|(?<=\.\.=)([0-9][0-9_]*)\b")
 _FN_RE = re.compile(r"\bfn\s+(\w+)")
 _SCRIPT_RE = re.compile(r'script!\([ \t\r\n]*"([^"]+)"[ \t\r\n]*,[ \t\r\n]*"([^"]+)"[ \t\r\n]*,[ \t\r\n]*"([^"]+)"')
 _PRODUCT_RE = re.compile(r"[0-9][0-9_]*(?:\s*\*\s*[0-9][0-9_]*)*")
@@ -612,6 +615,94 @@ def _check_scripts(ex_doc: dict, entries: list[tuple[str, str, str]], numbers: D
                         f"or record a script exemption in {EXEMPTIONS_JSON_REL}")
 
 
+def _blank(code: str, start: int, end: int) -> str:
+    return code[:start] + re.sub(r"[^\n]", " ", code[start:end]) + code[end:]
+
+
+def _quoted(text: str) -> re.Pattern:
+    """The quote as it may stand in the code: a formatter may break its line at any space."""
+    return re.compile(r"\s*".join(re.escape(word) for word in text.split()))
+
+
+def _unnamed(code: str, whole: str, quotes: list[str]) -> str:
+    """The code without what is asked for elsewhere: declarations of constants, which are listed by their names;
+    attributes, whose defaults are the flags'; and what contracts quote (found in `whole`, the code with its strings)."""
+    for m in [*_ITEM_RE.finditer(code)]:
+        code = _blank(code, m.start(), _until(code, m.end(), ";", angles=False))
+    for m in [*re.finditer(r"#!?\[", code)]:
+        code = _blank(code, m.start(), _until(code, m.end(), "]", angles=False))
+    for hit in filter(None, (_quoted(quote).search(whole) for quote in quotes)):
+        code = _blank(code, *hit.span())
+    return code
+
+
+def _numbers(code: str) -> list[tuple[int, str]]:
+    """Every number in the code and where it stands, but for 0, 1 and 2 and the length in an array's type."""
+    out = []
+    for m in _LITERAL_RE.finditer(code):
+        number = next(g for g in m.groups() if g)
+        if (number.replace("_", "") not in ("0", "1", "2", "0.0", "1.0", "2.0")
+                and not re.search(r"\[[^\[\];]*;\s*$", code[max(0, m.start() - 80):m.start()])):
+            out.append((m.start(), number))
+    return out
+
+
+def discover_in_place(root: pathlib.Path, test_files: set[str], quotes: list[tuple[str, str]]) -> Declared:
+    """`(rel_path, function)` of every place with a number in the code itself, with those numbers in their order."""
+    found: dict[tuple[str, str], list[str]] = {}
+    for path in (p for base in SCAN_ROOTS for p in sorted((root / base).rglob("*.rs"))):
+        rel = path.relative_to(root).as_posix()
+        if rel in test_files:
+            continue
+        text = path.read_text(encoding="utf-8")
+        code = strip_cfg_test_items(strip_comments_and_strings(text))
+        whole = strip_cfg_test_items(strip_comments_and_strings(text, preserve_strings=True))
+        starts = list(_FN_RE.finditer(code))
+        for at, number in _numbers(_unnamed(code, whole, [quote for where, quote in quotes if where == rel])):
+            found.setdefault((rel, _function_at(code, at, starts)), []).append(number)
+    out = Declared()
+    for key, numbers in found.items():
+        _declare(out, key, ", ".join(numbers))
+    return out
+
+
+def _quotes(contracts_doc: dict, problems: list[str]) -> list[tuple[str, str, str]]:
+    """`(id, file, code)` of every contract that quotes the code its value stands in."""
+    out = []
+    for c in (c for g in contracts_doc.get("groups", []) for c in g.get("contracts", []) if "quotes" in c):
+        q = c["quotes"]
+        if isinstance(q, dict) and set(q) == {"file", "code"} and all(isinstance(v, str) and v.strip() for v in q.values()):
+            out.append((c.get("id"), q["file"], q["code"]))
+        else:
+            problems.append(f"{c.get('id')} quotes: give `file` and `code`, and nothing else")
+    return out
+
+
+def _check_quotes(root: pathlib.Path, test_files: set[str], entries: list[tuple[str, str, str]], consts: dict, flags: dict,
+                   contracted: dict, contracted_flags: dict, problems: list[str]) -> None:
+    """A contract may quote the code its value stands in, once in its file; a quote of a constant's or a flag's
+    declaration is the contract of that constant or flag."""
+    for cid, rel, text in entries:
+        path = root / rel
+        if not rel.startswith(tuple(f"{base}/" for base in SCAN_ROOTS)) or rel in test_files or not path.is_file():
+            problems.append(f"{cid} quotes: {rel} is no shipped file this check scans")
+            continue
+        code = strip_cfg_test_items(strip_comments_and_strings(path.read_text(encoding="utf-8"), preserve_strings=True))
+        if (n := len(_quoted(text).findall(code))) != 1:
+            problems.append(f"{cid} quotes: {text!r} stands {n} times in {rel}, not once")
+        if m := re.match(r"(?:pub(?:\([a-z]+\))?\s+)?(?:const|static)\s+(\w+)\s*:", text):
+            key, where, held = (rel, m.group(1)), contracted, consts
+        elif m := re.search(r"default_value.*\]\s*(\w+)\s*:", text, re.DOTALL):
+            key, where, held = (rel, "--" + m.group(1).replace("_", "-")), contracted_flags, flags
+        else:
+            continue
+        if key not in held:
+            problems.append(f"{cid} quotes: {key[0]} has no numeric {key[1]}")
+        elif key in where:
+            problems.append(f"duplicate contract of {key[0]}:{key[1]} ({where[key]} and {cid})")
+        where[key] = cid
+
+
 def _check_operator_inputs(ex_doc: dict, argument_ids: list[str], known: set[str], problems: list[str]) -> None:
     """A reading of an operator's number names its contracts, and every contract of one is read somewhere."""
     named: set[str] = set()
@@ -784,13 +875,16 @@ def check_repository(root: pathlib.Path) -> tuple[list[str], str]:
     if contracts_doc is None or ex_doc is None:
         return problems, ""
 
+    quotes = _quotes(contracts_doc, problems)
     if ex_doc.get("format") != EXEMPTIONS_FORMAT:
         problems.append(f"{EXEMPTIONS_JSON_REL}: format must be {EXEMPTIONS_FORMAT!r}")
     _check_contract_ids(contracts_doc, nc_entries + flag_entries + [(cid, f) for cid, _, f in setting_entries]
-                        + [(cid, "") for cid in argument_ids] + [(cid, name) for cid, _, name in script_entries], problems)
+                        + [(cid, "") for cid in argument_ids] + [(cid, name) for cid, _, name in script_entries]
+                        + [(cid, text) for cid, _, text in quotes], problems)
     contracted = _resolve_contracts(root, nc_entries, all_consts, problems)
-    exempted = _validate_exemptions(ex_doc, "exemptions", "const", discovered, contracted, problems)
     contracted_flags: dict[tuple[str, str], str] = {}
+    _check_quotes(root, test_files, quotes, all_consts, flags, contracted, contracted_flags, problems)
+    exempted = _validate_exemptions(ex_doc, "exemptions", "const", discovered, contracted, problems)
     for cid, flag in flag_entries:
         key = (NODE_REL, flag)  # the list reads the node's own arguments
         if key not in flags:
@@ -823,6 +917,13 @@ def check_repository(root: pathlib.Path) -> tuple[list[str], str]:
     readings.update(script_readings)
     listed = _validate_exemptions(ex_doc, "readings", "fn", readings, {}, problems)
     _check_operator_inputs(ex_doc, argument_ids, known | set(argument_ids), problems)
+    in_place = discover_in_place(root, test_files, [(rel, text) for _, rel, text in quotes])
+    explained = _validate_exemptions(ex_doc, "in_place", "fn", in_place, {}, problems)
+    for rel, name in sorted(set(in_place) - explained):
+        problems.append(
+            f"numbers in the code of {rel}:{name}: {in_place[(rel, name)]}; quote one that decides something in "
+            f"a contract of {CONTRACTS_JSON_REL} (`quotes`), and say in `in_place` of {EXEMPTIONS_JSON_REL} what the rest are"
+        )
     for rel, name in sorted(set(readings) - listed):
         problems.append(
             f"unlisted reading of a number {rel}:{name}: say in `readings` of {EXEMPTIONS_JSON_REL} what it reads; "
@@ -853,7 +954,8 @@ def check_repository(root: pathlib.Path) -> tuple[list[str], str]:
         f"{len(flags)} numeric flags ({len(contracted_flags)} contracted, {len(exempted_flags)} exempted), "
         f"{len(settings)} numeric settings ({len(contracted_settings)} contracted, {len(exempted_settings)} exempted), "
         f"{len(script_numbers)} numbers of the scripts that decide a source's mode ({len(script_entries)} contracted), "
-        f"{len(readings)} functions that read a number from text ({len(argument_ids)} contracts of operator inputs)"
+        f"{len(readings)} functions that read a number from text ({len(argument_ids)} contracts of operator inputs), "
+        f"{len(quotes)} contracts that quote the code, {len(in_place)} functions with other numbers in it"
     )
     return problems, summary
 

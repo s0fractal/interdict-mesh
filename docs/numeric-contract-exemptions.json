@@ -1,6 +1,6 @@
 {
   "format": "interdict.numeric-contract-exemptions@1",
-  "about": "Explicitly exempted non-test constants and statics of any type but words in common/src and orchestrator/src, and command-line flags that take a number (flag_exemptions), and numbers read from a file the node never writes (setting_exemptions; a per-peer-override names the contract of the bound it sets), not contracted in docs/numeric-contracts.json (obligation 7a1a6196); and numbers of the scripts that decide a source's mode (script_exemptions; a mirror names the contract of the number it copies, and equals it); and every function that reads a number from text by hand (readings; an operator-input names the contracts of what it reads). `value` is what the code declares, for a flag its attribute: one changed in the code alone is refused, and the listing at the end of docs/NUMERIC-CONTRACTS.md shows it. Enforced together with nc!, flag!, setting!, argument! and script! by scripts/check-numeric-contracts.py.",
+  "about": "Explicitly exempted non-test constants and statics of any type but words in common/src, ebpf/src and orchestrator/src, and command-line flags that take a number (flag_exemptions), and numbers read from a file the node never writes (setting_exemptions; a per-peer-override names the contract of the bound it sets), not contracted in docs/numeric-contracts.json (obligation 7a1a6196); and numbers of the scripts that decide a source's mode (script_exemptions; a mirror names the contract of the number it copies, and equals it); and the other numbers written in the code itself, by the function they stand in (in_place; 0, 1 and 2 are not asked for); and every function that reads a number from text by hand (readings; an operator-input names the contracts of what it reads). `value` is what the code declares, for a flag its attribute: one changed in the code alone is refused, and the listing at the end of docs/NUMERIC-CONTRACTS.md shows it. Enforced together with nc!, flag!, setting!, argument!, script! and the contracts that quote the code by scripts/check-numeric-contracts.py.",
   "exemptions": [
     {
       "path": "common/src/audit_log.rs",
@@ -332,6 +332,139 @@
       "reason": "Minimum supported P2P wire protocol version"
     },
     {
+      "path": "ebpf/src/main.rs",
+      "const": "BLOCKLIST_V4",
+      "value": "LpmTrie::with_max_entries(BLOCKLIST_CAPACITY, BPF_F_NO_PREALLOC)",
+      "category": "runtime-state",
+      "reason": "The kernel's IPv4 blocklist, NC-BLOCKLIST-CAPACITY entries"
+    },
+    {
+      "path": "ebpf/src/main.rs",
+      "const": "BLOCKLIST_V6",
+      "value": "LpmTrie::with_max_entries(BLOCKLIST_CAPACITY, BPF_F_NO_PREALLOC)",
+      "category": "runtime-state",
+      "reason": "The kernel's IPv6 blocklist, NC-BLOCKLIST-CAPACITY entries"
+    },
+    {
+      "path": "ebpf/src/main.rs",
+      "const": "BLOCK_HITS",
+      "value": "PerCpuArray::with_max_entries(BLOCK_HIT_SLOTS, 0)",
+      "category": "runtime-state",
+      "reason": "Hit counters of the blocklist's entries, one for each place"
+    },
+    {
+      "path": "ebpf/src/main.rs",
+      "const": "CONFIG",
+      "value": "Array::with_max_entries(1, 0)",
+      "category": "runtime-state",
+      "reason": "The node's flags for the kernel program: one word"
+    },
+    {
+      "path": "ebpf/src/main.rs",
+      "const": "ETH_P_8021AD",
+      "value": "0x88A8",
+      "category": "protocol-format",
+      "reason": "The number of an EtherType"
+    },
+    {
+      "path": "ebpf/src/main.rs",
+      "const": "ETH_P_8021Q",
+      "value": "0x8100",
+      "category": "protocol-format",
+      "reason": "The number of an EtherType"
+    },
+    {
+      "path": "ebpf/src/main.rs",
+      "const": "ETH_P_IP",
+      "value": "0x0800",
+      "category": "protocol-format",
+      "reason": "The number of an EtherType"
+    },
+    {
+      "path": "ebpf/src/main.rs",
+      "const": "ETH_P_IPV6",
+      "value": "0x86DD",
+      "category": "protocol-format",
+      "reason": "The number of an EtherType"
+    },
+    {
+      "path": "ebpf/src/main.rs",
+      "const": "EVENTS",
+      "value": "RingBuf::with_byte_size(EVENTS_RING_BYTES, 0)",
+      "category": "runtime-state",
+      "reason": "The ring of events, NC-EVENTS-RING bytes"
+    },
+    {
+      "path": "ebpf/src/main.rs",
+      "const": "IPPROTO_DSTOPTS",
+      "value": "60",
+      "category": "protocol-format",
+      "reason": "The number of an IP protocol"
+    },
+    {
+      "path": "ebpf/src/main.rs",
+      "const": "IPPROTO_FRAGMENT",
+      "value": "44",
+      "category": "protocol-format",
+      "reason": "The number of an IP protocol"
+    },
+    {
+      "path": "ebpf/src/main.rs",
+      "const": "IPPROTO_HOPOPTS",
+      "value": "0",
+      "category": "protocol-format",
+      "reason": "The number of an IP protocol"
+    },
+    {
+      "path": "ebpf/src/main.rs",
+      "const": "IPPROTO_ROUTING",
+      "value": "43",
+      "category": "protocol-format",
+      "reason": "The number of an IP protocol"
+    },
+    {
+      "path": "ebpf/src/main.rs",
+      "const": "IPPROTO_TCP",
+      "value": "6",
+      "category": "protocol-format",
+      "reason": "The number of an IP protocol"
+    },
+    {
+      "path": "ebpf/src/main.rs",
+      "const": "IP_MF",
+      "value": "0x2000",
+      "category": "protocol-format",
+      "reason": "The more-fragments bit of IPv4"
+    },
+    {
+      "path": "ebpf/src/main.rs",
+      "const": "IP_OFFSET_MASK",
+      "value": "0x1FFF",
+      "category": "protocol-format",
+      "reason": "The bits of the fragment offset of IPv4"
+    },
+    {
+      "path": "ebpf/src/main.rs",
+      "const": "LICENSE",
+      "value": "*b\"GPL\\0\"",
+      "category": "protocol-format",
+      "reason": "The licence text the kernel asks of a program"
+    },
+    {
+      "path": "ebpf/src/main.rs",
+      "const": "STATS",
+      "value": "PerCpuArray::with_max_entries(1, 0)",
+      "category": "runtime-state",
+      "reason": "The packet counters, one record for each CPU"
+    },
+    {
+      "path": "ebpf/src/main.rs",
+      "const": "TRAP_PORT",
+      "value": "Array::with_max_entries(1, 0)",
+      "category": "runtime-state",
+      "reason": "The trap's port, set by the node; 0 is none"
+    },
+    {
       "path": "orchestrator/src/bin/interdict-ctl.rs",
       "const": "BANS_REFRESH",
       "value": "Duration::from_secs(5)",
@@ -407,13 +540,6 @@
       "value": "8192",
       "category": "cli-display",
       "reason": "CTL telemetry JSON line read cap"
-    },
-    {
-      "path": "orchestrator/src/bin/interdict-fastnetmon-notify.rs",
-      "const": "DELIVERY_BUDGET",
-      "value": "Duration::from_secs(3)",
-      "category": "adapter-local",
-      "reason": "How long the FastNetMon hook tries to deliver one report; past it the report is lost, which the hook says and exits 1"
     },
     {
       "path": "orchestrator/src/bin/interdict-fastnetmon-notify.rs",
@@ -761,53 +887,11 @@
   ],
   "flag_exemptions": [
     {
-      "path": "orchestrator/src/bin/interdict-crowdsec.rs",
-      "flag": "--max-signals-per-sec",
-      "value": "#[arg(long, default_value = \"200\")]",
-      "category": "adapter-local",
-      "reason": "How fast the CrowdSec adapter sends signals; the node's own bound is NC-IPC-LINE-RATE"
-    },
-    {
-      "path": "orchestrator/src/bin/interdict-crowdsec.rs",
-      "flag": "--poll-secs",
-      "value": "#[arg(long, default_value = \"5\")]",
-      "category": "adapter-local",
-      "reason": "How often the CrowdSec adapter asks the Local API for decisions"
-    },
-    {
-      "path": "orchestrator/src/bin/interdict-suricata.rs",
-      "flag": "--cooldown-secs",
-      "value": "#[arg(long, default_value = \"60\")]",
-      "category": "adapter-local",
-      "reason": "How long the Suricata adapter does not repeat a signal for the same target"
-    },
-    {
       "path": "orchestrator/src/bin/interdict-suricata.rs",
       "flag": "--ignore-sid",
       "value": "#[arg(long, value_name = \"SID\")]",
       "category": "identifier",
       "reason": "A Suricata signature's number, not a bound"
-    },
-    {
-      "path": "orchestrator/src/bin/interdict-suricata.rs",
-      "flag": "--max-alert-age-secs",
-      "value": "#[arg(long, default_value = \"600\", value_parser = forwarding_age_secs)]",
-      "category": "adapter-local",
-      "reason": "Which alerts the Suricata adapter still forwards; described in docs/INTEGRATIONS.md"
-    },
-    {
-      "path": "orchestrator/src/bin/interdict-suricata.rs",
-      "flag": "--max-severity",
-      "value": "#[arg(long, default_value = \"2\")]",
-      "category": "adapter-local",
-      "reason": "Which alerts the Suricata adapter forwards; described in docs/INTEGRATIONS.md"
-    },
-    {
-      "path": "orchestrator/src/bin/interdict-suricata.rs",
-      "flag": "--max-signals-per-sec",
-      "value": "#[arg(long, default_value = \"50\")]",
-      "category": "adapter-local",
-      "reason": "How fast the Suricata adapter sends signals; the node's own bound is NC-IPC-LINE-RATE"
     },
     {
       "path": "orchestrator/src/main.rs",
@@ -1269,6 +1353,638 @@
       "value": "600",
       "category": "adapter-local",
       "reason": "How long the script lets monitor run; past it nothing is filed"
+    }
+  ],
+  "in_place": [
+    {
+      "path": "common/src/audit_log.rs",
+      "fn": "encode_header",
+      "value": "4, 4, 8, 8, 16, 16, 24",
+      "category": "bit-layout",
+      "reason": "Where the fields of a record's header stand"
+    },
+    {
+      "path": "common/src/audit_log.rs",
+      "fn": "parse_record_header",
+      "value": "4, 4, 4, 8, 8, 8, 16",
+      "category": "bit-layout",
+      "reason": "Where the fields of a record's header stand, and how long each is"
+    },
+    {
+      "path": "common/src/audit_log.rs",
+      "fn": "read_segment_header",
+      "value": "4, 8, 8",
+      "category": "bit-layout",
+      "reason": "Where the fields of a segment's header stand"
+    },
+    {
+      "path": "common/src/audit_log.rs",
+      "fn": "rotated_segments",
+      "value": "20",
+      "category": "protocol-format",
+      "reason": "The digits of the first record number in a segment's file name"
+    },
+    {
+      "path": "common/src/audit_log.rs",
+      "fn": "segment_header",
+      "value": "4, 4, 12, 12",
+      "category": "bit-layout",
+      "reason": "Where the fields of a segment's header stand"
+    },
+    {
+      "path": "common/src/civil.rs",
+      "fn": "civil_from_days",
+      "value": "719_468, 146_096, 146_097, 146_097, 1460, 36_524, 146_096, 365, 365, 4, 100, 5, 153, 153, 5, 10, 3, 9, 400",
+      "category": "time-unit",
+      "reason": "Arithmetic of the calendar: days, hours, minutes and the places of a timestamp's fields"
+    },
+    {
+      "path": "common/src/civil.rs",
+      "fn": "days_from_civil",
+      "value": "399, 400, 400, 9, 12, 153, 5, 365, 4, 100, 146_097, 719_468",
+      "category": "time-unit",
+      "reason": "Arithmetic of the calendar: days, hours, minutes and the places of a timestamp's fields"
+    },
+    {
+      "path": "common/src/civil.rs",
+      "fn": "days_in_month",
+      "value": "4, 100, 400, 29, 28, 4, 6, 9, 11, 30, 31",
+      "category": "time-unit",
+      "reason": "Arithmetic of the calendar: days, hours, minutes and the places of a timestamp's fields"
+    },
+    {
+      "path": "common/src/civil.rs",
+      "fn": "digits",
+      "value": "10",
+      "category": "time-unit",
+      "reason": "Arithmetic of the calendar: days, hours, minutes and the places of a timestamp's fields"
+    },
+    {
+      "path": "common/src/civil.rs",
+      "fn": "fields",
+      "value": "4, 7, 10, 13, 16, 4, 5, 8, 11, 14, 17, 12, 23, 59, 59, 19, 3, 10, 3, 10, 3, 4, 3, 6, 5, 23, 59, 3600, 60",
+      "category": "time-unit",
+      "reason": "Arithmetic of the calendar: days, hours, minutes and the places of a timestamp's fields"
+    },
+    {
+      "path": "common/src/civil.rs",
+      "fn": "fmt",
+      "value": "1000, 3600, 60, 60, 60, 1000",
+      "category": "time-unit",
+      "reason": "Arithmetic of the calendar: days, hours, minutes and the places of a timestamp's fields"
+    },
+    {
+      "path": "common/src/civil.rs",
+      "fn": "parse_timestamp_ms",
+      "value": "86_400, 3600, 60, 1000",
+      "category": "time-unit",
+      "reason": "Arithmetic of the calendar: days, hours, minutes and the places of a timestamp's fields"
+    },
+    {
+      "path": "common/src/lib.rs",
+      "fn": "-",
+      "value": "4, 16, 32, 36, 38, 39, 40, 42, 44, 44, 8, 8, 16, 24, 24, 8, 160, 168, 176, 184, 192, 192, 8",
+      "category": "bit-layout",
+      "reason": "Where the fields of the kernel's records stand, held at build against the types themselves"
+    },
+    {
+      "path": "common/src/lib.rs",
+      "fn": "resource_estimate",
+      "value": "8, 1000",
+      "category": "cli-display",
+      "reason": "Bytes in a counter and milliseconds in a second, for the estimate printed at start"
+    },
+    {
+      "path": "common/src/load.rs",
+      "fn": "code",
+      "value": "3",
+      "category": "identifier",
+      "reason": "The number of a load reason in the metrics"
+    },
+    {
+      "path": "common/src/load.rs",
+      "fn": "default_bounds",
+      "value": "1_000, 5_000",
+      "category": "internal-heuristic",
+      "reason": "The bounds of the shadow proposal for the report interval: it is measured and shown, and nothing acts on it"
+    },
+    {
+      "path": "common/src/load.rs",
+      "fn": "default_config",
+      "value": "100_000, 25_000, 60_000, 64, 512, 3, 5",
+      "category": "internal-heuristic",
+      "reason": "The thresholds of the shadow load estimate: it is measured and shown, and nothing acts on it"
+    },
+    {
+      "path": "common/src/wire.rs",
+      "fn": "header",
+      "value": "6",
+      "category": "bit-layout",
+      "reason": "The number of parts in a frame's header"
+    },
+    {
+      "path": "common/src/wire.rs",
+      "fn": "split",
+      "value": "3, 8, 8, 16, 24, 28, 28",
+      "category": "bit-layout",
+      "reason": "Where the fields of a frame's header stand"
+    },
+    {
+      "path": "ebpf/src/main.rs",
+      "fn": "parse_v6_next_header",
+      "value": "8, 8, 0xFFF8",
+      "category": "protocol-format",
+      "reason": "The unit an IPv6 extension header is counted in, the length of a fragment header and the bits of its offset"
+    },
+    {
+      "path": "ebpf/src/main.rs",
+      "fn": "ptr_at",
+      "value": "0xffff, 0xffff",
+      "category": "bit-layout",
+      "reason": "The largest offset into a packet the kernel's verifier is told of"
+    },
+    {
+      "path": "ebpf/src/main.rs",
+      "fn": "try_xdp_interdict",
+      "value": "4, 4, 0x0F, 4, 4, 20, 60, 4, 32, 4, 4, 4, 6, 28, 6, 6, 128, 6, 80, 443",
+      "category": "protocol-format",
+      "reason": "Header fields and lengths of IPv4, IPv6 and TCP, whole addresses as map keys (32 and 128 bits), and the ports 80 and 443, which are passed on without looking at the trap"
+    },
+    {
+      "path": "orchestrator/src/audit_anchor.rs",
+      "fn": "parse",
+      "value": "16",
+      "category": "protocol-format",
+      "reason": "The base of hexadecimal digits"
+    },
+    {
+      "path": "orchestrator/src/audit_witness.rs",
+      "fn": "parse",
+      "value": "16",
+      "category": "protocol-format",
+      "reason": "The base of hexadecimal digits"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-crowdsec.rs",
+      "fn": "batch_from",
+      "value": "160",
+      "category": "adapter-local",
+      "reason": "The characters of a decision's scenario and origin kept in the reason; the node cuts again (NC-SIGNAL-REASON)"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-crowdsec.rs",
+      "fn": "duration_secs",
+      "value": "3600.0, 60.0, 1e-3, 1e-6, 1e-9",
+      "category": "time-unit",
+      "reason": "The units of a duration as the Local API writes it"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-crowdsec.rs",
+      "fn": "main",
+      "value": "50",
+      "category": "internal-heuristic",
+      "reason": "How often the adapter looks whether a failed delivery may be tried again; the pause itself is NC-DELIVERY-BACKOFF-MIN and its maximum"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-crowdsec.rs",
+      "fn": "signal_pause",
+      "value": "1_000_000_000",
+      "category": "time-unit",
+      "reason": "Nanoseconds in a second"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-ctl.rs",
+      "fn": "operator_token",
+      "value": "32, 0xF",
+      "category": "internal-heuristic",
+      "reason": "The length of the token the view makes when none is given: 32 hex digits, 128 random bits"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-ctl.rs",
+      "fn": "process_trident_telemetry",
+      "value": "50",
+      "category": "cli-display",
+      "reason": "The alerts the view keeps to show"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-fastnetmon-notify.rs",
+      "fn": "notify",
+      "value": "20",
+      "category": "adapter-local",
+      "reason": "The most of FastNetMon's details the hook reads (1 MiB); they are thrown away, and FastNetMon waits until they are read"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-fastnetmon-notify.rs",
+      "fn": "report_line",
+      "value": "64",
+      "category": "adapter-local",
+      "reason": "The characters kept of each of the hook's four arguments; an address or a number is shorter"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-suricata.rs",
+      "fn": "decide",
+      "value": "160, 32",
+      "category": "adapter-local",
+      "reason": "The characters of the signature kept in the reason (the node cuts again, NC-SIGNAL-REASON), and the hex digits of the event id made from the record"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-suricata.rs",
+      "fn": "deliver",
+      "value": "64",
+      "category": "internal-heuristic",
+      "reason": "The signals sent in one round of the loop; what is left goes in the next"
+    },
+    {
+      "path": "orchestrator/src/bin/interdict-suricata.rs",
+      "fn": "main",
+      "value": "50",
+      "category": "internal-heuristic",
+      "reason": "The pause before the loop looks at the file again when there was nothing to read"
+    },
+    {
+      "path": "orchestrator/src/bin/monitor.rs",
+      "fn": "cause_key",
+      "value": "80",
+      "category": "cli-display",
+      "reason": "The characters of a cause that monitor groups by in its report"
+    },
+    {
+      "path": "orchestrator/src/bin/monitor.rs",
+      "fn": "display_fields",
+      "value": "30",
+      "category": "cli-display",
+      "reason": "The characters of a record shown when it has no snippet"
+    },
+    {
+      "path": "orchestrator/src/bin/monitor.rs",
+      "fn": "get_ebpf_active_blocks",
+      "value": "16, 4, 8",
+      "category": "protocol-format",
+      "reason": "How bpftool prints a key: hexadecimal, after the prefix's length"
+    },
+    {
+      "path": "orchestrator/src/bin/monitor.rs",
+      "fn": "main",
+      "value": "78, 8",
+      "category": "cli-display",
+      "reason": "The width of a line, and the latest events shown"
+    },
+    {
+      "path": "orchestrator/src/bin/monitor.rs",
+      "fn": "outcomes",
+      "value": "100.0",
+      "category": "cli-display",
+      "reason": "Per cent"
+    },
+    {
+      "path": "orchestrator/src/bin/monitor.rs",
+      "fn": "parse_regret_args",
+      "value": "3, 4",
+      "category": "identifier",
+      "reason": "Which argument after --shadow-gate is the share, and how many to step over"
+    },
+    {
+      "path": "orchestrator/src/bin/monitor.rs",
+      "fn": "regret_counted",
+      "value": "1000, 1000, 1000",
+      "category": "time-unit",
+      "reason": "Milliseconds in a second"
+    },
+    {
+      "path": "orchestrator/src/bin/monitor.rs",
+      "fn": "run_regret_report",
+      "value": "100.0",
+      "category": "cli-display",
+      "reason": "Per cent"
+    },
+    {
+      "path": "orchestrator/src/bin/trident_trap.rs",
+      "fn": "analyze_and_fingerprint",
+      "value": "32",
+      "category": "cli-display",
+      "reason": "The bytes of what a client sent that are shown in the log"
+    },
+    {
+      "path": "orchestrator/src/bin/trident_trap.rs",
+      "fn": "classify_traffic_tier",
+      "value": "22, 4, 0.6, 128, 0.4, 16",
+      "category": "internal-heuristic",
+      "reason": "How the trap tells its visitors apart, and so how it keeps them busy; every one of them is blocked"
+    },
+    {
+      "path": "orchestrator/src/bin/trident_trap.rs",
+      "fn": "run_delivery",
+      "value": "100, 16",
+      "category": "internal-heuristic",
+      "reason": "How often the delivery thread looks again while signals wait, and how many it sends at once; what is left goes in the next round"
+    },
+    {
+      "path": "orchestrator/src/bin/trident_trap.rs",
+      "fn": "run_embedded_mock_jail",
+      "value": "8, 32",
+      "category": "internal-heuristic",
+      "reason": "How long the mock login waits for the client's next bytes, and how many of them are shown; NC-TRAP-SESSION ends the session in any case"
+    },
+    {
+      "path": "orchestrator/src/bin/trident_trap.rs",
+      "fn": "run_slow_drip_tarpit",
+      "value": "0xDEADBEEFCAFEBABE, 60, 13, 7, 17, 0xFF, 500",
+      "category": "internal-heuristic",
+      "reason": "The pace and the bytes of the slow answer; NC-TRAP-SESSION ends the session in any case"
+    },
+    {
+      "path": "orchestrator/src/bin/trident_trap.rs",
+      "fn": "run_tier1_bot_tarpit",
+      "value": "120, 150",
+      "category": "internal-heuristic",
+      "reason": "The pace and the length of the endless page; NC-TRAP-SESSION ends the session in any case"
+    },
+    {
+      "path": "orchestrator/src/bin/trident_trap.rs",
+      "fn": "run_tier2_payload_capture",
+      "value": "8",
+      "category": "internal-heuristic",
+      "reason": "How long the capture waits for the client's next bytes; NC-TRAP-SESSION ends the session in any case"
+    },
+    {
+      "path": "orchestrator/src/block_policy.rs",
+      "fn": "builtin",
+      "value": "16, 48",
+      "category": "internal-heuristic",
+      "reason": "The narrowest prefixes before the flags are read; the node sets NC-MIN-BLOCK-PREFIX-V4 and NC-MIN-BLOCK-PREFIX-V6 over them at start"
+    },
+    {
+      "path": "orchestrator/src/block_policy.rs",
+      "fn": "parse_ipv4_default_gateways",
+      "value": "16",
+      "category": "protocol-format",
+      "reason": "The base of the addresses in the kernel's route table"
+    },
+    {
+      "path": "orchestrator/src/block_policy.rs",
+      "fn": "parse_ipv6_default_gateways",
+      "value": "16",
+      "category": "protocol-format",
+      "reason": "The base of the addresses in the kernel's route table"
+    },
+    {
+      "path": "orchestrator/src/block_policy.rs",
+      "fn": "set_min_prefix",
+      "value": "32, 128",
+      "category": "protocol-format",
+      "reason": "The bits of an address: a flag that asks for more means a whole one"
+    },
+    {
+      "path": "orchestrator/src/block_table.rs",
+      "fn": "canonical",
+      "value": "96, 96",
+      "category": "protocol-format",
+      "reason": "The leading bits of an IPv4 address written as IPv6"
+    },
+    {
+      "path": "orchestrator/src/block_table.rs",
+      "fn": "event_key",
+      "value": "16",
+      "category": "bit-layout",
+      "reason": "The bytes of a hash kept as an event's key"
+    },
+    {
+      "path": "orchestrator/src/block_table.rs",
+      "fn": "update",
+      "value": "100.0",
+      "category": "cli-display",
+      "reason": "Per cent"
+    },
+    {
+      "path": "orchestrator/src/cluster_state.rs",
+      "fn": "code",
+      "value": "3",
+      "category": "identifier",
+      "reason": "The number of a cluster state in the metrics"
+    },
+    {
+      "path": "orchestrator/src/detections.rs",
+      "fn": "peer_result",
+      "value": "3",
+      "category": "identifier",
+      "reason": "The place of a result among the counters"
+    },
+    {
+      "path": "orchestrator/src/detections.rs",
+      "fn": "plain",
+      "value": "64",
+      "category": "cli-display",
+      "reason": "The longest source name used as a metric's label as it is; a longer one is written in a safe form"
+    },
+    {
+      "path": "orchestrator/src/flowspec.rs",
+      "fn": "community_value",
+      "value": "16",
+      "category": "bit-layout",
+      "reason": "The halves of a BGP community"
+    },
+    {
+      "path": "orchestrator/src/flowspec.rs",
+      "fn": "has_canonical_discard",
+      "value": "25, 16, 128, 6",
+      "category": "protocol-format",
+      "reason": "The numbers of BGP attributes and of the discard action (RFC 8955, RFC 8956)"
+    },
+    {
+      "path": "orchestrator/src/flowspec.rs",
+      "fn": "parse_rib",
+      "value": "8, 128",
+      "category": "protocol-format",
+      "reason": "The number of BGP's community attribute, and the bits of an IPv6 address"
+    },
+    {
+      "path": "orchestrator/src/main.rs",
+      "fn": "flush",
+      "value": "5",
+      "category": "internal-heuristic",
+      "reason": "How often a caller tries again to queue its flush; how long in all is the caller's to say"
+    },
+    {
+      "path": "orchestrator/src/main.rs",
+      "fn": "log_inbound_budget",
+      "value": "1024.0, 1024.0",
+      "category": "cli-display",
+      "reason": "Bytes in a MiB"
+    },
+    {
+      "path": "orchestrator/src/main.rs",
+      "fn": "main",
+      "value": "100, 100, 100, 1000.0, 1000, 0.001",
+      "category": "internal-heuristic",
+      "reason": "The pause after a failed accept on the trap port, the control socket and the detector socket, so that an error does not spin; milliseconds in a second; and the shortest time a rate is divided by"
+    },
+    {
+      "path": "orchestrator/src/main.rs",
+      "fn": "result_index",
+      "value": "3",
+      "category": "identifier",
+      "reason": "The place of a result among the counters"
+    },
+    {
+      "path": "orchestrator/src/mesh_dispatch.rs",
+      "fn": "peer",
+      "value": "1000",
+      "category": "time-unit",
+      "reason": "Milliseconds in a second"
+    },
+    {
+      "path": "orchestrator/src/mesh_dispatch.rs",
+      "fn": "valid_head",
+      "value": "64",
+      "category": "protocol-format",
+      "reason": "The hex digits of an audit head"
+    },
+    {
+      "path": "orchestrator/src/mesh_sync.rs",
+      "fn": "dispatch_flowspec_v6",
+      "value": "8, 16",
+      "category": "protocol-format",
+      "reason": "Bits in a byte, and the bytes of an IPv6 address"
+    },
+    {
+      "path": "orchestrator/src/mesh_sync.rs",
+      "fn": "pack_retraction",
+      "value": "128, 64, 3",
+      "category": "internal-heuristic",
+      "reason": "What the frame adds around the ids, reckoned from above, so a packed frame stays under NC-SNAPSHOT-PAYLOAD"
+    },
+    {
+      "path": "orchestrator/src/mesh_sync.rs",
+      "fn": "pack_snapshot",
+      "value": "128, 64, 1024, 3",
+      "category": "internal-heuristic",
+      "reason": "What the frame adds around the claims, reckoned from above, so a packed frame stays under NC-SNAPSHOT-PAYLOAD"
+    },
+    {
+      "path": "orchestrator/src/mesh_sync.rs",
+      "fn": "run_telemetry_processor",
+      "value": "64, 64",
+      "category": "internal-heuristic",
+      "reason": "The prefix of the upstream rule a storm would announce: no BGP session is made, so nothing is sent; the log says so"
+    },
+    {
+      "path": "orchestrator/src/metrics.rs",
+      "fn": "-",
+      "value": "3",
+      "category": "identifier",
+      "reason": "The number of a worker's state"
+    },
+    {
+      "path": "orchestrator/src/metrics.rs",
+      "fn": "render_at",
+      "value": "1000.0, 1000.0",
+      "category": "time-unit",
+      "reason": "Milliseconds in a second"
+    },
+    {
+      "path": "orchestrator/src/metrics.rs",
+      "fn": "status_at",
+      "value": "3",
+      "category": "identifier",
+      "reason": "The number of a worker's state"
+    },
+    {
+      "path": "orchestrator/src/p2p.rs",
+      "fn": "classify_key",
+      "value": "1952",
+      "category": "protocol-format",
+      "reason": "The hex digits of an ML-DSA-65 public key"
+    },
+    {
+      "path": "orchestrator/src/p2p.rs",
+      "fn": "from_hex",
+      "value": "16, 4",
+      "category": "protocol-format",
+      "reason": "Hexadecimal digits: their base and their bits"
+    },
+    {
+      "path": "orchestrator/src/p2p.rs",
+      "fn": "from_key_bytes",
+      "value": "32",
+      "category": "protocol-format",
+      "reason": "The bytes of a key's seed"
+    },
+    {
+      "path": "orchestrator/src/p2p.rs",
+      "fn": "inbound_worst_case",
+      "value": "1_000_000.0",
+      "category": "time-unit",
+      "reason": "Microseconds in a second"
+    },
+    {
+      "path": "orchestrator/src/p2p.rs",
+      "fn": "load",
+      "value": "32, 128",
+      "category": "protocol-format",
+      "reason": "The bits of an address: a peers file that asks for a longer prefix is refused"
+    },
+    {
+      "path": "orchestrator/src/p2p.rs",
+      "fn": "migrate_legacy",
+      "value": "1000",
+      "category": "internal-heuristic",
+      "reason": "The names tried for the old key file that is kept aside; with all taken the migration fails and says so"
+    },
+    {
+      "path": "orchestrator/src/p2p.rs",
+      "fn": "slot",
+      "value": "3, 4, 5",
+      "category": "identifier",
+      "reason": "The place of a refusal among the counters"
+    },
+    {
+      "path": "orchestrator/src/p2p.rs",
+      "fn": "spawn_peer_writer",
+      "value": "4",
+      "category": "bit-layout",
+      "reason": "The bytes of a frame's length"
+    },
+    {
+      "path": "orchestrator/src/p2p.rs",
+      "fn": "to_hex",
+      "value": "10, 10, 4, 0x0f",
+      "category": "protocol-format",
+      "reason": "Hexadecimal digits: their base and their bits"
+    },
+    {
+      "path": "orchestrator/src/p2p.rs",
+      "fn": "unsigned_bytes",
+      "value": "3309",
+      "category": "bit-layout",
+      "reason": "The bytes of an ML-DSA-65 signature, so the buffer is made once"
+    },
+    {
+      "path": "orchestrator/src/replay.rs",
+      "fn": "digest",
+      "value": "16",
+      "category": "protocol-format",
+      "reason": "The hex digits of a replay's digest"
+    },
+    {
+      "path": "orchestrator/src/signal.rs",
+      "fn": "parse",
+      "value": "4",
+      "category": "protocol-format",
+      "reason": "The fields of a signal"
+    },
+    {
+      "path": "orchestrator/src/source_modes.rs",
+      "fn": "is_cause",
+      "value": "0x20, 0x7e",
+      "category": "protocol-format",
+      "reason": "The printable characters of ASCII"
+    },
+    {
+      "path": "orchestrator/src/state_store.rs",
+      "fn": "keep_aside",
+      "value": "1000",
+      "category": "internal-heuristic",
+      "reason": "The names tried for a damaged state file that is kept aside; with all taken it keeps its place"
     }
   ]
 }

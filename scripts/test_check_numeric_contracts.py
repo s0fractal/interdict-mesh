@@ -27,7 +27,8 @@ class NumericContractsCheckerTest(unittest.TestCase):
                       setting_exemptions: list | None = None,
                       readings: list | None = None,
                       scripts: dict[str, str] | None = None,
-                      script_exemptions: list | None = None) -> pathlib.Path:
+                      script_exemptions: list | None = None,
+                      in_place: list | None = None) -> pathlib.Path:
         r = self.tmp / "repo"
         if r.exists():
             shutil.rmtree(r)
@@ -62,6 +63,7 @@ class NumericContractsCheckerTest(unittest.TestCase):
             "setting_exemptions": setting_exemptions or [],
             "readings": readings or [],
             "script_exemptions": script_exemptions or [],
+            "in_place": in_place or [],
         }))
         (r / "scripts").mkdir()
         for name, text in (scripts or {}).items():
@@ -82,7 +84,7 @@ class NumericContractsCheckerTest(unittest.TestCase):
     def test_a_function_that_reads_a_number_from_text_is_asked_for(self):
         """The shadow gate's policy was typed on a command line no check read (Codex on 5b17924f8557)."""
         for call in ("args[1].parse::<u64>()", "args[1]\n        .parse()", "args[1].parse::<std::num::NonZeroU8>()",
-                     "args.get(1).map(|a| str::parse::<u8>(a))", "u8::from_str_radix(&args[1], 16)", "f64::from_str(&args[1])",
+                     "args.get(1).map(|a| str::parse::<u8>(a))", "u8::from_str_radix(&args[1], 2)", "f64::from_str(&args[1])",
                      "<u8 as FromStr>::from_str(&args[1])", "value.as_u64()"):
             rust = "impl Cli {\n    fn before() {}\n    fn gate(args: &[String]) {\n        let n = " + call + ";\n    }\n}\n"
             problems, _ = CNC.check_repository(self._minimal_repo(extra_rust=rust))
@@ -119,6 +121,67 @@ class NumericContractsCheckerTest(unittest.TestCase):
         self.assertIn("no contract 'NC-NONE'", said(contracts=["NC-GATE", "NC-NONE"]))
         self.assertIn("argument! NC-GATE: no reading", said(category="record-field"))
         self.assertIn("argument! NC-GATE: no reading", said(contracts=["NC-CAP"]))
+
+    def test_a_number_in_the_code_is_asked_for_wherever_it_stands(self):
+        """The hook's budget was exempted, and thirty limits had no name to list (Codex on 11ddf919eb20)."""
+        for code, seen in (("sleep(Duration::from_secs(30));", "30"), ("let q = channel::<Vec<u8>>(1_000);", "1_000"),
+                           ("if n > 0.6 && m & 0xFF != 0 {}", "0.6, 0xFF"), ("for _ in 0..4 {}", "4"), ("if (1..=64).contains(&n) {}", "64"),
+                           ("let c = Config { pending: 512, streak: 3u8 };", "512, 3"), ("x << 20;", "20"), ("a.1 / 4;", "4"),
+                           ("#[allow(a)]\n        wait(5);", "5"), ("let s = [9; N];", "9")):
+            for where in ("fn gate(n: u8) {\n        " + code + "\n}\n", "impl X {\n    fn gate(n: u8) {\n        " + code + "\n    }\n}\n"):
+                problems, _ = CNC.check_repository(self._minimal_repo(extra_rust=where))
+                self.assertEqual([p.split(";")[0] for p in problems], [f"numbers in the code of orchestrator/src/main.rs:gate: {seen}"], code)
+        for code in ("let a = [0u8; 16];", "let b: &[u8; 32] = k;", "n + 1 - 2;", "v6(x1, y_32);", 'say("30 s"); // 30', "#[cfg(any(a, b = 5))] f();",
+                     "const LATER: &str = x;\n        let n = t.0.1;", "matches!(x, 0 | 1);"):
+            problems, _ = CNC.check_repository(self._minimal_repo(extra_rust="fn gate(n: u8) {\n        " + code + "\n}\n"))
+            self.assertEqual(problems, [], code)
+        problems, _ = CNC.check_repository(self._minimal_repo(extra_rust="#[cfg(test)]\nmod tests {\n    fn f() {\n        g(30);\n    }\n}\n"))
+        self.assertEqual(problems, [])
+
+    def test_the_kernel_program_is_read_too(self):
+        repo = self._minimal_repo()
+        (repo / "ebpf/src").mkdir(parents=True)
+        (repo / "ebpf/src/main.rs").write_text("static RING: Ring = Ring::with_size(4096);\nfn sample(n: u64) -> bool {\n    n & 0xFF == 0\n}\n")
+        problems = " ".join(CNC.check_repository(repo)[0])
+        self.assertIn("uncovered bound constant ebpf/src/main.rs:RING", problems)
+        self.assertIn("numbers in the code of ebpf/src/main.rs:sample: 0xFF", problems)
+
+    def test_numbers_explained_are_held_to_the_code(self):
+        entry = {"path": "orchestrator/src/main.rs", "fn": "gate", "value": "30, 5", "category": "time-unit", "reason": "r"}
+
+        def said(code):
+            return CNC.check_repository(self._minimal_repo(extra_rust=f"fn gate() {{\n    {code}\n}}\n", in_place=[entry]))[0]
+
+        self.assertEqual(said("wait(30, 5);"), [])
+        for changed in ("wait(31, 5);", "wait(30, 5, 7);", "wait(5, 30);"):
+            self.assertEqual(len(said(changed)), 1, changed)
+        self.assertIn("stale exemption", " ".join(said("wait(1);")))
+
+    def test_a_contract_that_quotes_the_code_covers_that_number_alone(self):
+        rust = ("/// Tries for 3 s.\nconst BUDGET: Duration = Duration::from_secs(3);\nstruct Args {\n    #[arg(long, default_value = \"5\")]\n"
+                "    poll_secs: u64,\n}\nfn run() {\n    wait(\n        30, 5);\n    hold(30);\n}\n"
+                "#[cfg(test)]\nmod tests {\n    fn t() {\n        hold(30);\n    }\n}\n")
+        budget = {"path": "orchestrator/src/main.rs", "const": "BUDGET", "value": "Duration::from_secs(3)", "category": "adapter-local", "reason": "r"}
+        internal = {"path": "orchestrator/src/main.rs", "const": "INTERNAL", "value": "7", "category": "internal-heuristic", "reason": "r"}
+        rest = {"path": "orchestrator/src/main.rs", "fn": "run", "value": "30, 5", "category": "time-unit", "reason": "r"}
+        quotes = {"NC-HOOK": "const BUDGET: Duration = Duration::from_secs(3);", "NC-POLL": 'default_value = "5")] poll_secs: u64', "NC-HOLD": "hold(30)"}
+
+        def said(quotes, *more, file="orchestrator/src/main.rs", in_place=(rest,)):
+            new = [{"id": cid, "unit": "s", "scope": "s", "source": "c", "promises": "p", "not": "n", "quotes": {"file": file, "code": quote},
+                    "refs": ["ADR-0001"]} for cid, quote in quotes.items()]
+            return CNC.check_repository(self._minimal_repo(extra_rust=rust, json_extra=new, exemptions=[*more, internal],
+                                                           in_place=list(in_place)))[0]
+
+        self.assertEqual(said(quotes), [])
+        self.assertIn("both contracted", " ".join(said(quotes, budget)))        # a contract ends the exemption
+        for cid, left in (("NC-HOOK", "uncovered bound constant"), ("NC-POLL", "uncovered numeric flag"), ("NC-HOLD", "'30, 5, 30' in the code")):
+            self.assertIn(left, " ".join(said({c: q for c, q in quotes.items() if c != cid})), cid)
+        for quote, why in (("hold(31)", "stands 0 times"), ("wait(30, 6)", "stands 0 times"), ("30", "stands 2 times"), ("Tries for 3 s.", "stands 0 times")):
+            self.assertIn(why, " ".join(said({**quotes, "NC-HOLD": quote})), quote)
+        self.assertIn("no shipped file", " ".join(said({"NC-HOLD": "hold(30)"}, file="orchestrator/src/numeric_contracts_tests.rs")))
+        self.assertIn("give `file` and `code`", " ".join(said({**quotes, "NC-HOLD": " "})))
+        # the same number quoted where the declaration is one line: what follows the attribute is still read
+        self.assertIn("numbers in the code", " ".join(said(quotes, in_place=())))
 
     def test_a_number_of_a_script_that_decides_a_mode_is_asked_for(self):
         """The age past which a verdict no longer lets a source drop stood in Python, which no check read."""
@@ -202,7 +265,7 @@ class NumericContractsCheckerTest(unittest.TestCase):
 
     def test_a_macro_that_names_constants_is_a_problem(self):
         problems, _ = CNC.check_repository(self._minimal_repo(extra_rust=(
-            "macro_rules! caps {\n    ($n:ident, $v:expr) => {\n        pub const $n: usize = $v;\n    };\n}\ncaps!(CAP, 128);\n")))
+            "macro_rules! caps {\n    ($n:ident, $v:expr) => {\n        pub const $n: usize = $v;\n    };\n}\ncaps!(CAP, 2);\n")))
         self.assertEqual(len(problems), 1, problems)
         self.assertIn("main.rs:6: a macro that names constants", problems[0])
 
@@ -281,14 +344,14 @@ class NumericContractsCheckerTest(unittest.TestCase):
     def test_a_declaration_the_check_cannot_read_is_a_problem(self):
         """Codex on 812416127a24: a bound whose name began with a letter beyond ASCII was passed over in silence."""
         self.assertEqual(CNC.check_repository(self._minimal_repo(common_rust="pub const CAP: usize = 64;\n"))[0], [])
-        for text in ("pub const МЕЖА: usize = 123;", "pub static mut Ліміт: u64 = 1;", "const ÉTÉ: Duration = X;",
+        for text in ("pub const МЕЖА: usize = 2;", "pub static mut Ліміт: u64 = 1;", "const ÉTÉ: Duration = X;",
                      "impl A { pub const ˆ: usize = 1; }", "const CAP2 usize = 1;"):
             problems, _ = CNC.check_repository(self._minimal_repo(common_rust="pub const CAP: usize = 64;\n" + text + "\n"))
             self.assertEqual(len(problems), 1, (text, problems))
             self.assertIn("common/src/lib.rs:2: ", problems[0])
             self.assertIn("cannot read", problems[0])
         # what only tests build is asked for nothing, and every other use of the two words is no declaration
-        for text in ("#[cfg(test)]\nconst МЕЖА: usize = 1;", "const _: () = assert!(CAP > 1);", "const _: usize = 3;",
+        for text in ("#[cfg(test)]\nconst МЕЖА: usize = 1;", "const _: () = assert!(CAP > 1);", "const _: usize = 2;",
                      "fn f(p: *const u8, s: &'static str) {}", "pub const fn g() {}", "const unsafe fn h() {}", "const async unsafe fn i() {}",
                      'pub const unsafe extern "C" fn j() {}', "const extern fn k() {}", "fn l() { const { assert!(true) } }",
                      "fn m() { let c = static || 1; let d = const |x| x; let e = static move |x| x; }"):

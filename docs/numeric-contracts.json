@@ -1,6 +1,6 @@
 {
   "format": "interdict.numeric-contracts@1",
-  "about": "Numeric contracts of the node's critical bounds (roadmap goal G5). Each entry names one constant, one flag of the node, one argument an operator types or one number of a script that decides a source's mode, by a stable id and says its unit, its scope, where its value comes from, what it promises and what it does not. The value is never written here: orchestrator/src/numeric_contracts_tests.rs reads it from the constant itself (for a flag, from the node's arguments parsed with no flag given), holds this file's ids to the constants and flags it lists (both ways) and renders docs/NUMERIC-CONTRACTS.md, which CI compares byte for byte (NUMERIC_CONTRACTS_WRITE=1 rewrites it). Behaviour that depends on a bound stays a sokol-contract@1 row of docs/INVARIANTS.md; an entry here cites it.",
+  "about": "Numeric contracts of the node's critical bounds (roadmap goal G5). Each entry names one constant, one flag of the node, one argument an operator types, one number of a script that decides a source's mode or one number quoted from the code it stands in, by a stable id and says its unit, its scope, where its value comes from, what it promises and what it does not. The value is never written here, except in the code a contract quotes (`quotes`), held to the shipped file: orchestrator/src/numeric_contracts_tests.rs reads it from the constant itself (for a flag, from the node's arguments parsed with no flag given), holds this file's ids to the constants and flags it lists (both ways) and renders docs/NUMERIC-CONTRACTS.md, which CI compares byte for byte (NUMERIC_CONTRACTS_WRITE=1 rewrites it). Behaviour that depends on a bound stays a sokol-contract@1 row of docs/INVARIANTS.md; an entry here cites it.",
   "groups": [
     {
       "title": "Mesh handshake and connections (ADR-0013)",
@@ -72,6 +72,52 @@
           "not": "how long the dial and the handshake take (NC-HANDSHAKE-TIMEOUT bounds an inbound one)",
           "refs": [
             "backoff_grows_to_a_cap_and_resets_after_a_stable_connection"
+          ]
+        },
+        {
+          "id": "NC-MESH-CONNECTIONS",
+          "unit": "connections",
+          "scope": "the node, all inbound mesh connections, authenticated or not",
+          "source": "written in the code",
+          "promises": "a connection past it is closed at once, and the log says so; those already open keep their places",
+          "not": "a place for every pinned peer: more peers than this cannot all dial in to one node, though it may dial them",
+          "quotes": {
+            "file": "orchestrator/src/main.rs",
+            "code": "mesh_cmd_tx.clone(), 100,"
+          },
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-LINK-PING",
+          "unit": "s",
+          "scope": "one mesh link",
+          "source": "written in the code",
+          "promises": "this node sends a ping this often, a third of NC-LINK-SILENCE, so one lost in a pause does not end the link",
+          "not": "that the peer answers, or that its block table agrees with this one's: that is the digest's work",
+          "quotes": {
+            "file": "orchestrator/src/p2p.rs",
+            "code": "interval(Duration::from_secs(10))"
+          },
+          "refs": [
+            "ADR-0013",
+            "heartbeat_messages_seal_and_open"
+          ]
+        },
+        {
+          "id": "NC-LINK-SILENCE",
+          "unit": "s",
+          "scope": "one authenticated mesh link, from the last frame read to the next one's first bytes",
+          "source": "written in the code",
+          "promises": "a link that brings nothing for longer is closed, and its place with it; a seed peer is dialled again",
+          "not": "that the peer is down; nor that its claims are dropped: they stay until they expire",
+          "quotes": {
+            "file": "orchestrator/src/p2p.rs",
+            "code": "Duration::from_secs(30),"
+          },
+          "refs": [
+            "ADR-0013"
           ]
         }
       ]
@@ -194,6 +240,52 @@
           "not": "that a peer received it, or that a difference is repaired within it: the answer is bounded by NC-SYNC-COOLDOWN and the queues",
           "refs": [
             "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-FRAME-READ",
+          "unit": "s",
+          "scope": "one frame of an authenticated peer, from its length to its last byte",
+          "source": "written in the code",
+          "promises": "a frame that has not come whole by then ends the link",
+          "not": "a bound on handling it once it is read",
+          "quotes": {
+            "file": "orchestrator/src/p2p.rs",
+            "code": "Some(_) => tokio::time::Instant::now() + Duration::from_secs(5),"
+          },
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-FRAME-WRITE",
+          "unit": "s",
+          "scope": "one frame written to one peer",
+          "source": "written in the code",
+          "promises": "a peer that does not take a frame by then loses its link, so it holds only its own queues",
+          "not": "delivery of the frame, or of those waiting behind it: the next link starts with digests, and they find what is missing",
+          "quotes": {
+            "file": "orchestrator/src/p2p.rs",
+            "code": "timeout(Duration::from_secs(5), writer.write_all(&frame))"
+          },
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-PEER-COMMANDS",
+          "unit": "messages",
+          "scope": "commands of all peers, read and checked, waiting for the node to act on them",
+          "source": "written in the code",
+          "promises": "while it is full the links are not read: a peer waits and nothing read is dropped",
+          "not": "an order between peers, or how soon a command is carried out",
+          "quotes": {
+            "file": "orchestrator/src/main.rs",
+            "code": "channel::<MeshCommand>(1000)"
+          },
+          "refs": [
+            "ADR-0013",
+            "a_fast_peer_is_paced_not_dropped"
           ]
         }
       ]
@@ -383,6 +475,68 @@
           "not": "that every ban is named: past this the total in the reply is larger than its list",
           "refs": [
             "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-EVENT-ID",
+          "unit": "bytes",
+          "scope": "one event id in a detector's signal or retraction",
+          "source": "written in the code",
+          "promises": "a longer or an empty id is refused, the signal with it, and the answer says so",
+          "not": "that an id is unique: one used again is the same event while NC-EVENT-MEMORY remembers it",
+          "quotes": {
+            "file": "orchestrator/src/signal.rs",
+            "code": "64).contains(&id.len())"
+          },
+          "refs": [
+            "ADR-0009",
+            "splits_the_verb_and_the_event_id"
+          ]
+        },
+        {
+          "id": "NC-SIGNAL-REASON",
+          "unit": "characters",
+          "scope": "the reason in one detector signal",
+          "source": "written in the code",
+          "promises": "the rest of a longer one is cut off and the signal is still taken",
+          "not": "that the claim's whole reason fits: NC-REASON-BYTES bounds it with what the node adds",
+          "quotes": {
+            "file": "orchestrator/src/signal.rs",
+            "code": ".take(200)"
+          },
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-OPERATOR-TOKEN",
+          "unit": "bytes",
+          "scope": "INTERDICT_OPERATOR_TOKEN of the operator's web view",
+          "source": "written in the code",
+          "promises": "the view does not start with a shorter one; with none given it makes one of 32 random hex digits for that run",
+          "not": "that the token given is hard to guess: only its length is checked",
+          "quotes": {
+            "file": "orchestrator/src/bin/interdict-ctl.rs",
+            "code": "token.len() >= 16"
+          },
+          "refs": [
+            "an_operator_token_shorter_than_16_characters_is_refused",
+            "api_requires_the_token"
+          ]
+        },
+        {
+          "id": "NC-STATUS-FRESH",
+          "unit": "s",
+          "scope": "the sample behind one status answer",
+          "source": "written in the code",
+          "promises": "an answer made from an older sample says STALE, one with no sample says UNKNOWN",
+          "not": "that the node works when it says FRESH: only that its main loop ran lately",
+          "quotes": {
+            "file": "orchestrator/src/metrics.rs",
+            "code": "age <= std::time::Duration::from_secs(5)"
+          },
+          "refs": [
+            "a_status_snapshot_never_invents_freshness_before_observation_or_after_expiry"
           ]
         }
       ]
@@ -645,6 +799,21 @@
           "not": "that anything is refused at this share: new blocks fail only at the capacity itself",
           "refs": [
             "counts_by_family_and_reports_watermark_crossings_once"
+          ]
+        },
+        {
+          "id": "NC-RENEWAL-PART",
+          "unit": "parts of the new block's duration",
+          "scope": "a detector's repeated signal about a target this node already blocks",
+          "source": "written in the code",
+          "promises": "a new claim is made and sent only if the block would end later by at least one such part, so repeats do not flood the mesh",
+          "not": "that each repeat moves the end: a smaller gain leaves it, and the block may end up to one part earlier than the last signal asked",
+          "quotes": {
+            "file": "orchestrator/src/block_table.rs",
+            "code": "have.saturating_add(ms(t) / 4)"
+          },
+          "refs": [
+            "ADR-0013"
           ]
         }
       ]
@@ -936,6 +1105,53 @@
             "ADR-0006",
             "no_proposed_interval_takes_the_node_out_of_its_peers_view"
           ]
+        },
+        {
+          "id": "NC-LOAD-REPORTS-WAITING",
+          "unit": "reports",
+          "scope": "load reports of this node and its peers, waiting to be counted in its view of the cluster",
+          "source": "written in the code",
+          "promises": "a full queue does not hold up the reader: the report is dropped, and the next one comes after NC-LOAD-REPORT",
+          "not": "that a dropped report is counted or logged",
+          "quotes": {
+            "file": "orchestrator/src/main.rs",
+            "code": "channel::<NodeTelemetry>(1000)"
+          },
+          "refs": [
+            "ADR-0006"
+          ]
+        },
+        {
+          "id": "NC-LOCAL-COMMANDS",
+          "unit": "commands",
+          "scope": "this node's own detections and storm decisions, waiting for the node to act on them",
+          "source": "written in the code",
+          "promises": "while it is full their sender waits; none is dropped",
+          "not": "how soon the defence is engaged",
+          "quotes": {
+            "file": "orchestrator/src/main.rs",
+            "code": "channel::<mesh_sync::LocalCommand>(1000)"
+          },
+          "refs": [
+            "ADR-0006"
+          ]
+        },
+        {
+          "id": "NC-STORM-HOLD",
+          "unit": "s",
+          "scope": "the storm defence, once engaged",
+          "source": "written in the code",
+          "promises": "it is lifted only after the share of nodes under attack has stayed under NC-STORM-THRESHOLD this long without a break",
+          "not": "that the attack is over then: if the share rises again it is engaged again at once",
+          "quotes": {
+            "file": "orchestrator/src/main.rs",
+            "code": "args.ipv6_prefix.clone(), Duration::from_secs(30),"
+          },
+          "refs": [
+            "ADR-0006",
+            "latch_follows_the_transition_table",
+            "engage_and_disengage_strictly_alternate_for_any_input"
+          ]
         }
       ]
     },
@@ -995,6 +1211,21 @@
           "not": "that the next write succeeds: a file that stays old is reported by NC-STALE-AFTER",
           "refs": [
             "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-FINAL-STATE-WAIT",
+          "unit": "s",
+          "scope": "the last state write, at shutdown",
+          "source": "written in the code",
+          "promises": "shutdown waits at most this long for it, and a write not confirmed by then is an error in the log",
+          "not": "that the last decisions are on disk when the node stops: without the confirmation the file may be the previous one",
+          "quotes": {
+            "file": "orchestrator/src/main.rs",
+            "code": "persist_now(&state_store, &blocks, Duration::from_secs(5))"
+          },
+          "refs": [
+            "R26-04"
           ]
         }
       ]
@@ -1170,6 +1401,51 @@
           "source": "compile-time constant",
           "promises": "a disagreement below this is drift or scheduling, not a step",
           "not": "clock correction",
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-EVENT-SAMPLE",
+          "unit": "drops not reported between two that are",
+          "scope": "one CPU, drops other than trap hits",
+          "source": "written in the code",
+          "promises": "one drop in 256 is offered to the ring, and every trap hit",
+          "not": "that a given drop is seen: the counters hold all of them, the events a sample",
+          "quotes": {
+            "file": "ebpf/src/main.rs",
+            "code": "stats.observed_packets) & 0xFF)"
+          },
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-EVENT-WINDOW",
+          "unit": "ns",
+          "scope": "one CPU, the time NC-EVENTS-PER-CPU is counted over",
+          "source": "written in the code",
+          "promises": "the count starts again when this much has passed since it last did, so the ceiling is per second",
+          "not": "an even spread: up to two ceilings may come close together around a restart of the count",
+          "quotes": {
+            "file": "ebpf/src/main.rs",
+            "code": ">= 1_000_000_000"
+          },
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-IPV6-EXTENSIONS",
+          "unit": "headers",
+          "scope": "one IPv6 packet, its extension headers",
+          "source": "written in the code",
+          "promises": "the kernel program looks for the TCP header past at most this many; the packet's source is looked up in the blocklist before that, so a blocked one is dropped however many there are",
+          "not": "the trap or the check of TCP flags for a packet with more: it passes as one of another protocol",
+          "quotes": {
+            "file": "ebpf/src/main.rs",
+            "code": "..4 { match curr_next {"
+          },
           "refs": [
             "ADR-0013"
           ]
@@ -1386,6 +1662,192 @@
             "TRAP-S1",
             "a_trickling_client_cannot_hold_a_trap_slot_past_the_session_deadline"
           ]
+        },
+        {
+          "id": "NC-HOOK-BUDGET",
+          "unit": "s",
+          "scope": "one report of the FastNetMon hook, from its first attempt",
+          "source": "compile-time constant",
+          "promises": "the hook tries again until then; past it the report is lost, the hook says so and exits 1",
+          "not": "delivery, or a second chance: the hook keeps nothing between runs. An attempt begun in time may end later, by up to its own deadlines (NC-ANSWER-TIMEOUT)",
+          "quotes": {
+            "file": "orchestrator/src/bin/interdict-fastnetmon-notify.rs",
+            "code": "const DELIVERY_BUDGET: Duration = Duration::from_secs(3);"
+          },
+          "refs": [
+            "ADR-0006",
+            "a_node_that_never_answers_makes_the_hook_fail_within_its_budget_without_claiming_delivery",
+            "a_node_that_comes_up_within_the_budget_still_gets_the_report"
+          ]
+        },
+        {
+          "id": "NC-LAPI-TIMEOUT",
+          "unit": "s",
+          "scope": "one request of the CrowdSec adapter to the Local API",
+          "source": "written in the code",
+          "promises": "a request without a whole answer by then fails, the log says so, and the next poll asks again",
+          "not": "that decisions made meanwhile reach the node before that poll",
+          "quotes": {
+            "file": "orchestrator/src/bin/interdict-crowdsec.rs",
+            "code": ".timeout(Duration::from_secs(10))"
+          },
+          "refs": [
+            "a_poll_returns_the_lapi_body_and_names_the_key_and_the_adapter"
+          ]
+        },
+        {
+          "id": "NC-CROWDSEC-POLL",
+          "unit": "s",
+          "scope": "the CrowdSec adapter, from the end of one poll to the next",
+          "source": "the flag's default",
+          "promises": "a new decision waits at most this long to be asked for, when the polls answer",
+          "not": "a bound on the poll itself (NC-LAPI-TIMEOUT), or on sending what it brought",
+          "quotes": {
+            "file": "orchestrator/src/bin/interdict-crowdsec.rs",
+            "code": "default_value = \"5\")] poll_secs: u64"
+          },
+          "refs": [
+            "cli_pacing_accepts_positive_u32_bounds_and_zero_poll_interval"
+          ]
+        },
+        {
+          "id": "NC-CROWDSEC-RATE",
+          "unit": "lines/s",
+          "scope": "signals the CrowdSec adapter sends",
+          "source": "the flag's default",
+          "promises": "the pause between two signals is never shorter than this rate asks; what waits stays in NC-CROWDSEC-OUTBOX",
+          "not": "that the node reads as fast: its own bound is NC-IPC-LINE-RATE",
+          "quotes": {
+            "file": "orchestrator/src/bin/interdict-crowdsec.rs",
+            "code": "default_value = \"200\")] max_signals_per_sec: NonZeroU32"
+          },
+          "refs": [
+            "ipc_pacing_interval_does_not_round_below_the_configured_budget",
+            "ipc_pacing_intervals_are_positive_minimal_integer_budgets"
+          ]
+        },
+        {
+          "id": "NC-SURICATA-SEVERITY",
+          "unit": "severity (1 is the most serious)",
+          "scope": "alerts in Suricata's EVE file",
+          "source": "the flag's default",
+          "promises": "an alert with a greater number is not forwarded",
+          "not": "that it is counted: it is passed over like any other record of the file",
+          "quotes": {
+            "file": "orchestrator/src/bin/interdict-suricata.rs",
+            "code": "default_value = \"2\")] max_severity: u64"
+          },
+          "refs": [
+            "filters_by_type_severity_and_sid"
+          ]
+        },
+        {
+          "id": "NC-SURICATA-NO-SEVERITY",
+          "unit": "severity (1 is the most serious)",
+          "scope": "an alert whose record names no severity",
+          "source": "written in the code",
+          "promises": "it is read as this severity, so with the default NC-SURICATA-SEVERITY it is not forwarded",
+          "not": "that the log says so",
+          "quotes": {
+            "file": "orchestrator/src/bin/interdict-suricata.rs",
+            "code": "unwrap_or(3)"
+          },
+          "refs": [
+            "filters_by_type_severity_and_sid"
+          ]
+        },
+        {
+          "id": "NC-SURICATA-COOLDOWN",
+          "unit": "s",
+          "scope": "one source address of the Suricata adapter",
+          "source": "the flag's default",
+          "promises": "after an alert about it is taken, further ones are skipped for this long, and counted",
+          "not": "that the address stays blocked so long: the block's end is the node's (NC-BLOCK-TTL)",
+          "quotes": {
+            "file": "orchestrator/src/bin/interdict-suricata.rs",
+            "code": "default_value = \"60\")] cooldown_secs: u64"
+          },
+          "refs": [
+            "gate_suppresses_repeats_and_caps_rate",
+            "every_gate_refusal_has_one_counted_policy_reason"
+          ]
+        },
+        {
+          "id": "NC-SURICATA-RATE",
+          "unit": "alerts/s",
+          "scope": "alerts the Suricata adapter takes in one fixed second",
+          "source": "the flag's default",
+          "promises": "one past it is skipped and counted, and starts no cooldown, so the address's next alert may pass",
+          "not": "that every attacking address reaches the node in a flood of alerts",
+          "quotes": {
+            "file": "orchestrator/src/bin/interdict-suricata.rs",
+            "code": "default_value = \"50\")] max_signals_per_sec: u32"
+          },
+          "refs": [
+            "gate_suppresses_repeats_and_caps_rate",
+            "gate_rate_refusal_does_not_start_cooldown_and_zero_policies_are_defined"
+          ]
+        },
+        {
+          "id": "NC-SURICATA-AGE",
+          "unit": "s",
+          "scope": "one alert with a timestamp, from that time until it is sent, waiting included",
+          "source": "the flag's default",
+          "promises": "an older one is dropped, so a log read late does not block by old alerts; one that grew old waiting to be sent is counted in the log",
+          "not": "anything about an alert with no readable timestamp: it has no age; nor that one already old when it is read is counted, or that a signal already sent is taken back",
+          "quotes": {
+            "file": "orchestrator/src/bin/interdict-suricata.rs",
+            "code": "default_value = \"600\", value_parser = forwarding_age_secs)] max_alert_age_secs: u64"
+          },
+          "refs": [
+            "forwarding_budget_ages_exactly_and_future_timestamps_cannot_enlarge_it",
+            "cli_forwarding_age_accepts_zero_and_normal_intervals_but_rejects_bad_numbers"
+          ]
+        },
+        {
+          "id": "NC-TRAP-FIRST-BYTES",
+          "unit": "s",
+          "scope": "one connection of the trap, until its client sends something",
+          "source": "written in the code",
+          "promises": "a silent one is ended then, and its address is blocked like any other that connected",
+          "not": "how soon a client that does send is blocked: that comes when its session ends, by NC-TRAP-SESSION",
+          "quotes": {
+            "file": "orchestrator/src/bin/trident_trap.rs",
+            "code": "timeout(Duration::from_secs(5), stream.read(&mut buf))"
+          },
+          "refs": [
+            "TRAP-S1"
+          ]
+        },
+        {
+          "id": "NC-TRAP-CAPTURE",
+          "unit": "bytes",
+          "scope": "what the trap keeps of one client that sent shellcode-like bytes",
+          "source": "written in the code",
+          "promises": "past it the capture ends, so NC-TRAP-CONNECTIONS of them bound the trap's memory",
+          "not": "the whole payload: the rest is not read. One read more than this may be kept",
+          "quotes": {
+            "file": "orchestrator/src/bin/trident_trap.rs",
+            "code": "2 * 1024 * 1024"
+          },
+          "refs": [
+            "TRAP-S1"
+          ]
+        },
+        {
+          "id": "NC-TRAP-JAIL-CAPTURE",
+          "unit": "bytes",
+          "scope": "what the trap keeps of one client in its own mock login",
+          "source": "written in the code",
+          "promises": "past it the session ends",
+          "not": "anything about a jail of the operator's own (INTERDICT_JAIL_ADDR): its bytes are passed on, not kept",
+          "quotes": {
+            "file": "orchestrator/src/bin/trident_trap.rs",
+            "code": "captured_data.len() > 1024 * 1024"
+          },
+          "refs": [
+            "TRAP-S1"
+          ]
         }
       ]
     },
@@ -1475,6 +1937,22 @@
           "refs": [
             "ADR-0036",
             "a_flush_is_counted_only_for_what_it_can_have_released"
+          ]
+        },
+        {
+          "id": "NC-GATE-EARLY-LIFT",
+          "unit": "ms of the block's duration, for each second it stood",
+          "scope": "one block an operator lifted",
+          "source": "written in the code",
+          "promises": "a block lifted before half of its duration had passed counts as regretted; one lifted later does not for that alone; a block with no end is always lifted early",
+          "not": "that the block was wrong: an operator's reason is not in the count",
+          "quotes": {
+            "file": "orchestrator/src/bin/monitor.rs",
+            "code": "seconds.saturating_mul(2000) < ttl"
+          },
+          "refs": [
+            "ADR-0014",
+            "ADR-0036"
           ]
         }
       ]

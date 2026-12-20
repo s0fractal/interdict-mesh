@@ -4,7 +4,7 @@
 //! setting of the peers file from what a peer gets when its entry leaves the field out.
 //! The test holds the file's ids to this list both ways and renders docs/NUMERIC-CONTRACTS.md,
 //! compared byte for byte (`NUMERIC_CONTRACTS_WRITE=1 cargo test -p orchestrator numeric_contracts`
-//! rewrites it). Nothing is parsed out of Rust source and no value is written twice. The table ends
+//! rewrites it). No value is written twice: a number that has no name this list can reach is quoted from the code. The table ends
 //! with the numbers that have no contract, from docs/numeric-contract-exemptions.json, whose `value`
 //! scripts/check-numeric-contracts.py holds to the code.
 
@@ -161,6 +161,68 @@ macro_rules! script {
     };
 }
 
+/// The contracts of numbers that stand in the code itself, or in a constant or a flag the list below
+/// cannot name (another binary's, the kernel program's): the contract quotes the code, and the value is
+/// the quote's one number. scripts/check-numeric-contracts.py holds the quote to one place of the
+/// shipped code.
+fn quotes() -> Vec<(&'static str, &'static str, Value)> {
+    let doc = load("numeric-contracts.json");
+    let groups = doc["groups"].as_array().into_iter().flatten();
+    groups
+        .flat_map(|g| g["contracts"].as_array().into_iter().flatten())
+        .filter_map(|c| {
+            let of = |k: &str| c["quotes"][k].as_str();
+            let (id, file, code) = (c["id"].as_str()?, of("file")?, of("code")?);
+            let text = std::fs::read_to_string(docs().join("..").join(file)).expect(file);
+            let (shown, value) = quoted(file, &text, code);
+            Some((&*id.to_string().leak(), &*shown.leak(), value))
+        })
+        .collect()
+}
+
+/// How a quote is shown and what it says: `DELIVERY_BUDGET` of `const DELIVERY_BUDGET: …`, `--poll-secs`
+/// of `default_value = "5")] poll_secs: u64`, any other as it is.
+fn quoted(file: &str, text: &str, quote: &str) -> (String, Value) {
+    let bare = |s: &str| s.split_whitespace().collect::<String>();
+    assert!(bare(text).contains(&bare(quote)), "{file}: no {quote}");
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let start = |s: &str| {
+        s.char_indices()
+            .zip(std::iter::once(' ').chain(s.chars()))
+            .find_map(|((i, c), before)| (c.is_ascii_digit() && !word(before)).then_some(i))
+    };
+    let from = &quote[start(quote).unwrap_or_else(|| panic!("no number in {quote}"))..];
+    let end = from
+        .find(|c: char| !(word(c) || c == '*' || c == ' '))
+        .unwrap_or(from.len());
+    assert!(start(&from[end..]).is_none(), "two numbers in {quote}");
+    let n: u64 = from[..end]
+        .split('*')
+        .map(|f| f.trim().replace('_', ""))
+        .map(|f| match f.strip_prefix("0x") {
+            Some(hex) => u64::from_str_radix(hex, 16).unwrap(),
+            None => f.parse().unwrap(),
+        })
+        .product();
+    let value = if quote.contains("from_secs(") {
+        Value::from(Duration::from_secs(n))
+    } else {
+        Value::from(n)
+    };
+    let shown = if let Some((name, _)) = quote
+        .strip_prefix("const ")
+        .and_then(|rest| rest.split_once(':'))
+    {
+        name.to_string()
+    } else if let Some((_, rest)) = quote.split_once(")] ") {
+        let (field, _) = rest.split_once(':').unwrap();
+        format!("--{}", field.replace('_', "-"))
+    } else {
+        quote.to_string()
+    };
+    (format!("{file}:{shown}"), value)
+}
+
 /// `NAME = 2 * 3600` of a script as its number; a `--flag` it takes is the operator's.
 fn script_number(text: &str, name: &str) -> Value {
     if name.starts_with("--") {
@@ -178,11 +240,11 @@ fn script_number(text: &str, name: &str) -> Value {
     )
 }
 
-/// Every contracted constant, flag, setting, argument and script's number: the id its entry in docs/numeric-contracts.json carries.
+/// Every contracted constant, flag, setting, argument, script's number and number in the code: the id its entry in docs/numeric-contracts.json carries.
 fn constants() -> Vec<(&'static str, &'static str, Value)> {
     let args = no_flags();
     let peers = super::PeerLimits::from_args(&args);
-    vec![
+    let mut all = vec![
         flag!("NC-MIN-BLOCK-PREFIX-V4", args.min_block_prefix_v4),
         flag!("NC-MIN-BLOCK-PREFIX-V6", args.min_block_prefix_v6),
         flag!("NC-BLOCK-TTL", args.block_ttl),
@@ -446,7 +508,9 @@ fn constants() -> Vec<(&'static str, &'static str, Value)> {
             "NC-DELIVERY-BACKOFF-MAX",
             orchestrator::delivery::BACKOFF_MAX
         ),
-    ]
+    ];
+    all.extend(quotes());
+    all
 }
 
 fn no_flags() -> super::Args {
@@ -620,6 +684,7 @@ fn render_exempted(doc: &serde_json::Value) -> String {
         ("flag_exemptions", "flag"),
         ("setting_exemptions", "setting"),
         ("script_exemptions", "name"),
+        ("in_place", "fn"),
     ] {
         for e in doc[list].as_array().into_iter().flatten() {
             let f = |k: &str| cell(e[k].as_str().unwrap_or(""));
@@ -629,6 +694,8 @@ fn render_exempted(doc: &serde_json::Value) -> String {
                 ("script_exemptions", flag) if flag.starts_with("--") => {
                     format!("{}:{flag}", f("path"))
                 }
+                // a function is written as one: a bare name in a code span is a cited test
+                ("in_place", function) if function != "-" => format!("{function}()"),
                 (_, shown) => shown,
             };
             out.push_str(&format!(
@@ -801,6 +868,38 @@ fn a_value_is_shown_exactly_in_its_unit_or_refused() {
     assert_eq!(render_value(&Value::Float(0.5), "share").unwrap(), "0.5");
     assert!(render_value(&Value::Float(1.5), "share").is_err());
     assert!(render_value(&Value::Float(f64::NAN), "frames/s").is_err());
+}
+
+#[test]
+fn a_quote_is_read_as_its_one_number_and_shown_by_the_name_it_declares() {
+    let code = "const A: Duration =\n    Duration::from_secs(3);\n#[arg(long, default_value = \"5\")]\n poll_secs: u64, x > 2 * 1024, y & 0xFF) f(a, 7)";
+    let show = |quote: &str| {
+        let (shown, value) = quoted("f.rs", code, quote);
+        let unit = if quote.contains("from_secs") {
+            "s"
+        } else {
+            "n"
+        };
+        (shown, render_value(&value, unit).unwrap())
+    };
+    for (quote, shown, value) in [
+        ("const A: Duration = Duration::from_secs(3);", "f.rs:A", "3"),
+        (
+            "default_value = \"5\")] poll_secs: u64",
+            "f.rs:--poll-secs",
+            "5",
+        ),
+        ("x > 2 * 1024", "f.rs:x > 2 * 1024", "2 048"),
+        ("& 0xFF)", "f.rs:& 0xFF)", "255"),
+    ] {
+        assert_eq!(show(quote), (shown.to_string(), value.to_string()));
+    }
+    for bad in ["f(a, 8)", "f(a", "0xFF) f(a, 7)"] {
+        assert!(
+            std::panic::catch_unwind(|| quoted("f.rs", code, bad)).is_err(),
+            "{bad}"
+        );
+    }
 }
 
 #[test]
