@@ -13,7 +13,9 @@ file the node never writes (a setting: the peers file), must either be contracte
 from __future__ import annotations
 
 import argparse
+import ast
 import json
+import math
 import pathlib
 import re
 import sys
@@ -26,6 +28,13 @@ CONTRACTS_JSON_REL = "docs/numeric-contracts.json"
 EXEMPTIONS_JSON_REL = "docs/numeric-contract-exemptions.json"
 NODE_REL = "orchestrator/src/main.rs"
 
+# The scripts whose numbers decide whether a source may drop: they file, challenge and compile the shadow verdicts.
+# Another script that names their formats is put here or there, so that the next one is not missed.
+MODE_SCRIPTS = ("scripts/mode-compiler.py", "scripts/shadow-bridge.py", "scripts/source-challenge.py")
+NOT_MODE_SCRIPTS = frozenset({"scripts/check-numeric-contracts.py", "scripts/fitness-gate.py"})  # this one; a release check
+_MODE_FORMATS_RE = re.compile(r"shadow-verdict@|interdict-source-modes/|interdict-shadow-verdicts/")
+MIRROR = "mirror"  # a second copy of a contracted number, which must be equal to it; `contract` names it
+OPERATOR = "operator-input"  # a number a person gives by hand-written parsing; `contracts` names what it promises
 OVERRIDE = "per-peer-override"  # a setting of a bound another entry contracts, which `contract` names
 
 VALID_CATEGORIES = frozenset({
@@ -38,10 +47,14 @@ VALID_CATEGORIES = frozenset({
     "internal-heuristic",
     "identifier",
     "runtime-state",
+    "record-field",
+    MIRROR,
+    OPERATOR,
     OVERRIDE,
 })
 
-_CFG_ATTR_RE = re.compile(r"#\[[ \t]*cfg[ \t]*\(([^)]*)\)[ \t]*\]")
+# what only tests build: cfg(test) or cfg(all(test, ...)), never any(test, ...) or not(test)
+_CFG_ATTR_RE = re.compile(r"#\[[ \t]*cfg[ \t]*\(([^()]*|[ \t]*all[ \t]*\([^()]*\)[ \t]*)\)[ \t]*\]")
 _CFG_TOKEN_RE = re.compile(r"\b(?:test|kani)\b")
 # An item, but not the type `fn(u8)` or `unsafe extern "C" fn(u8)`, which a tuple's field may begin with.
 _ITEM_START_RE = re.compile(r"\s*(?:pub\b\s*(?:\([^)]*\)\s*)?)?(?!(?:(?:unsafe|extern)\b\s*|\"[^\"]*\"\s*)*fn\s*\()(?:(?:fn|struct|enum|impl|mod|use|const|static|type|trait|extern|unsafe|async|"
@@ -67,6 +80,13 @@ _FLAG_FIELD_RE = re.compile(r"\s*(?:pub(?:\([a-z]+\))?\s+)?([a-z_][a-z0-9_]*)\s*
 _FLAG_RE = re.compile(r'flag!\([ \t\r\n]*"([^"]+)"[ \t\r\n]*,[ \t\r\n]*args[ \t\r\n]*\.[ \t\r\n]*([a-z_0-9]+)')
 _SETTING_RE = re.compile(r'setting!\([ \t\r\n]*"([^"]+)"[ \t\r\n]*,[ \t\r\n]*([A-Za-z0-9_]+)[ \t\r\n]*\.[ \t\r\n]*([a-z_0-9]+)')
 _SCALAR_FIELD_RE = re.compile(r"(?:Option\s*<\s*)?(?:[ui](?:8|16|32|64|128|size)|f32|f64|(?:\w+::)*(?:NonZero\w*|Duration))\s*>?\s*\Z")
+# A number read from text: the standard library's ways, and serde_json's of a value already read
+_READ_RE = re.compile(r"(?:\.\s*|\bstr\s*::\s*)parse\b|\bfrom_str_radix\b|(?<!serde_json::)(?<!fn )\bfrom_str\b|\bas_(?:[ui](?:64|128)|f64)\b")
+_READS_ADDRESS_RE = re.compile(r"\s*::\s*<\s*(?:\w+\s*::\s*)*(?:Ip(?:v[46])?Addr|SocketAddr(?:V[46])?|Ip(?:v[46])?Net)\s*>")
+_FN_RE = re.compile(r"\bfn\s+(\w+)")
+_SCRIPT_RE = re.compile(r'script!\([ \t\r\n]*"([^"]+)"[ \t\r\n]*,[ \t\r\n]*"([^"]+)"[ \t\r\n]*,[ \t\r\n]*"([^"]+)"')
+_PRODUCT_RE = re.compile(r"[0-9][0-9_]*(?:\s*\*\s*[0-9][0-9_]*)*")
+_ARGUMENT_RE = re.compile(r'argument!\([ \t\r\n]*"([^"]+)"[ \t\r\n]*,[ \t\r\n]*([A-Za-z0-9_:]+)[ \t\r\n]*,[ \t\r\n]*([a-z_0-9]+)')
 _NC_RE = re.compile(r'nc!\([ \t\r\n]*"([^"]+)"[ \t\r\n]*,([^)]+)\)')
 
 
@@ -478,6 +498,135 @@ def discover_settings(root: pathlib.Path, test_files: set[str], problems: list[s
     return settings
 
 
+def _function_at(code: str, at: int, starts: list[re.Match]) -> str:
+    """The name of the innermost function whose body holds `at`; `-` outside every one."""
+    for m in reversed(starts):
+        if m.start() < at < _skip_cfg_item(code, m.start()):
+            return m.group(1)
+    return "-"
+
+
+def discover_readings(root: pathlib.Path, test_files: set[str]) -> Declared:
+    """`(rel_path, function)` of every function that makes a number of text, with how many times it does.
+
+    clap's flags and a settings file's fields are found by their types; an argument, a variable of the
+    environment or a field read by hand has neither, but it passes through one of these calls. An
+    address named in the call is not a number. A number written out of digits by hand, or by another
+    crate's reader, is not found.
+    """
+    counts: dict[tuple[str, str], int] = {}
+    for base in SCAN_ROOTS:
+        for path in sorted((root / base).rglob("*.rs")):
+            rel = path.relative_to(root).as_posix()
+            if rel in test_files:
+                continue
+            code = strip_cfg_test_items(strip_comments_and_strings(path.read_text(encoding="utf-8")))
+            starts = list(_FN_RE.finditer(code))
+            for m in _READ_RE.finditer(code):
+                if not _READS_ADDRESS_RE.match(code, m.end()):
+                    key = (rel, _function_at(code, m.start(), starts))
+                    counts[key] = counts.get(key, 0) + 1
+    out = Declared()
+    for key, n in counts.items():
+        _declare(out, key, f"{n} time{'s' if n > 1 else ''}")
+    return out
+
+
+def product(text: object) -> int | None:
+    """The whole number a declaration such as `64 * 1024` gives; None for any other."""
+    if not isinstance(text, str) or not _PRODUCT_RE.fullmatch(text.strip()):
+        return None
+    return math.prod(int(n) for n in text.replace("_", "").split("*"))
+
+
+def _holds_a_number(node: ast.AST) -> bool:
+    return any(isinstance(n, ast.Constant) and type(n.value) in (int, float) for n in ast.walk(node))
+
+
+def discover_script_numbers(root: pathlib.Path, problems: list[str]) -> tuple[Declared, Declared]:
+    """`(script, name)` of every module-level name and every command-line flag of MODE_SCRIPTS that holds or takes a
+    number, with its value; and `(script, function)` of every function that calls int or float, with how many times."""
+    for path in sorted((root / "scripts").glob("*.py")):
+        rel = path.relative_to(root).as_posix()
+        if (rel not in MODE_SCRIPTS and rel not in NOT_MODE_SCRIPTS and not path.name.startswith("test_")
+                and _MODE_FORMATS_RE.search(path.read_text(encoding="utf-8"))):
+            problems.append(f"{rel}: names the shadow verdicts or the source modes; list it in MODE_SCRIPTS of "
+                            "scripts/check-numeric-contracts.py if it decides a source's mode, else in NOT_MODE_SCRIPTS")
+    numbers, readings = Declared(), Declared()
+    for rel in MODE_SCRIPTS:
+        if not (root / rel).is_file():
+            continue
+        tree = ast.parse((root / rel).read_text(encoding="utf-8"))
+        names: set[str] = set()     # those that hold a number, so that one made of another is found too
+        for node in tree.body:
+            value = getattr(node, "value", None)
+            if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)) and value is not None and (
+                    _holds_a_number(value) or any(isinstance(n, ast.Name) and n.id in names for n in ast.walk(value))):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                for name in (n.id for t in targets for n in ast.walk(t) if isinstance(n, ast.Name)):
+                    names.add(name)
+                    _declare(numbers, (rel, name), ast.unparse(value))
+        for call in (n for n in ast.walk(tree) if isinstance(n, ast.Call)):
+            if isinstance(call.func, ast.Attribute) and call.func.attr == "add_argument":
+                given = {k.arg: ast.unparse(k.value) for k in call.keywords}
+                if given.get("type", "str") not in ("str", "Path") and call.args:
+                    _declare(numbers, (rel, ast.literal_eval(call.args[0])),
+                             ", ".join(f"{k}={v}" for k, v in given.items() if k in ("type", "default")))
+        counts: dict[str, int] = {}
+
+        def visit(node: ast.AST, where: str) -> None:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                where = node.name
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("int", "float"):
+                counts[where] = counts.get(where, 0) + 1
+            for child in ast.iter_child_nodes(node):
+                visit(child, where)
+
+        visit(tree, "-")
+        for name, n in counts.items():
+            _declare(readings, (rel, name), f"{n} time{'s' if n > 1 else ''}")
+    return numbers, readings
+
+
+def _check_scripts(ex_doc: dict, entries: list[tuple[str, str, str]], numbers: Declared, values: dict[str, str],
+                   problems: list[str]) -> None:
+    """Every number of the mode scripts has a contract or an exemption, and a copy equals what it copies."""
+    contracted: dict[tuple[str, str], str] = {}
+    for cid, rel, name in entries:
+        if (rel, name) not in numbers:
+            problems.append(f"script! {cid}: {rel} has no number {name}")
+        elif (rel, name) in contracted:
+            problems.append(f"duplicate script! mapping for {rel}:{name} ({contracted[(rel, name)]} and {cid})")
+        contracted[(rel, name)] = cid
+        _sole(numbers, (rel, name), f"script! {cid}", problems)
+        values[cid] = numbers.get((rel, name), "")
+    exempted = _validate_exemptions(ex_doc, "script_exemptions", "name", numbers, contracted, problems)
+    for entry in ex_doc.get("script_exemptions") or []:
+        if isinstance(entry, dict) and entry.get("category") == MIRROR:
+            mine, theirs = product(entry.get("value")), product(values.get(entry.get("contract")))
+            if mine is None or mine != theirs:
+                problems.append(f"exemption {entry.get('path')}:{entry.get('name')}: {entry.get('value')!r} is not the "
+                                f"number of {entry.get('contract')!r}, {values.get(entry.get('contract'))!r}")
+    for rel, name in sorted(set(numbers) - set(contracted) - exempted):
+        problems.append(f"uncovered number {rel}:{name}: add script!(...) to {CONTRACTS_TEST_REL} + {CONTRACTS_JSON_REL}, "
+                        f"or record a script exemption in {EXEMPTIONS_JSON_REL}")
+
+
+def _check_operator_inputs(ex_doc: dict, argument_ids: list[str], known: set[str], problems: list[str]) -> None:
+    """A reading of an operator's number names its contracts, and every contract of one is read somewhere."""
+    named: set[str] = set()
+    for entry in ex_doc.get("readings") or []:
+        if isinstance(entry, dict) and entry.get("category") == OPERATOR:
+            ids = entry.get("contracts")
+            where = f"reading {entry.get('path')}:{entry.get('fn')}"
+            if not isinstance(ids, list) or not ids:
+                problems.append(f"{where}: an {OPERATOR} names its `contracts`")
+                continue
+            named.update(map(str, ids))
+            problems.extend(f"{where}: no contract {cid!r}" for cid in ids if cid not in known)
+    problems.extend(f"argument! {cid}: no reading in {EXEMPTIONS_JSON_REL} names it" for cid in argument_ids if cid not in named)
+
+
 def _super_parents(root: pathlib.Path) -> list[str]:
     parents = []
     for rel in ("orchestrator/src/main.rs", "orchestrator/src/lib.rs"):
@@ -624,6 +773,8 @@ def check_repository(root: pathlib.Path) -> tuple[list[str], str]:
     nc_entries = [(cid, " ".join(rp.split())) for cid, rp in _NC_RE.findall(nc_text)]
     flag_entries = [(cid, "--" + field.replace("_", "-")) for cid, field in _FLAG_RE.findall(nc_text)]
     setting_entries = _SETTING_RE.findall(nc_text)
+    script_entries = _SCRIPT_RE.findall(nc_text)
+    argument_ids = [cid for cid, _, _ in _ARGUMENT_RE.findall(nc_text)]
     flags = discover_flags(root, test_files, problems)
     if not nc_entries:
         problems.append(f"{CONTRACTS_TEST_REL} declared 0 nc! entries")
@@ -635,7 +786,8 @@ def check_repository(root: pathlib.Path) -> tuple[list[str], str]:
 
     if ex_doc.get("format") != EXEMPTIONS_FORMAT:
         problems.append(f"{EXEMPTIONS_JSON_REL}: format must be {EXEMPTIONS_FORMAT!r}")
-    _check_contract_ids(contracts_doc, nc_entries + flag_entries + [(cid, f) for cid, _, f in setting_entries], problems)
+    _check_contract_ids(contracts_doc, nc_entries + flag_entries + [(cid, f) for cid, _, f in setting_entries]
+                        + [(cid, "") for cid in argument_ids] + [(cid, name) for cid, _, name in script_entries], problems)
     contracted = _resolve_contracts(root, nc_entries, all_consts, problems)
     exempted = _validate_exemptions(ex_doc, "exemptions", "const", discovered, contracted, problems)
     contracted_flags: dict[tuple[str, str], str] = {}
@@ -665,6 +817,18 @@ def check_repository(root: pathlib.Path) -> tuple[list[str], str]:
         if isinstance(entry, dict) and entry.get("category") == OVERRIDE and entry.get("contract") not in known:
             problems.append(f"exemption {entry.get('path')}:{entry.get('setting')}: no contract {entry.get('contract')!r} of the bound it sets")
 
+    script_numbers, script_readings = discover_script_numbers(root, problems)
+    _check_scripts(ex_doc, script_entries, script_numbers, {cid: all_consts[key] for key, cid in contracted.items()}, problems)
+    readings = discover_readings(root, test_files)
+    readings.update(script_readings)
+    listed = _validate_exemptions(ex_doc, "readings", "fn", readings, {}, problems)
+    _check_operator_inputs(ex_doc, argument_ids, known | set(argument_ids), problems)
+    for rel, name in sorted(set(readings) - listed):
+        problems.append(
+            f"unlisted reading of a number {rel}:{name}: say in `readings` of {EXEMPTIONS_JSON_REL} what it reads; "
+            f"one an operator gives is an {OPERATOR} with a contract (argument!(...) in {CONTRACTS_TEST_REL})"
+        )
+
     for rel, name in sorted(set(discovered) - set(contracted) - exempted):
         problems.append(
             f"uncovered bound constant {rel}:{name}: add nc!(..., ...) to {CONTRACTS_TEST_REL} "
@@ -687,7 +851,9 @@ def check_repository(root: pathlib.Path) -> tuple[list[str], str]:
         f"ok   {len(discovered)} numeric constants checked "
         f"({len(set(contracted) & set(discovered))} contracted, {len(exempted)} exempted, 0 uncovered), "
         f"{len(flags)} numeric flags ({len(contracted_flags)} contracted, {len(exempted_flags)} exempted), "
-        f"{len(settings)} numeric settings ({len(contracted_settings)} contracted, {len(exempted_settings)} exempted)"
+        f"{len(settings)} numeric settings ({len(contracted_settings)} contracted, {len(exempted_settings)} exempted), "
+        f"{len(script_numbers)} numbers of the scripts that decide a source's mode ({len(script_entries)} contracted), "
+        f"{len(readings)} functions that read a number from text ({len(argument_ids)} contracts of operator inputs)"
     )
     return problems, summary
 
