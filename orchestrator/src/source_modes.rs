@@ -288,7 +288,7 @@ mod tests {
             std::process::id(),
             rand::random::<u64>()
         ));
-        let padded = |len: u64| format!("{text:<width$}", width = len as usize);
+        let padded = |len: u64| text.clone() + &" ".repeat(len as usize - text.len());
         std::fs::write(&path, padded(MAX_FILE_BYTES)).unwrap();
         assert_eq!(read(&path).unwrap().map(|e| e.len()), Some(1));
         std::fs::write(&path, padded(MAX_FILE_BYTES + 1)).unwrap();
