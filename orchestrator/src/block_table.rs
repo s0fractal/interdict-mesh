@@ -6416,7 +6416,8 @@ mod tests {
     }
 
     /// Waiting claims that end in the tick that frees the table, more than the pacer settles in it,
-    /// take none of its tries either: the live ones behind them fill the table at once.
+    /// take none of its tries either: the live ones behind them fill the table at once. So do those of
+    /// which one claim ended, held by the pacer too, while another still stands.
     #[test]
     fn claims_that_end_while_they_wait_leave_the_freed_room_to_the_live_ones() {
         const FULL: usize = MAX_TICK_SETTLES;
@@ -6426,6 +6427,9 @@ mod tests {
         for i in 0..5 * FULL {
             let ttl = if i < 4 * FULL { 60 } else { 600 };
             let _ = signal(&mut t, "ids", &format!("e{i}"), &at(i), T0, Some(ttl));
+            if i >= 4 * FULL && i % 2 == 0 {
+                let _ = signal(&mut t, "ids", &format!("f{i}"), &at(i), T0, Some(60));
+            }
         }
         assert_eq!((t.active(), t.pending()), (FULL, 4 * FULL));
         t.tick(T0 + 61 * S);
