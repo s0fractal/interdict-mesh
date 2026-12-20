@@ -1,0 +1,14 @@
+{
+ "claims": 16,
+ "events": 65536,
+ "mesh_floors": 1,
+ "operator_lifts": 0,
+ "peer_ends": 84933,
+ "retracted": 240309,
+ "saved_ms": 1797773172769,
+ "schema": 1,
+ "sources": 1,
+ "support": 16,
+ "support_sources": 16,
+ "withheld": 0
+}

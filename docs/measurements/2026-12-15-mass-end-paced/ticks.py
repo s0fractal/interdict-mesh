@@ -11,7 +11,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 CAPACITY = 65_536
 
-for run in sys.argv[1:] or ["r9", "r10", "r11", "r12"]:
+for run in sys.argv[1:] or ["r9", "r10", "r11", "r12", "r14", "r18"]:
     marks = json.load(open(os.path.join(HERE, run, "pause-marks.json"), encoding="utf-8"))
     rows = [{k: float(v) for k, v in r.items()} for r in
             csv.DictReader(open(os.path.join(HERE, run, "pause-after.csv"), encoding="utf-8"))]

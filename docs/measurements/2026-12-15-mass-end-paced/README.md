@@ -1,6 +1,6 @@
 # A mass end of claims in a full table, and lease records at their bound (2026-12-15)
 
-Serves G1's obligations `d1ec9f31` (a tick that ends many claims at once in a full table stays within
+Serves G1's obligations `7b111fe72f16` (room freed in a full table), `e4207c0d9ff4` (a full share until room frees), `d1ec9f31` (a tick that ends many claims at once in a full table stays within
 S7, 0.5 s) and `d657aaaf744a` (lease records at their bound in a running node).
 
 **In short.**
@@ -32,6 +32,9 @@ S7, 0.5 s) and `d657aaaf744a` (lease records at their bound in a running node).
 - **65 536 enforced blocks that end in one tick** (2026-12-20, below): that tick took 0.632 s, over S7, about
   0.25 s of it waiting for the table's lock. The tick now asks for the lock twice instead of five times and leaves the digest to a
   later tick when it is already long: 0.366 s.
+- **A freed table stood empty while live claims waited** (r13): the tick took in 256 a second. It now takes in what the kernel
+  accepts, and in the same workload both tables stay full while enough claims wait (r17).
+- **Refused claims come in once room frees, and the nodes agree again** (r15).
 
 ## Method
 
@@ -131,37 +134,83 @@ One tick finds all these ends; it removes 4 096 of the entries (`MAX_TICK_SETTLE
 - **r11 was to leave the digest out of a tick that is already long** (`NC-DIGEST-PUT-OFF`, 0.25 s), for at most
   one more interval of 15 s. It did not: A had been stopped for 28 s, so that interval was over by the first tick.
 - **r12 counts ticks instead of time,** at most 15 in a row. The digest went with a later tick, and the mass end took
-  0.366 s. With the longest copy of the state seen in these runs (0.168 s) in place of that tick's 0.064 it would be 0.47 s.
+  0.366 s. With the longest copy of the state in r9 to r12 (0.168 s) in place of that tick's 0.064 it would be 0.47 s;
+  r18 below has less to spare.
 - **The pause makes the node catch up:** the ticks it missed run one after another, so the backlog of 16 to 20
   ticks was gone in two seconds. Without a pause it is one such tick a second, as in r6 and r7.
 - **The freed table filled again in about 20 s, and mostly with the drivers' new signals.** The next section
-  has the same without them.
+  has the same without them, and the fix.
 
 Builds: r9 `b51c6f23b654`, r10 `e3199b7cab32`, r11 `5a37c2d90f3b`, r12 `69d7fce8dc39`. Host as before; nothing else
 ran in the VM. r12 kept its files in memory (`/dev/shm`), the VM's disk being full: the tick never waits for the
-disk, but the state's writer was done sooner than it would be. r12's `counters.csv` is missing, a fault of the sampler
-corrected since.
+disk, but the state's writer was done sooner than it would be. r13 to r18 did too. r12's `counters.csv` is missing, a fault of the sampler
+corrected since. r13's build is `bc3594024716`, r12's code; r14, the mass end with the first change below, took 0.399 s.
 
-## A freed table does not take in what waits for it (r13, open)
+## A freed table takes in what waits for it (r13 to r18, 2026-12-20)
 
 In r13 both drivers fill both tables and then say nothing more; every claim lasts 300 s.
 
 ```
-sudo env CLAIM_TTL=300 docs/measurements/2026-12-04-mesh-share-and-reasons/run-mesh.sh target/release/orchestrator OUT 340 16 still still
+sudo env CLAIM_TTL=300 docs/measurements/2026-12-04-mesh-share-and-reasons/run-mesh.sh target/release/orchestrator OUT 340 16 still still   # r13, r16, r17
+python3 docs/measurements/2026-12-15-mass-end-paced/room.py                                                                                # the second table
 ```
 
-| B, seconds into the run | 300 | 320 | 340 | 360 | 372 | 376 | 380 | 384 |
+| B in r13, seconds into the run | 300 | 320 | 340 | 360 | 372 | 376 | 380 | 384 |
 |---|---|---|---|---|---|---|---|---|
 | blocks in force, of 65 536 | 65 536 | 32 650 | 21 427 | 22 754 | **0** | **0** | **0** | **0** |
 | targets waiting for room | 147 456 | 142 654 | 115 696 | 72 617 | 52 693 | 36 309 | 19 925 | 11 095 |
 | of them at most this many ended, their turn not come (the backlog) | 0 | 48 510 | 51 060 | 44 285 | 17 597 | 9 214 | 830 | 0 |
 
-From 300 s on the claims end in the order they came. The room they leave is given to a waiting target only when the
-tick retries it, 256 a second (`MAX_RETRIES_PER_TICK`), a bound meant for a map that refuses, and those that have waited longest
+From 300 s on the claims end in the order they came. The room they leave was given to a waiting target only when the
+tick retried it, 256 a second (`MAX_RETRIES_PER_TICK`), a bound meant for a map that refuses, and those that have waited longest
 are the next to end. So from 370 to 390 s B enforced nothing while 39 095, falling to 1 095, of its targets were live and
-waiting and the table was empty; A, likewise, was down to 10 373 blocks
-at 380 s with 8 726 waiting. Not fixed here: it changes what a tick does, so the mass end has to be measured again with
-it. r13's build is `bc3594024716` (r12's code), its files in memory.
+waiting and the table was empty.
+
+Two changes:
+- **The bound counts refusals.** A tick goes on as long as the kernel takes the entries, up to 4 096 of them
+  (`MAX_TICK_SETTLES`), and stops at 256 that fail. A retried removal waits while the tick's own removals fill the room for
+  outcomes.
+- **A place in the retry queue whose claims have ended is not a try.** r16 had the first change only: A's table was full for
+  50 s and then stood half empty for 20 s, with up to 34 403 live targets waiting behind about 90 000 such places.
+
+| seconds with room for 1 000 or more live targets that waited | A | B | at worst |
+|---|---|---|---|
+| r13, before | 86 | 88 | 49 881 targets (B) |
+| r16, the first change | 35 | 5 | 34 403 (A) |
+| **r17, both** | **2** | **0** | 1 115 (A) |
+
+No tick of these runs took more than 0.225 s. The mass end of r12 with the changes (r18): 0.439 s, 65 558 blocks ended, and the
+table full again 1.7 s after, not 19 s. S7 holds, with less to spare than the number says: that tick's copy of the state took
+0.094 s, and the longest of the run 0.196 s. Together they would have made 0.54 s.
+
+## A full share, until room frees (r15, 2026-12-20)
+
+Serves `e4207c0d9ff4`: a peer's claims that were refused for want of room count in its digest until room frees. Codex's
+challenge of its closing `7c223b5b026b` asked for the second half in a mesh: room freed, the difference seen, the refused
+claims taken in, and agreement again. As r13, but only each driver's first 40 000 claims last 300 s; the others 900 s.
+
+```
+sudo env CLAIM_TTL=300 CLAIM_TTL_FIRST=40000 docs/measurements/2026-12-04-mesh-share-and-reasons/run-mesh.sh target/release/orchestrator OUT 500 16 still still
+```
+
+A node now also counts the digests that match its view (`interdict_mesh_digest_matches_total`). Counts since the start, from `r15/counters.csv`:
+
+| A's view of B | 105 s | 297 s | 302 s | 322 s | 585 s |
+|---|---|---|---|---|---|
+| B's digests that differed | 2 | 2 | 3 | 4 | 4 |
+| B's digests that matched | 0 | **12** | 12 | 12 | **28** |
+| whole tables B sent | 4 | 4 | 4 | 6 | 6 |
+| claims of B taken in | 126 899 | 126 899 | 132 195 | **196 608** | 196 608 |
+
+- **Full, at rest:** from 105 s to 297 s both tables were full, A having refused tens of thousands of B's claims. All 12 of B's
+  digests matched A's view, and all 12 of A's matched B's; no whole table was sent.
+- **Room frees at 300 s:** the next digest differs, A asks, and B's whole table brings in the claims refused before. Nothing had been
+  signalled for 200 s, so each of the 69 709 taken in after 297 s had been refused. They make 196 608, every claim B ever held.
+- **Agreement again:** the 16 digests after 322 s all match, and no whole table is sent. At B, 32 333 of A's refused claims came in
+  until A's share was full again (65 536), and its next 16 matched too.
+
+The second difference, at 322 s, came while the first claims were still ending and the table was still coming in. r15's
+build is `8d83a8f8346b`, r16's too (the first change only); r17 and r18 `2e33c58e51e4`.
 
 ## Not covered
 
@@ -176,5 +225,5 @@ it. r13's build is `bc3594024716` (r12's code), its files in memory.
 
 ## Files
 
-`rN-gauges.csv`, r13 without state summaries, r9 to r12 with `rN/pause-marks.json` and `rN/pause-after.csv`, and per run what earlier measurements keep (`final-metrics.txt`, `state-summary.json`,
+`rN-gauges.csv`, r13 and r15 to r17 without state summaries, r9 to r12, r14 and r18 with `rN/pause-marks.json` and `rN/pause-after.csv`, and per run what earlier measurements keep (`final-metrics.txt`, `state-summary.json`,
 `driven/`, `sampled/`, `counters.csv`). The profiles, node logs, event logs and state files were not kept.
