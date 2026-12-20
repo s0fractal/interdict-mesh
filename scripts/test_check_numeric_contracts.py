@@ -208,6 +208,41 @@ class NumericContractsCheckerTest(unittest.TestCase):
             problems, _ = CNC.check_repository(self._minimal_repo(common_rust="pub const CAP: usize = 64;\n" + text + "\n"))
             self.assertEqual(problems, [], text)
 
+    def test_code_from_a_file_it_does_not_read_is_a_problem(self):
+        for text in ('#[path = "../../x.rs"]\nmod x;', 'include!("../../x.rs");', '#[cfg_attr(unix, path = "x.rs")]\nmod x;'):
+            problems, _ = CNC.check_repository(self._minimal_repo(common_rust="pub const CAP: usize = 64;\n" + text))
+            self.assertEqual(len(problems), 1, (text, problems))
+            self.assertIn("common/src/lib.rs:2: code from a file named here", problems[0])
+        for text in ('#[cfg(test)]\n#[path = "x.rs"]\nmod x;', 'const _: &[u8] = include_bytes!("x");', "// #[path] is not used"):
+            self.assertEqual(CNC.check_repository(self._minimal_repo(common_rust="pub const CAP: usize = 64;\n" + text))[0], [], text)
+
+    def test_what_only_tests_build_ends_where_it_ends(self):
+        """Codex on 02e4ec011195: a test-only field was skipped together with the field after it, and with that one's bound."""
+        cap, bound = "pub const CAP: usize = 64;\n", "{ const HID: usize = 9; HID }"
+        shipped = (
+            "pub struct P {\n #[cfg(test)]\n pub t: u8,\n pub s: [u8; %s],\n}" % bound,
+            "pub struct P {\n #[cfg(test)]\n #[allow(dead_code)]\n pub(crate) t: HashMap<u8, u8>,\n pub s: [u8; %s],\n}" % bound,
+            "pub struct P(#[cfg(test)] u8, [u8; %s]);" % bound,
+            "enum E { #[cfg(test)] A, B([u8; %s]) }" % bound,
+            "enum E { #[cfg(test)] A { x: u8 }, B([u8; %s]) }" % bound,
+            "fn f(#[cfg(test)] a: u8, b: [u8; %s]) {}" % bound,
+            "fn f(x: u8) -> usize { match x { #[cfg(test)] 1 => 2, _ => %s } }" % bound,
+            "fn f(x: u8) -> usize { match x { #[cfg(test)] 1 => { 2 } _ => %s } }" % bound,
+            "fn f() { g(#[cfg(test)] a < b, %s) }" % bound,
+            "fn f() -> P { P { #[cfg(test)] t: 1, s: [0; %s] } }" % bound,
+            "#[cfg(test)]\nuse a::{b, c};\nconst HID: usize = 9;",
+            "fn f() { #[cfg(test)] let a = 1; const HID: usize = 9; }",
+        )
+        for text in shipped:
+            problems, _ = CNC.check_repository(self._minimal_repo(common_rust=cap + text + "\n"))
+            self.assertEqual([p.split(":")[1] for p in problems if p.startswith("uncovered")], ["HID"], (text, problems))
+        for text in ("#[cfg(test)]\nfn f<A, B>(a: A, b: B) -> usize %s" % bound, "#[cfg(test)]\nimpl P<A, B> for C { const HID: usize = 9; }",
+                     "#[cfg(test)]\npub(crate) const HID: [u8; 2] = [1, 2];", "#[cfg(test)]\npub struct P<A, B> { a: [u8; %s], b: B }" % bound,
+                     "pub struct P {\n #[cfg(test)]\n pub t: [u8; %s],\n}" % bound, "#[cfg(kani)]\nmod h { const HID: usize = 9; }",
+                     "fn f() { #[cfg(test)] let a: M<A, B> = %s; }" % bound):
+            problems, _ = CNC.check_repository(self._minimal_repo(common_rust=cap + text + "\n"))
+            self.assertEqual(problems, [], text)
+
     def test_a_flag_or_a_setting_is_of_one_declaration(self):
         flag = "struct {} {{\n    #[arg(long, default_value_t = {})]\n    cap: usize,\n}}\n"
         kw = dict(nc_extra='    flag!("NC-F", args.cap);\n', json_extra=[{"id": "NC-F"}])
