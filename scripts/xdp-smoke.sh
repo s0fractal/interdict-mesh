@@ -498,7 +498,7 @@ op() {
     curl -s -X POST -H "Authorization: Bearer $OP_TOKEN" -H 'Content-Type: application/json' -d "$2" "http://127.0.0.1:3900$1"
 }
 for _ in $(seq 1 30); do
-    curl -s -H "Authorization: Bearer $OP_TOKEN" http://127.0.0.1:3900/api/data | grep -q '"id":1' && break
+    grep -q '"id":1' <<<"$(curl -s -H "Authorization: Bearer $OP_TOKEN" http://127.0.0.1:3900/api/data)" && break
     sleep 0.3
 done
 check "operator sees the node via its heartbeat" bash -c "curl -s -H 'Authorization: Bearer $OP_TOKEN' http://127.0.0.1:3900/api/data | grep -q '\"id\":1'"
@@ -516,7 +516,7 @@ kill "$OPERATOR_PID" 2>/dev/null || true; wait "$OPERATOR_PID" 2>/dev/null || tr
 INTERDICT_OPERATOR_TOKEN=$OP_TOKEN INTERDICT_OPERATOR_BIND=127.0.0.1:3900 "$OPERATOR_BIN" >"$WORK/operator2.log" 2>&1 &
 OPERATOR_PID=$!
 for _ in $(seq 1 40); do
-    curl -s -H "Authorization: Bearer $OP_TOKEN" http://127.0.0.1:3900/api/data | grep -q "$DIRECT_BAN" && break
+    grep -q "$DIRECT_BAN" <<<"$(curl -s -H "Authorization: Bearer $OP_TOKEN" http://127.0.0.1:3900/api/data)" && break
     sleep 0.3
 done
 check "a restarted dashboard shows a ban it never made (read from the node)" \
@@ -981,7 +981,7 @@ start_gobgp_pair() {
         # BGP can establish before the upstream's independent gRPC API is ready.
         # The RIB assertions below require both APIs, not just the node's peer state.
         if gobgp -p 50052 neighbor >/dev/null 2>&1 && \
-            gobgp -p 50051 neighbor 2>/dev/null | grep -q Establ; then
+            grep -q Establ <<<"$(gobgp -p 50051 neighbor 2>/dev/null)"; then
             return 0
         fi
         sleep 0.5
@@ -1037,7 +1037,7 @@ if [ ${#FLOWSPEC_ARGS[@]} -gt 0 ]; then
     sleep 1.2
     check "Flowspec: upstream receives a discard rule for the dynamic block" flowspec_rule present "$ALLOWED_IP/32"
     check "Flowspec: upstream receives a discard rule for the static block" flowspec_rule present "$BLOCKED_IP/32"
-    if ! gobgp -p 50052 global rib -a ipv4-flowspec | grep -q "source: $BLOCKED_IP/32"; then
+    if ! grep -q "source: $BLOCKED_IP/32" <<<"$(gobgp -p 50052 global rib -a ipv4-flowspec)"; then
         echo "--- Flowspec diagnostics: node gobgpd neighbors / RIB, upstream RIB, logs"
         gobgp -p 50051 neighbor || true
         gobgp -p 50051 global rib -a ipv4-flowspec || true

@@ -57,10 +57,10 @@ up() { systemctl is-active --quiet interdictd && [ -n "$(value interdict_build_i
 # A startup failure belongs to this service invocation; an older journal entry is not
 # evidence. Drain the producer so grep's early exit cannot turn a match into SIGPIPE failure.
 restore_failure_in_current_journal() {
-    local invocation
+    local invocation journal
     invocation=$(systemctl show interdictd -p InvocationID --value) || return 1
     [[ "$invocation" =~ ^[0-9a-f]{32}$ ]] || return 1
-    journalctl --no-pager -n 100 "_SYSTEMD_INVOCATION_ID=$invocation" | grep 'Restore failed' >/dev/null
+    journal=$(journalctl --no-pager -n 100 "_SYSTEMD_INVOCATION_ID=$invocation") && grep -q 'Restore failed' <<<"$journal"
 }
 
 # Ownership preflight, before any change and before the cleanup trap is armed: a refusal must
@@ -83,7 +83,7 @@ else
     [ -e "$STATE" ] && refuse="$STATE exists"
     [ -z "$refuse" ] && [ -e "$UNIT" ] && refuse="$UNIT exists"
     [ -z "$refuse" ] && ip link show "$IF" >/dev/null 2>&1 && refuse="interface $IF exists"
-    [ -z "$refuse" ] && ip netns list 2>/dev/null | grep -qw "^$NS" && refuse="network namespace $NS exists"
+    [ -z "$refuse" ] && grep -qw "^$NS" <<<"$(ip netns list 2>/dev/null)" && refuse="network namespace $NS exists"
     if [ -n "$refuse" ]; then
         echo "FAIL  $refuse and was not made by this rehearsal: needs a fresh host; nothing changed"
         exit 1
@@ -145,17 +145,17 @@ if ! grep -q '^mldsa65:' <<<"$out"; then
     grep -q '^mldsa65:' <<<"$out" && pass "§2 after the first start the key prints" || fail "§2 the key does not print even after the first start"
 fi
 [ "$(stat -c %a /var/lib/interdict/node.key)" = 600 ] && pass "§2 the key file is 0600" || fail "§2 key file mode $(stat -c %a /var/lib/interdict/node.key)"
-metric interdict_build_info | grep -q "build=\"$( /usr/local/bin/interdictd --version | sed 's/.*build \(.*\))/\1/')\"" \
+grep -q "build=\"$( /usr/local/bin/interdictd --version | sed 's/.*build \(.*\))/\1/')\"" <<<"$(metric interdict_build_info)" \
     && pass "§3 build: $(metric interdict_build_info | grep -o 'build="[^"]*"')" || fail "§3 interdict_build_info: $(metric interdict_build_info)"
 if health=$(node_health); then
     pass "§3 all four required node health metrics are 1"
 else
     fail "§3 node health unverified or unhealthy: $health"
 fi
-ip -d link show "$IF" | grep -q 'prog/xdp' && pass "§3 prog/xdp on $IF" || fail "§3 no XDP program on $IF"
+grep -q 'prog/xdp' <<<"$(ip -d link show "$IF")" && pass "§3 prog/xdp on $IF" || fail "§3 no XDP program on $IF"
 [ "$(value interdict_p2p_active_peers)" = 0 ] && pass "§3 peers: 0 (a single node)" || fail "§3 peers $(value interdict_p2p_active_peers)"
-ctl LIST_BANS | grep -q '^OK 0' && pass "§3 ctl LIST_BANS: $(ctl LIST_BANS | head -1)" || fail "§3 ctl LIST_BANS: $(ctl LIST_BANS | head -1)"
-sudo interdict-mon --verify /var/lib/interdict/audit.log | grep -q '^OK' && pass "§3 the audit chain verifies" || fail "§3 audit: $(sudo interdict-mon --verify /var/lib/interdict/audit.log)"
+grep -q '^OK 0' <<<"$(ctl LIST_BANS)" && pass "§3 ctl LIST_BANS: $(ctl LIST_BANS | head -1)" || fail "§3 ctl LIST_BANS: $(ctl LIST_BANS | head -1)"
+verified=$(sudo interdict-mon --verify /var/lib/interdict/audit.log) && grep -q '^OK' <<<"$verified" && pass "§3 the audit chain verifies" || fail "§3 audit: $(sudo interdict-mon --verify /var/lib/interdict/audit.log)"
 [ "$(value interdict_protected_refresh_ok)" = 1 ] && pass "§3 protected addresses are read" || fail "§3 protected refresh $(value interdict_protected_refresh_ok)"
 
 step "§5.1 a wrong block"
@@ -164,7 +164,7 @@ printf 'SIGNAL:rehearsal|%s|-|a wrong detection\n' "$SUSPECT" | sudo nc -U -q1 /
 wait_until 5 bash -c "! ip netns exec $NS ping -c 1 -W 1 -I $SUSPECT $HOST_IP >/dev/null 2>&1" \
     && pass "§5.1 a detector's signal blocks $SUSPECT" || fail "§5.1 the signal did not block $SUSPECT"
 reachable "$REMOTE_IP" && pass "§5.1 other traffic still passes" || fail "§5.1 $REMOTE_IP is cut too"
-ctl "UNBAN_IP:$SUSPECT" | grep -q '^OK unbanned' && pass "§5.1 ctl \"UNBAN_IP:$SUSPECT\": $(ctl LIST_BANS | head -1 | cut -c1-40)" || fail "§5.1 UNBAN_IP did not answer OK"
+grep -q '^OK unbanned' <<<"$(ctl "UNBAN_IP:$SUSPECT")" && pass "§5.1 ctl \"UNBAN_IP:$SUSPECT\": $(ctl LIST_BANS | head -1 | cut -c1-40)" || fail "§5.1 UNBAN_IP did not answer OK"
 wait_until 5 reachable "$SUSPECT" && pass "§5.1 $SUSPECT passes again" || fail "§5.1 $SUSPECT still blocked after the unban"
 wait_until 5 bash -c "sudo interdict-mon --dump /var/lib/interdict/audit.log | grep -q 'BLOCK_OUTCOME|IP:$SUSPECT|Dropped:'" \
     && pass "§5.1 the audit says what the lifted block did: $(sudo interdict-mon --dump /var/lib/interdict/audit.log | grep -o "BLOCK_OUTCOME|IP:$SUSPECT|Dropped:[0-9]*|Seconds:[0-9]*" | tail -1)" \
@@ -180,11 +180,11 @@ sudo systemctl start interdictd
 wait_until 20 up || fail "§5.4 the service does not start with a damaged state file"
 wait_until 5 restore_failure_in_current_journal && pass "§5.4 the current invocation journal reports Restore failed" || fail "§5.4 no current invocation Restore failed in the journal"
 [ "$(value interdict_state_restore_ok)" = 0 ] && pass "§5.4 interdict_state_restore_ok 0" || fail "§5.4 interdict_state_restore_ok $(value interdict_state_restore_ok)"
-ls /var/lib/interdict/ | grep -q 'blocks.json.corrupt' && pass "§5.4 the bytes are kept ($(ls /var/lib/interdict/ | grep corrupt | head -1))" || fail "§5.4 no .corrupt copy kept"
+grep -q 'blocks.json.corrupt' <<<"$(ls /var/lib/interdict/)" && pass "§5.4 the bytes are kept ($(ls /var/lib/interdict/ | grep corrupt | head -1))" || fail "§5.4 no .corrupt copy kept"
 ans=$(ctl ACCEPT_STATE_LOSS)
 [ "$ans" = "OK state loss accepted" ] && pass "§5.4 ctl ACCEPT_STATE_LOSS: $ans" || fail "§5.4 ACCEPT_STATE_LOSS answered: $ans"
 reachable "$SUSPECT" && pass "§5.4 as documented, the ban in the lost state is gone ($SUSPECT passes)" || fail "§5.4 $SUSPECT blocked although its ban was lost"
-ctl "BAN_IP:$SUSPECT" | grep -q '^OK banned' && pass "§5.4 the operator restores the ban by hand" || fail "§5.4 BAN_IP failed"
+grep -q '^OK banned' <<<"$(ctl "BAN_IP:$SUSPECT")" && pass "§5.4 the operator restores the ban by hand" || fail "§5.4 BAN_IP failed"
 
 step "§7 upgrade and rollback"
 old=$(value interdict_build_info >/dev/null; metric interdict_build_info | grep -o 'build="[^"]*"')
@@ -202,7 +202,7 @@ wait_until 20 up || fail "§7 the rolled-back service does not start"
 
 step "§8 emergency removal of the filter"
 sudo systemctl stop interdictd
-! ip -d link show "$IF" | grep -q 'prog/xdp' && pass "§8 systemctl stop: prog/xdp is gone from $IF" || fail "§8 XDP still attached after stop"
+link=$(ip -d link show "$IF") && ! grep -q 'prog/xdp' <<<"$link" && pass "§8 systemctl stop: prog/xdp is gone from $IF" || fail "§8 XDP still attached after stop"
 reachable "$SUSPECT" && pass "§8 traffic runs without the filter" || fail "§8 $SUSPECT still blocked with the service stopped"
 sudo systemctl start interdictd
 wait_until 20 up && ! reachable "$SUSPECT" && pass "§8 the operator ban is back after the next start" || fail "§8 the ban did not come back"

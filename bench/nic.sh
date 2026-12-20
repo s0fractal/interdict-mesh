@@ -63,7 +63,7 @@ dut)
         --p2p-bind 127.0.0.1:0 --metrics-bind 127.0.0.1:9469 >"$W/node.log" 2>&1 &
     P=$!
     sleep 3
-    ip -d link show "$IFC" | grep -q 'prog/xdp' || { echo "FAIL no XDP on $IFC:"; tail -5 "$W/node.log"; exit 1; }
+    grep -q 'prog/xdp' <<<"$(ip -d link show "$IFC")" || { echo "FAIL no XDP on $IFC:"; tail -5 "$W/node.log"; exit 1; }
     grep -o 'XDP program successfully.*' "$W/node.log"
     prev=0; read -r t0 s0 b0 < <(cpu_sample)
     while sleep 1; do
@@ -92,7 +92,7 @@ local)
     P=$!
     for _ in $(seq 1 50); do ip netns exec dut curl -s 127.0.0.1:9469/metrics >/dev/null 2>&1 && break; sleep 0.2; done
     # A node that did not start measures nothing: refuse to print a table of zeros.
-    ip netns exec dut ip -d link show nicd0 | grep -q 'prog/xdp' \
+    grep -q 'prog/xdp' <<<"$(ip netns exec dut ip -d link show nicd0)" \
         || { echo "FAIL the node is not running with XDP on nicd0:"; tail -5 "$W/node.log"; exit 1; }
     dropped() { ip netns exec dut curl -s 127.0.0.1:9469/metrics | awk '$1 == "interdict_xdp_dropped_packets_total{reason=\"blocklist\"}" {s += $2} END {print s + 0}'; }
     DMAC=$(ip netns exec dut cat /sys/class/net/nicd0/address)

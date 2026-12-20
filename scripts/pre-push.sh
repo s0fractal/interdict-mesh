@@ -24,6 +24,6 @@ step "owner pins"
 python3 -I scripts/witness-pin.py check --every-pin
 step "gate and contract regressions"
 for t in test_witness_pin test_task_inputs test_check_retired test_gate_provenance; do
-    python3 "scripts/$t.py" 2>&1 | tail -1 | grep -qx OK || { echo "FAIL scripts/$t.py"; exit 1; }
+    { said=$(python3 "scripts/$t.py" 2>&1) && [ "${said##*$'\n'}" = OK ]; } || { echo "FAIL scripts/$t.py"; exit 1; }
 done
 echo "ok   pre-push checks passed"
