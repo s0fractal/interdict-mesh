@@ -2923,15 +2923,20 @@ impl<B: Blocklist> BlockTable<B> {
         // to take in what waits for it: at 256 a tick whatever came of them, a node whose table had
         // emptied enforced nothing while thousands of its live claims waited (run r13 of
         // 2026-12-15-mass-end-paced). Past that many, a removal waits for room for its outcome.
-        let mut failed = 0usize;
-        for tried in 0..self.retry.len().min(MAX_TICK_SETTLES) {
-            if failed >= MAX_RETRIES_PER_TICK {
-                break;
-            }
+        let (mut tried, mut failed, mut left) = (0usize, 0usize, self.retry.len());
+        while left > 0 && tried < MAX_TICK_SETTLES && failed < MAX_RETRIES_PER_TICK {
+            left -= 1;
             let Some(net) = self.retry.pop_front() else {
                 break;
             };
-            if tried >= MAX_RETRIES_PER_TICK
+            // Settled since it was queued (its claims ended): no work, and not counted. 90 000 such
+            // in a row took every try of 22 ticks while live claims waited behind them (run r16).
+            if !self.pending.contains(&net) {
+                self.queued.remove(&net);
+                continue;
+            }
+            tried += 1;
+            if tried > MAX_RETRIES_PER_TICK
                 && lifted.len() >= MAX_OUTCOMES
                 && self.applied.contains(&net)
             {
@@ -2939,10 +2944,8 @@ impl<B: Blocklist> BlockTable<B> {
                 continue;
             }
             self.queued.remove(&net);
-            if self.pending.contains(&net) {
-                lifted.extend(self.settle(vec![net], now_ms));
-                failed += usize::from(self.pending.contains(&net));
-            }
+            lifted.extend(self.settle(vec![net], now_ms));
+            failed += usize::from(self.pending.contains(&net));
         }
         self.withdraw_offers(now_ms);
         lifted
@@ -6285,6 +6288,36 @@ mod tests {
         t.tick(T0 + 62 * S);
         t.tick(T0 + 63 * S);
         assert_eq!((lives(&t), t.pending()), (FULL, 0));
+    }
+
+    /// Waiting claims that ended are settled by the mass-expiry pacer and leave their places in the
+    /// retry queue: those places take none of a tick's tries from the live claims behind them.
+    #[test]
+    fn places_of_ended_claims_in_the_retry_queue_do_not_hold_up_the_live_ones() {
+        const FULL: usize = MAX_TICK_SETTLES;
+        let mut t = table(1, FULL);
+        let at = |i: usize| format!("10.{}.{}.{}", i >> 16, (i >> 8) & 255, i & 255);
+        // In force; then waiting, in this order: live, three ticks' worth that end early, live.
+        let live = |i: usize| (FULL..FULL + 1024).contains(&i) || i >= FULL + 1024 + 3 * FULL;
+        let all = 5 * FULL;
+        for i in 0..all {
+            let ttl = match i {
+                _ if i < FULL => 60,
+                _ if live(i) => 600,
+                _ => 30,
+            };
+            let _ = signal(&mut t, "ids", &format!("e{i}"), &at(i), T0, Some(ttl));
+        }
+        assert_eq!((t.active(), t.pending()), (FULL, 4 * FULL));
+        for s in 31..34 {
+            t.tick(T0 + s * S); // the map is full: 256 live ones fail, and the ended are settled
+        }
+        assert_eq!((t.active(), t.pending()), (FULL, FULL));
+        t.tick(T0 + 61 * S);
+        let lives = (0..all)
+            .filter(|i| live(*i) && t.is_blocked(ip(&at(*i))))
+            .count();
+        assert_eq!((lives, t.pending()), (FULL, 0));
     }
 
     #[test]
