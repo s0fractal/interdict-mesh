@@ -916,7 +916,8 @@
           "refs": [
             "ADR-0013",
             "a_failing_target_does_not_starve_the_others_and_retries_are_bounded",
-            "room_freed_in_a_full_table_goes_to_the_claims_that_wait_for_it"
+            "room_freed_in_a_full_table_goes_to_the_claims_that_wait_for_it",
+            "places_of_ended_claims_in_the_retry_queue_do_not_hold_up_the_live_ones"
           ]
         },
         {
@@ -925,10 +926,12 @@
           "scope": "touched targets settled per tick by the mass-expiry pacer",
           "source": "compile-time constant",
           "promises": "tens of thousands of claims expiring together spread kernel map updates across ticks within S7; the expiries of one tick fit the outcomes kept until collected (MAX_OUTCOMES)",
-          "not": "that all expired kernel entries are removed in one single tick under mass expiry, or that no outcome is lost when retries (NC-RETRIES-PER-TICK) or lifts fall in the same tick: the oldest are then dropped and counted",
+          "not": "that all expired kernel entries are removed in one single tick under mass expiry, or that no outcome is lost when lifts fall in the same tick: the oldest are then dropped and counted",
           "refs": [
             "mass_expiry_spreads_kernel_deletes_across_ticks_within_budget",
-            "urgent_operator_lift_bypasses_mass_expiry_backlog"
+            "urgent_operator_lift_bypasses_mass_expiry_backlog",
+            "a_tick_takes_in_at_most_its_budget_of_waiting_claims",
+            "retried_removals_wait_for_room_for_their_outcomes"
           ]
         },
         {

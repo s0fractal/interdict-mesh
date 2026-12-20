@@ -2922,7 +2922,7 @@ impl<B: Blocklist> BlockTable<B> {
         // Retries, each once, in queue order, until MAX_RETRIES_PER_TICK fail. A freed map goes on
         // to take in what waits for it: at 256 a tick whatever came of them, a node whose table had
         // emptied enforced nothing while thousands of its live claims waited (run r13 of
-        // 2026-12-15-mass-end-paced). Past that many, a removal waits for room for its outcome.
+        // 2026-12-15-mass-end-paced). A removal waits for room for its outcome.
         let (mut tried, mut failed, mut left) = (0usize, 0usize, self.retry.len());
         while left > 0 && tried < MAX_TICK_SETTLES && failed < MAX_RETRIES_PER_TICK {
             left -= 1;
@@ -2936,10 +2936,7 @@ impl<B: Blocklist> BlockTable<B> {
                 continue;
             }
             tried += 1;
-            if tried > MAX_RETRIES_PER_TICK
-                && lifted.len() >= MAX_OUTCOMES
-                && self.applied.contains(&net)
-            {
+            if lifted.len() >= MAX_OUTCOMES && self.applied.contains(&net) {
                 self.retry.push_back(net); // a removal, with no room for its outcome this tick
                 continue;
             }
@@ -6288,6 +6285,47 @@ mod tests {
         t.tick(T0 + 62 * S);
         t.tick(T0 + 63 * S);
         assert_eq!((lives(&t), t.pending()), (FULL, 0));
+    }
+
+    /// However much room there is, one tick tries at most MAX_TICK_SETTLES of those that wait.
+    #[test]
+    fn a_tick_takes_in_at_most_its_budget_of_waiting_claims() {
+        let mut t = table(1, 0);
+        for i in 0..MAX_TICK_SETTLES + 10 {
+            let at = format!("10.0.{}.{}", i >> 8, i & 255);
+            let _ = signal(&mut t, "ids", &at, &at, T0, Some(600));
+        }
+        assert_eq!((t.active(), t.pending()), (0, MAX_TICK_SETTLES + 10));
+        t.lists.capacity = 2 * MAX_TICK_SETTLES;
+        t.tick(T0 + S);
+        assert_eq!((t.active(), t.pending()), (MAX_TICK_SETTLES, 10));
+        t.tick(T0 + 2 * S);
+        assert_eq!(t.pending(), 0);
+    }
+
+    /// Removals that failed and can now succeed wait while the tick's own removals fill the room
+    /// for outcomes: what each block did is kept.
+    #[test]
+    fn retried_removals_wait_for_room_for_their_outcomes() {
+        let mut t = table(1, 2 * MAX_TICK_SETTLES);
+        for i in 0..2 * MAX_TICK_SETTLES {
+            let at = format!("10.0.{}.{}", i >> 8, i & 255);
+            let ttl = if i < MAX_TICK_SETTLES { 60 } else { 70 };
+            signal(&mut t, "ids", &at, &at, T0, Some(ttl)).unwrap();
+        }
+        t.lists.fail_delete = true;
+        t.tick(T0 + 61 * S);
+        assert_eq!(t.pending(), MAX_TICK_SETTLES, "none could be removed");
+        t.lists.fail_delete = false;
+        t.tick(T0 + 71 * S);
+        let (kept, lost) = t.take_outcomes();
+        assert_eq!(
+            (kept.len(), lost, t.active()),
+            (MAX_OUTCOMES, 0, MAX_TICK_SETTLES)
+        );
+        t.tick(T0 + 72 * S);
+        let (kept, lost) = t.take_outcomes();
+        assert_eq!((kept.len(), lost, t.active()), (MAX_OUTCOMES, 0, 0));
     }
 
     /// Waiting claims that ended are settled by the mass-expiry pacer and leave their places in the
