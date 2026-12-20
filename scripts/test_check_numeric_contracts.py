@@ -54,7 +54,7 @@ class NumericContractsCheckerTest(unittest.TestCase):
         }))
         ex = exemptions if exemptions is not None else [
             {"path": "orchestrator/src/main.rs", "const": "INTERNAL",
-             "value": "7", "category": "internal-heuristic", "reason": "local test fixture"}
+             "value": "7", "category": "internal-heuristic", "past": "nothing", "reason": "local test fixture"}
         ]
         (r / "docs/numeric-contract-exemptions.json").write_text(json.dumps({
             "format": CNC.EXEMPTIONS_FORMAT,
@@ -178,8 +178,8 @@ class NumericContractsCheckerTest(unittest.TestCase):
         rust = ("/// Tries for 3 s.\nconst BUDGET: Duration = Duration::from_secs(3);\nstruct Args {\n    #[arg(long, default_value = \"5\")]\n"
                 "    poll_secs: u64,\n}\nfn run() {\n    wait(\n        30, 5);\n    hold(30);\n}\n"
                 "#[cfg(test)]\nmod tests {\n    fn t() {\n        hold(30);\n    }\n}\n")
-        budget = {"path": "orchestrator/src/main.rs", "const": "BUDGET", "value": "Duration::from_secs(3)", "category": "adapter-local", "reason": "r"}
-        internal = {"path": "orchestrator/src/main.rs", "const": "INTERNAL", "value": "7", "category": "internal-heuristic", "reason": "r"}
+        budget = {"path": "orchestrator/src/main.rs", "const": "BUDGET", "value": "Duration::from_secs(3)", "category": "adapter-local", "past": "nothing", "reason": "r"}
+        internal = {"path": "orchestrator/src/main.rs", "const": "INTERNAL", "value": "7", "category": "internal-heuristic", "past": "nothing", "reason": "r"}
         rest = {"path": "orchestrator/src/main.rs", "fn": "run", "value": "30, 5", "category": "time-unit", "reason": "r"}
         quotes = {"NC-HOOK": "const BUDGET: Duration = Duration::from_secs(3);", "NC-POLL": 'default_value = "5")] poll_secs: u64', "NC-HOLD": "hold(30)"}
 
@@ -310,9 +310,9 @@ class NumericContractsCheckerTest(unittest.TestCase):
     def test_overlap_between_contract_and_exemption_fails(self):
         r = self._minimal_repo(exemptions=[
             {"path": "common/src/lib.rs", "const": "CAP",
-             "value": "64", "category": "internal-heuristic", "reason": "duplicate"},
+             "value": "64", "category": "internal-heuristic", "past": "nothing", "reason": "duplicate"},
             {"path": "orchestrator/src/main.rs", "const": "INTERNAL",
-             "value": "7", "category": "internal-heuristic", "reason": "ok"},
+             "value": "7", "category": "internal-heuristic", "past": "nothing", "reason": "ok"},
         ])
         problems, _ = CNC.check_repository(r)
         self.assertTrue(any("both contracted" in p and "CAP" in p for p in problems), problems)
@@ -320,7 +320,7 @@ class NumericContractsCheckerTest(unittest.TestCase):
     def test_an_exempted_number_changed_in_the_code_alone_fails(self):
         """PROTECTED_REFRESH, 2 s, was exempted: 3600 in its place passed (Codex on 6c0128cccdac)."""
         wait = {"path": "orchestrator/src/main.rs", "const": "WAIT", "value": "Duration::from_secs(2)",
-                "category": "internal-heuristic", "reason": "r"}
+                "category": "internal-heuristic", "past": "nothing", "reason": "r"}
         def problems(rust, *more):
             return CNC.check_repository(self._minimal_repo(
                 extra_rust=self.ARGS.replace("#[arg(long)]\n    peer", "#[arg(skip)]\n    peer") + rust,
@@ -457,6 +457,41 @@ class NumericContractsCheckerTest(unittest.TestCase):
         r = self._minimal_repo(extra_rust="impl Log {\n    const QUEUE: usize = 5;\n}\n",
                                nc_extra='    nc!("NC-Q", super::Log::QUEUE);\n', json_extra=[{"id": "NC-Q"}])
         self.assertEqual(CNC.check_repository(r)[0], [])
+
+    def test_an_exempted_bound_says_what_lies_past_it(self):
+        """The fifth challenge of G5: 64 KiB past which a reading fails was exempted as a diagnostic excerpt."""
+        def asked(name: str, category: str, **more) -> bool:
+            r = self._minimal_repo(f"const {name}: usize = 64;\n", exemptions=[
+                {"path": "orchestrator/src/main.rs", "const": "INTERNAL", "value": "7", "category": "derived",
+                 "contract": "NC-CAP", "reason": "r"},
+                {"path": "orchestrator/src/main.rs", "const": name, "value": "64", "category": category, "reason": "r", **more}])
+            problems, _ = CNC.check_repository(r)
+            self.assertEqual([p for p in problems if "`past`" not in p], [], problems)
+            return bool(problems)
+
+        self.assertTrue(asked("MAX_BYTES", "adapter-local"))
+        self.assertTrue(asked("PAUSE", "internal-heuristic"))
+        self.assertTrue(asked("PAUSE", "cli-display", past="refused"))
+        self.assertTrue(asked("MAX_BYTES", "protocol-format"))
+        self.assertTrue(asked("READ_TIMEOUT", "identifier"))
+        self.assertFalse(asked("MAX_BYTES", "adapter-local", past="later"))
+        self.assertFalse(asked("MAXIMAL", "protocol-format"))
+        self.assertFalse(asked("MAX_PAYLOAD", "bit-layout"))
+
+    def test_a_copy_or_a_derived_constant_names_its_contract(self):
+        def problems(value: str, category: str, contract: str | None) -> str:
+            r = self._minimal_repo(f"const OTHER: usize = {value};\n", exemptions=[
+                {"path": "orchestrator/src/main.rs", "const": "INTERNAL", "value": "7", "category": "cli-display",
+                 "past": "shown", "reason": "r"},
+                {"path": "orchestrator/src/main.rs", "const": "OTHER", "value": value, "category": category,
+                 "contract": contract, "reason": "r"}])
+            return "\n".join(CNC.check_repository(r)[0])
+
+        self.assertEqual(problems("64", "mirror", "NC-CAP"), "")
+        self.assertIn("is not the number of 'NC-CAP'", problems("65", "mirror", "NC-CAP"))
+        self.assertIn("is not the number of 'NC-GONE'", problems("64", "mirror", "NC-GONE"))
+        self.assertEqual(problems("65", "derived", "NC-CAP"), "")
+        self.assertIn("a derived number names the contract", problems("65", "derived", None))
 
     def test_stale_empty_reason_bad_category_duplicate_and_unsorted_exemption_fail(self):
         r = self._minimal_repo(exemptions=[

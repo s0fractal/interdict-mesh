@@ -2221,6 +2221,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_telemetry_line_is_read_to_its_bound_and_a_silent_writer_is_let_go() {
+        let line = |id: u8, bytes: usize| {
+            let head = format!("HEARTBEAT:ID={id}|NAME=n{id}|EP=");
+            let fill = bytes - head.len() - "|MODE=NORMAL\n".len();
+            format!("{head}{}|MODE=NORMAL\n", "x".repeat(fill))
+        };
+        let bound = TELEMETRY_MAX_LINE as usize;
+        for (bytes, read) in [(bound, true), (bound + 1, false)] {
+            let st = state();
+            let (mut writer, reader) = UnixStream::pair().unwrap();
+            let text = line(1, bytes) + &line(2, 100);
+            let (_, sent) = tokio::join!(read_telemetry(&st, me(), reader), async {
+                let sent = writer.write_all(text.as_bytes()).await;
+                drop(writer);
+                sent
+            });
+            let _ = sent; // a closed connection may refuse the rest
+            assert_eq!(st.nodes.read().await.len(), if read { 2 } else { 0 });
+        }
+        let st = state();
+        let (writer, reader) = UnixStream::pair().unwrap();
+        tokio::time::pause(); // nothing is written from here on, so the clock runs to the wait's end
+        let begun = tokio::time::Instant::now();
+        read_telemetry(&st, me(), reader).await;
+        assert_eq!(begun.elapsed(), TELEMETRY_IDLE);
+        drop(writer);
+    }
+
+    #[tokio::test]
     async fn commands_reach_the_node_socket_and_its_reply_decides_the_outcome() {
         let dir = std::env::temp_dir().join(format!("sokol-op-{}", rand::random::<u64>()));
         std::fs::create_dir_all(&dir).unwrap();

@@ -35,6 +35,7 @@ NOT_MODE_SCRIPTS = frozenset({"scripts/check-numeric-contracts.py", "scripts/fit
 _MODE_FORMATS_RE = re.compile(r"shadow-verdict@|interdict-source-modes/|interdict-shadow-verdicts/")
 MIRROR = "mirror"  # a second copy of a contracted number, which must be equal to it; `contract` names it
 OPERATOR = "operator-input"  # a number a person gives by hand-written parsing; `contracts` names what it promises
+DERIVED = "derived"  # made of a contracted number, which `contract` names
 OVERRIDE = "per-peer-override"  # a setting of a bound another entry contracts, which `contract` names
 
 VALID_CATEGORIES = frozenset({
@@ -50,9 +51,38 @@ VALID_CATEGORIES = frozenset({
     "runtime-state",
     "record-field",
     MIRROR,
+    DERIVED,
     OPERATOR,
     OVERRIDE,
 })
+
+# What lies past an exempted number that could be a bound. A number past which something is refused, closed, lost or
+# marked has no word here: five challenges of goal G5 in a row found one such among the exemptions.
+PAST = {"nothing", "shown", "later", "format"}
+_JUDGED = frozenset({"cli-display", "adapter-local", "internal-heuristic"})
+_BOUND_RE = re.compile(r"(?:^|_)(?:MAX|MIN|LIMIT|TIMEOUT|BUDGET|DEADLINE|CAP|CAPACITY)(?:_|$)")
+
+
+def _check_past(entries: object, field: str, known: set[str], values: dict[str, str], problems: list[str]) -> None:
+    """An exempted constant that could be a bound says what lies past it; a copy equals what it copies."""
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        where, cat, cid = f"exemption {entry.get('path')}:{entry.get(field)}", entry.get("category"), entry.get("contract")
+        if cat == MIRROR:
+            mine, theirs = product(entry.get("value")), product(values.get(str(cid)))
+            if mine is None or mine != theirs:
+                problems.append(f"{where}: {entry.get('value')!r} is not the number of {cid!r}, {values.get(str(cid))!r}")
+            continue
+        if cat == DERIVED:
+            if cid not in known:
+                problems.append(f"{where}: a derived number names the contract of what it is made of, not {cid!r}")
+            continue
+        bound = cat in _JUDGED or (cat not in ("bit-layout", "time-unit") and _BOUND_RE.search(str(entry.get(field))))
+        if bound and entry.get("past") not in PAST:
+            problems.append(f"{where}: `past` says what lies past it, one of {sorted(PAST)}; if something is refused, closed, "
+                            f"lost or marked there, it needs a contract")
+
 
 # what only tests build: cfg(test) or cfg(all(test, ...)), never any(test, ...) or not(test)
 _CFG_ATTR_RE = re.compile(r"#\[[ \t]*cfg[ \t]*\(([^()]*|[ \t]*all[ \t]*\([^()]*\)[ \t]*)\)[ \t]*\]")
@@ -605,12 +635,6 @@ def _check_scripts(ex_doc: dict, entries: list[tuple[str, str, str]], numbers: D
         _sole(numbers, (rel, name), f"script! {cid}", problems)
         values[cid] = numbers.get((rel, name), "")
     exempted = _validate_exemptions(ex_doc, "script_exemptions", "name", numbers, contracted, problems)
-    for entry in ex_doc.get("script_exemptions") or []:
-        if isinstance(entry, dict) and entry.get("category") == MIRROR:
-            mine, theirs = product(entry.get("value")), product(values.get(entry.get("contract")))
-            if mine is None or mine != theirs:
-                problems.append(f"exemption {entry.get('path')}:{entry.get('name')}: {entry.get('value')!r} is not the "
-                                f"number of {entry.get('contract')!r}, {values.get(entry.get('contract'))!r}")
     for rel, name in sorted(set(numbers) - set(contracted) - exempted):
         problems.append(f"uncovered number {rel}:{name}: add script!(...) to {CONTRACTS_TEST_REL} + {CONTRACTS_JSON_REL}, "
                         f"or record a script exemption in {EXEMPTIONS_JSON_REL}")
@@ -926,7 +950,10 @@ def check_repository(root: pathlib.Path) -> tuple[list[str], str]:
             problems.append(f"exemption {entry.get('path')}:{entry.get('setting')}: no contract {entry.get('contract')!r} of the bound it sets")
 
     script_numbers, script_readings = discover_script_numbers(root, problems)
-    _check_scripts(ex_doc, script_entries, script_numbers, {cid: all_consts[key] for key, cid in contracted.items()}, problems)
+    values = {cid: all_consts[key] for key, cid in contracted.items()}
+    _check_scripts(ex_doc, script_entries, script_numbers, values, problems)
+    for listing, field in (("exemptions", "const"), ("script_exemptions", "name")):
+        _check_past(ex_doc.get(listing), field, known | set(values), values, problems)
     readings = discover_readings(root, test_files)
     readings.update(script_readings)
     listed = _validate_exemptions(ex_doc, "readings", "fn", readings, {}, problems)

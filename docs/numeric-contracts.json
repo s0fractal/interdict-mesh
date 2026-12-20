@@ -75,6 +75,21 @@
           ]
         },
         {
+          "id": "NC-KEY-KEPT-ASIDE",
+          "unit": "names",
+          "scope": "old key files kept when a node's key changes to ML-DSA-65 (.dilithium3.retired, …)",
+          "source": "written in the code",
+          "promises": "the old key is kept under the first free name; with all taken the change is refused and the old file stays",
+          "not": "that the old key is of use to the node again",
+          "quotes": {
+            "file": "orchestrator/src/p2p.rs",
+            "code": "..1000)"
+          },
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
           "id": "NC-MESH-CONNECTIONS",
           "unit": "connections",
           "scope": "the node, all inbound mesh connections, authenticated or not",
@@ -181,6 +196,17 @@
           "not": "the size of a payload, which the envelope, signature and framing reduce (see NC-SNAPSHOT-PAYLOAD)",
           "refs": [
             "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-PAYLOAD-KEYS",
+          "unit": "keys",
+          "scope": "the top level of one signed mesh message",
+          "source": "compile-time constant",
+          "promises": "a message with more is refused as malformed",
+          "not": "a bound on keys deeper in it, which NC-MAX-FRAME alone bounds",
+          "refs": [
+            "a_signed_payload_has_one_meaning"
           ]
         },
         {
@@ -490,6 +516,126 @@
           "not": "that every ban is named: past this the total in the reply is larger than its list",
           "refs": [
             "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-CTL-REPLY-BYTES",
+          "unit": "bytes",
+          "scope": "one answer of a node to the operator's view, its newline with it",
+          "source": "compile-time constant",
+          "promises": "an answer of exactly this length is read; with one byte more the outcome is UNKNOWN, as the node may have done what it was asked",
+          "not": "that a command of unknown outcome was not carried out",
+          "quotes": {
+            "file": "orchestrator/src/bin/interdict-ctl.rs",
+            "code": "const CONTROL_REPLY_BYTES: u64 = 256 * 1024;"
+          },
+          "refs": [
+            "control_outcomes_require_an_exact_bounded_complete_reply"
+          ]
+        },
+        {
+          "id": "NC-CTL-TIMEOUT",
+          "unit": "s",
+          "scope": "one command of the operator's view to a node, from the connection to the answer",
+          "source": "compile-time constant",
+          "promises": "past it the view stops waiting: the outcome is UNKNOWN once the command was being written, and NOT SENT before",
+          "not": "that a command of unknown outcome was not carried out",
+          "quotes": {
+            "file": "orchestrator/src/bin/interdict-ctl.rs",
+            "code": "const CONTROL_TIMEOUT: Duration = Duration::from_secs(3);"
+          },
+          "refs": [
+            "a_written_command_timeout_is_unknown_and_has_a_fixed_deadline"
+          ]
+        },
+        {
+          "id": "NC-CTL-BANS-STALE",
+          "unit": "s",
+          "scope": "the operator's view: a node's list of bans since it was last read",
+          "source": "compile-time constant",
+          "promises": "an older list is shown as STALE, whatever the node's heartbeat says",
+          "not": "that a list younger than this is the node's present one",
+          "quotes": {
+            "file": "orchestrator/src/bin/interdict-ctl.rs",
+            "code": "const BANS_STALE_AFTER: Duration = Duration::from_secs(15);"
+          },
+          "refs": [
+            "ban_readback_age_is_independent_of_heartbeat_and_wall_time"
+          ]
+        },
+        {
+          "id": "NC-CTL-NODE-STALE",
+          "unit": "s",
+          "scope": "the operator's view: a node since its last heartbeat",
+          "source": "compile-time constant",
+          "promises": "a node silent for longer is shown as STALE and its kernel program as not loaded",
+          "not": "that the node has stopped: its blocks stand without the view",
+          "quotes": {
+            "file": "orchestrator/src/bin/interdict-ctl.rs",
+            "code": "const NODE_STALE_AFTER: Duration = Duration::from_secs(15);"
+          },
+          "refs": [
+            "a_silent_node_is_shown_stale"
+          ]
+        },
+        {
+          "id": "NC-CTL-NODE-FORGET",
+          "unit": "s",
+          "scope": "the operator's view: a node since its last heartbeat",
+          "source": "compile-time constant",
+          "promises": "a node silent for this long leaves the view until it is heard again",
+          "not": "that its blocks have ended",
+          "quotes": {
+            "file": "orchestrator/src/bin/interdict-ctl.rs",
+            "code": "const NODE_FORGET_AFTER: Duration = Duration::from_secs(3600);"
+          },
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-CTL-TELEMETRY-CONNECTIONS",
+          "unit": "connections",
+          "scope": "telemetry of nodes and traps to the operator's view, open at once",
+          "source": "compile-time constant",
+          "promises": "one more is closed at once and the log says so",
+          "not": "that each node finds room: one uid may hold them all",
+          "quotes": {
+            "file": "orchestrator/src/bin/interdict-ctl.rs",
+            "code": "const TELEMETRY_MAX_CONNS: usize = 32;"
+          },
+          "refs": [
+            "ADR-0013"
+          ]
+        },
+        {
+          "id": "NC-CTL-TELEMETRY-LINE",
+          "unit": "bytes",
+          "scope": "one line of telemetry to the operator's view, its newline with it",
+          "source": "compile-time constant",
+          "promises": "a longer line is not taken and its connection is closed",
+          "not": "that the lines behind it on that connection are read",
+          "quotes": {
+            "file": "orchestrator/src/bin/interdict-ctl.rs",
+            "code": "const TELEMETRY_MAX_LINE: u64 = 8192;"
+          },
+          "refs": [
+            "a_telemetry_line_is_read_to_its_bound_and_a_silent_writer_is_let_go"
+          ]
+        },
+        {
+          "id": "NC-CTL-TELEMETRY-IDLE",
+          "unit": "s",
+          "scope": "one telemetry connection to the operator's view, for each line",
+          "source": "compile-time constant",
+          "promises": "a connection that ends no line for this long is closed, so it cannot hold its place",
+          "not": "that a line begun before is kept",
+          "quotes": {
+            "file": "orchestrator/src/bin/interdict-ctl.rs",
+            "code": "const TELEMETRY_IDLE: Duration = Duration::from_secs(10);"
+          },
+          "refs": [
+            "a_telemetry_line_is_read_to_its_bound_and_a_silent_writer_is_let_go"
           ]
         },
         {
@@ -1186,6 +1332,76 @@
           ]
         },
         {
+          "id": "NC-STATE-TARGET-BYTES",
+          "unit": "bytes",
+          "scope": "one blocked address or prefix in the state file",
+          "source": "compile-time constant",
+          "promises": "with a longer one the whole file is refused: the node runs without its earlier decisions and lifts and is DEGRADED until ACCEPT_STATE_LOSS",
+          "not": "that a name under it is accepted: what it says is checked after it",
+          "refs": [
+            "oversized_state_fields_are_refused_in_each_table"
+          ]
+        },
+        {
+          "id": "NC-STATE-ID-BYTES",
+          "unit": "bytes",
+          "scope": "one claim's id in the state file",
+          "source": "compile-time constant",
+          "promises": "with a longer one the whole file is refused: the node runs without its earlier decisions and lifts and is DEGRADED until ACCEPT_STATE_LOSS",
+          "not": "that a name under it is accepted: what it says is checked after it",
+          "refs": [
+            "oversized_state_fields_are_refused_in_each_table"
+          ]
+        },
+        {
+          "id": "NC-STATE-EVENT-BYTES",
+          "unit": "bytes",
+          "scope": "one event's name in the state file",
+          "source": "compile-time constant",
+          "promises": "with a longer one the whole file is refused: the node runs without its earlier decisions and lifts and is DEGRADED until ACCEPT_STATE_LOSS",
+          "not": "that a name under it is accepted: what it says is checked after it",
+          "refs": [
+            "oversized_state_fields_are_refused_in_each_table"
+          ]
+        },
+        {
+          "id": "NC-STATE-SOURCE-BYTES",
+          "unit": "bytes",
+          "scope": "one source's name in the state file",
+          "source": "compile-time constant",
+          "promises": "with a longer one the whole file is refused: the node runs without its earlier decisions and lifts and is DEGRADED until ACCEPT_STATE_LOSS",
+          "not": "that a name under it is accepted: what it says is checked after it",
+          "refs": [
+            "reason_sources_are_read_within_their_bounds"
+          ]
+        },
+        {
+          "id": "NC-STATE-NUMBER-BYTES",
+          "unit": "bytes",
+          "scope": "one number or word without quotes in the state file",
+          "source": "compile-time constant",
+          "promises": "with a longer one the whole file is refused: the node runs without its earlier decisions and lifts and is DEGRADED until ACCEPT_STATE_LOSS",
+          "not": "that a name under it is accepted: what it says is checked after it",
+          "refs": [
+            "wire_string_and_atom_bounds_apply_before_serde_allocates"
+          ]
+        },
+        {
+          "id": "NC-STATE-KEPT-ASIDE",
+          "unit": "names",
+          "scope": "damaged state files kept beside the state file (.corrupt, .corrupt.1, …)",
+          "source": "written in the code",
+          "promises": "a state file that cannot be read is kept under the first free name, and none kept before is replaced",
+          "not": "that it is kept when all are taken: the log then says \"not kept\", and the next save replaces it",
+          "quotes": {
+            "file": "orchestrator/src/state_store.rs",
+            "code": "..1000)"
+          },
+          "refs": [
+            "restore_tells_fresh_corrupt_and_unreadable_apart"
+          ]
+        },
+        {
           "id": "NC-DURABLE-WAIT",
           "unit": "s",
           "scope": "one operator decision, its state write",
@@ -1291,6 +1507,23 @@
           "not": "a period of time or a copy elsewhere: what was deleted can no longer be read or replayed here. Nothing is deleted while rotation is off",
           "refs": [
             "rotation_keeps_one_chain_across_segments"
+          ]
+        },
+        {
+          "id": "NC-AUDIT-LOCK-WAIT",
+          "unit": "ms",
+          "scope": "opening the audit log while its lock is held",
+          "source": "compile-time constant",
+          "promises": "a lock still held then is another writer's: the log is not opened, a start ends there, and a reopen after a failed write is tried again",
+          "not": "that the holder is named, or that a lock released later is waited for",
+          "quotes": {
+            "file": "common/src/audit_log.rs",
+            "code": "const LOCK_SETTLE: Duration = Duration::from_millis(100);"
+          },
+          "refs": [
+            "ADR-0004",
+            "a_second_writer_is_refused_while_the_first_holds_the_log",
+            "a_lock_released_while_other_threads_spawn_is_taken_again"
           ]
         },
         {
@@ -1547,6 +1780,32 @@
           "not": "that a larger RIB is read",
           "refs": [
             "ADR-0020"
+          ]
+        },
+        {
+          "id": "NC-FLOWSPEC-COMMAND-BYTES",
+          "unit": "bytes",
+          "scope": "stdout of one gobgp call that adds or withdraws a rule",
+          "source": "compile-time constant",
+          "promises": "an answer of exactly this length is taken; one byte more fails the call, which is killed, and the next reading of both RIB families says whether the rule stands",
+          "not": "that a failed call changed nothing: it is not undone",
+          "refs": [
+            "ADR-0020",
+            "both_command_pipes_can_fill_their_exact_budgets_without_deadlock",
+            "excessive_command_stdout_is_refused_not_an_accepted_write"
+          ]
+        },
+        {
+          "id": "NC-FLOWSPEC-STDERR-BYTES",
+          "unit": "bytes",
+          "scope": "stderr of one gobgp call, a reading of the RIB too",
+          "source": "compile-time constant",
+          "promises": "one byte more fails the call even when gobgp succeeds; a reading that fails so leaves readback unavailable, and no write is planned from it",
+          "not": "that what gobgp wrote there is shown whole, or that a failed write changed nothing",
+          "refs": [
+            "ADR-0020",
+            "both_command_pipes_can_fill_their_exact_budgets_without_deadlock",
+            "a_reading_with_a_byte_too_many_on_stderr_is_unavailable"
           ]
         },
         {
@@ -2158,6 +2417,105 @@
           "source": "constant of the script",
           "promises": "a run attests on at most this many, and the next run takes the rest",
           "not": "when the next run is: until it, a source with an unreplayed challenge keeps its mode",
+          "refs": [
+            "ADR-0038"
+          ]
+        },
+        {
+          "id": "NC-BRIDGE-MONITOR",
+          "unit": "s",
+          "scope": "one reading of the audit log by monitor for the bridge",
+          "source": "constant of the script",
+          "promises": "a longer one is stopped and the run files nothing; NC-VERDICT-GAP says what an old verdict comes to",
+          "not": "that a log of any size is read in time",
+          "refs": [
+            "ADR-0036"
+          ]
+        },
+        {
+          "id": "NC-BRIDGE-OUTPUT",
+          "unit": "bytes",
+          "scope": "what monitor prints for one run of the bridge",
+          "source": "constant of the script",
+          "promises": "with more the run files nothing",
+          "not": "a bound on memory: it is measured once monitor has ended",
+          "refs": [
+            "ADR-0036"
+          ]
+        },
+        {
+          "id": "NC-COMPILER-ANSWER",
+          "unit": "s",
+          "scope": "each wait of the mode compiler on the node's control socket",
+          "source": "constant of the script",
+          "promises": "past it the run fails, with the table already written",
+          "not": "that the node did not take the table: a later reload or start reads it",
+          "refs": [
+            "ADR-0037"
+          ]
+        },
+        {
+          "id": "NC-COMPILER-REPLY",
+          "unit": "bytes",
+          "scope": "the node's answer to the mode compiler, its newline with it",
+          "source": "constant of the script",
+          "promises": "a longer answer fails the run, with the table already written",
+          "not": "that the node did not take the table",
+          "refs": [
+            "ADR-0037"
+          ]
+        },
+        {
+          "id": "NC-COMPILER-TURN",
+          "unit": "s",
+          "scope": "a run of the mode compiler that waits for another",
+          "source": "constant of the script",
+          "promises": "past it the run fails and writes nothing",
+          "not": "that the run it waited for ends",
+          "refs": [
+            "ADR-0037"
+          ]
+        },
+        {
+          "id": "NC-CHALLENGE-MONITOR",
+          "unit": "s",
+          "scope": "one reading of the audit log by monitor for a challenge or a replay",
+          "source": "constant of the script",
+          "promises": "a longer one is stopped and the run files nothing",
+          "not": "that a log of any size is read in time",
+          "refs": [
+            "ADR-0038"
+          ]
+        },
+        {
+          "id": "NC-CHALLENGE-DUMP",
+          "unit": "bytes",
+          "scope": "the dump of the active audit log for a challenge or a replay",
+          "source": "constant of the script",
+          "promises": "with more the run files nothing",
+          "not": "a bound on memory: it is measured once monitor has ended",
+          "refs": [
+            "ADR-0038"
+          ]
+        },
+        {
+          "id": "NC-CHALLENGE-GOOD",
+          "unit": "networks",
+          "scope": "--good of one command",
+          "source": "constant of the script",
+          "promises": "a command with more is refused",
+          "not": "that the networks are good: the operator says so",
+          "refs": [
+            "ADR-0038"
+          ]
+        },
+        {
+          "id": "NC-CHALLENGE-RECORDS",
+          "unit": "records",
+          "scope": "one challenge of a source",
+          "source": "constant of the script",
+          "promises": "a run cites no more, and a replay does not attest on a challenge that cites more",
+          "not": "that every record there is is cited: the next run cites the rest",
           "refs": [
             "ADR-0038"
           ]

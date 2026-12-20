@@ -360,6 +360,21 @@ fn constants() -> Vec<(&'static str, &'static str, Value)> {
         nc!("NC-TICK-SETTLES", crate::block_table::MAX_TICK_SETTLES),
         nc!("NC-MESH-FLOORS", crate::block_table::MAX_MESH_FLOORS),
         nc!("NC-STATE-FILE-BYTES", crate::state_input::MAX_STATE_BYTES),
+        nc!(
+            "NC-STATE-TARGET-BYTES",
+            crate::state_input::MAX_TARGET_BYTES
+        ),
+        nc!("NC-STATE-ID-BYTES", crate::state_input::MAX_ID_BYTES),
+        nc!("NC-STATE-EVENT-BYTES", crate::state_input::MAX_EVENT_BYTES),
+        nc!(
+            "NC-STATE-SOURCE-BYTES",
+            crate::state_input::MAX_SOURCE_BYTES
+        ),
+        nc!(
+            "NC-STATE-NUMBER-BYTES",
+            crate::state_input::MAX_JSON_ATOM_BYTES
+        ),
+        nc!("NC-PAYLOAD-KEYS", common::canonical::MAX_KEYS),
         nc!("NC-DURABLE-WAIT", crate::state_store::DURABLE_WAIT),
         nc!("NC-STALE-AFTER", crate::state_store::STALE_AFTER),
         nc!("NC-COPY-SPACING", crate::state_store::COPY_SPACING),
@@ -379,6 +394,14 @@ fn constants() -> Vec<(&'static str, &'static str, Value)> {
         ),
         nc!("NC-FLOWSPEC-CALL-TIMEOUT", crate::flowspec::CALL_TIMEOUT),
         nc!("NC-FLOWSPEC-RIB-BYTES", crate::flowspec::MAX_RIB_BYTES),
+        nc!(
+            "NC-FLOWSPEC-COMMAND-BYTES",
+            crate::flowspec::MAX_COMMAND_OUTPUT_BYTES
+        ),
+        nc!(
+            "NC-FLOWSPEC-STDERR-BYTES",
+            crate::flowspec::MAX_DIAGNOSTIC_BYTES
+        ),
         nc!("NC-FLOWSPEC-SHUTDOWN", crate::flowspec::SHUTDOWN_BUDGET),
         nc!("NC-SOURCE-MODES", crate::block_table::MAX_SOURCE_NAMES),
         nc!("NC-SOURCE-MODES-FILE", crate::source_modes::MAX_FILE_BYTES),
@@ -404,6 +427,51 @@ fn constants() -> Vec<(&'static str, &'static str, Value)> {
             common::shadow::ShadowPolicy,
             max_regret_num,
             "--shadow-gate NUM/DEN"
+        ),
+        script!(
+            "NC-BRIDGE-MONITOR",
+            "scripts/shadow-bridge.py",
+            "MONITOR_SECONDS"
+        ),
+        script!(
+            "NC-BRIDGE-OUTPUT",
+            "scripts/shadow-bridge.py",
+            "MAX_OUTPUT_BYTES"
+        ),
+        script!(
+            "NC-COMPILER-ANSWER",
+            "scripts/mode-compiler.py",
+            "CONTROL_SECONDS"
+        ),
+        script!(
+            "NC-COMPILER-REPLY",
+            "scripts/mode-compiler.py",
+            "MAX_REPLY_BYTES"
+        ),
+        script!(
+            "NC-COMPILER-TURN",
+            "scripts/mode-compiler.py",
+            "LOCK_SECONDS"
+        ),
+        script!(
+            "NC-CHALLENGE-MONITOR",
+            "scripts/source-challenge.py",
+            "MONITOR_SECONDS"
+        ),
+        script!(
+            "NC-CHALLENGE-DUMP",
+            "scripts/source-challenge.py",
+            "MAX_DUMP_BYTES"
+        ),
+        script!(
+            "NC-CHALLENGE-GOOD",
+            "scripts/source-challenge.py",
+            "MAX_GOOD"
+        ),
+        script!(
+            "NC-CHALLENGE-RECORDS",
+            "scripts/source-challenge.py",
+            "MAX_RECORDS"
         ),
         script!(
             "NC-VERDICT-RENEWAL",

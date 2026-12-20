@@ -997,6 +997,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_reading_with_a_byte_too_many_on_stderr_is_unavailable() {
+        let reading = |bytes: usize| GobgpCli {
+            bin: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                format!("printf '{{}}'; head -c {bytes} /dev/zero >&2"),
+            ],
+            community: (64512, 1),
+        };
+        let rib = reading(MAX_DIAGNOSTIC_BYTES).observed().await.unwrap();
+        assert!(rib.owned.is_empty());
+        let why = reading(MAX_DIAGNOSTIC_BYTES + 1).observed().await;
+        assert!(why.is_err_and(|e| e.contains("stderr exceeds")));
+    }
+
+    #[tokio::test]
     async fn excessive_command_stderr_is_a_bounded_diagnostic() {
         let cli = GobgpCli {
             bin: "/bin/sh".into(),
