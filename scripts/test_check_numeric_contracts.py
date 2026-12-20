@@ -173,6 +173,38 @@ class NumericContractsCheckerTest(unittest.TestCase):
         self.assertEqual(len(found), 1, found)
         self.assertIn("exempted flag orchestrator/src/main.rs:--quorum", found[0])
 
+    def test_a_contract_is_of_one_declaration(self):
+        """Codex on 391cdf5c9d14: a bound took the contract of another constant of its name in the same file."""
+        cap = "pub const CAP: usize = 64;\n"
+        for more in ("pub mod probe { pub const CAP: usize = 128; }", "struct A; impl A { pub const CAP: usize = 128; }",
+                     "fn f() -> usize { const CAP: usize = 128; CAP }", "pub mod probe { pub static CAP: u64 = 64; }",
+                     "pub mod probe {\n  pub const\n  CAP: Duration = Duration::from_secs(9);\n}"):
+            for text in (cap + more, more + "\n" + cap):
+                problems, _ = CNC.check_repository(self._minimal_repo(common_rust=text))
+                self.assertEqual(len(problems), 1, (text, problems))
+                self.assertIn("nc! NC-CAP: common/src/lib.rs declares CAP more than once", problems[0])
+        # the contract's own constant built for tests alone, and the bound of its name the one that ships
+        problems, _ = CNC.check_repository(self._minimal_repo(
+            common_rust="#[cfg(test)]\npub const CAP: usize = 64;\npub mod probe { pub const CAP: usize = 128; }\n"))
+        self.assertIn("more than once", " ".join(problems))
+        # a name of its own is asked for as any other
+        problems, _ = CNC.check_repository(self._minimal_repo(common_rust=cap + "pub mod probe { pub const PROBE_CAP: usize = 128; }"))
+        self.assertEqual([p.split(":")[0] for p in problems], ["uncovered bound constant common/src/lib.rs"])
+
+    def test_a_flag_or_a_setting_is_of_one_declaration(self):
+        flag = "struct {} {{\n    #[arg(long, default_value_t = {})]\n    cap: usize,\n}}\n"
+        kw = dict(nc_extra='    flag!("NC-F", args.cap);\n', json_extra=[{"id": "NC-F"}])
+        self.assertEqual(CNC.check_repository(self._minimal_repo(flag.format("Args", 1), **kw))[0], [])
+        problems, _ = CNC.check_repository(self._minimal_repo(flag.format("Args", 1) + flag.format("Sub", 9), **kw))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("declares --cap more than once", problems[0])
+        one = "#[derive(Deserialize)]\nstruct Peer { ttl: u64 }\n"
+        ex = [{"path": "orchestrator/src/main.rs", "setting": "Peer.ttl", "category": "internal-heuristic", "reason": "fixture"}]
+        self.assertEqual(CNC.check_repository(self._minimal_repo(one, setting_exemptions=ex))[0], [])
+        problems, _ = CNC.check_repository(self._minimal_repo(one + "mod b {\n" + one + "}\n", setting_exemptions=ex))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("a second Peer.ttl in this file", problems[0])
+
     def test_a_contract_may_name_a_constant_of_a_type(self):
         r = self._minimal_repo(extra_rust="impl Log {\n    const QUEUE: usize = 5;\n}\n",
                                nc_extra='    nc!("NC-Q", super::Log::QUEUE);\n', json_extra=[{"id": "NC-Q"}])
