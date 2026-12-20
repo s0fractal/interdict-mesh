@@ -43,12 +43,16 @@ VALID_CATEGORIES = frozenset({
 
 _CFG_ATTR_RE = re.compile(r"#\[[ \t]*cfg[ \t]*\(([^)]*)\)[ \t]*\]")
 _CFG_TOKEN_RE = re.compile(r"\b(?:test|kani)\b")
+_ITEM_START_RE = re.compile(r"\s*(?:pub\b\s*(?:\([^)]*\)\s*)?)?(?:(?:fn|struct|enum|impl|mod|use|const|static|type|trait|extern|unsafe|async|"
+                            r"let)\b|union\s+\w|macro_rules\s*!)")
 _ITEM_RE = re.compile(r"\b(?:const|static)\s+(?:mut\s+)?(?:r#)?([A-Za-z]\w*|_\w+)\s*:(?!:)")  # `const _` names nothing
 _MACRO_ITEM_RE = re.compile(r"\b(?:const|static)\s+(?:mut\s+)?\$")
 # Every other use of the two words: `*const T`, `&'static`, a function, a block, a closure, `const _: T`. Whatever is none of
 # these and not read by the two patterns above is a problem, so that no form of a declaration is passed over in silence.
 _NO_NAME_RE = re.compile(r"(?:(?<=\*)const|(?<=')static)\b|\b(?:const|static)\b(?=\s*(?:\{|\|\||\||_\s*:|(?:(?:async|unsafe|move|safe)\b\s*)*"
                          r"(?:extern\b\s*(?:\"[^\"]*\"\s*)?)?(?:fn\b|\|)))")
+# Code from a file this check does not read.
+_ELSEWHERE_RE = re.compile(r"\binclude\s*!|#\s*\[[^\]]*\bpath\s*=")
 _WORD_RE = re.compile(r"\b(?:const|static)\b")
 _TEXT_RE = re.compile(r"\(\)|str|\[str(?:;.*)?\]", re.DOTALL)
 _NUMERIC_TYPE_RE = re.compile(r"\b(?:[ui](?:8|16|32|64|128|size)|f32|f64|NonZero\w*|Duration)\b")
@@ -197,17 +201,24 @@ def _skip_attr_brackets(code: str, j: int) -> int:
 
 
 def _skip_cfg_item(code: str, j: int) -> int:
+    """The end of what begins at `j`: an item or a `let` at its `;` or its block's `}`; anything else (a field, a variant, an
+    argument, an arm) at its comma too. A comma between `<` and `>` ends it as well, since `<` may be a comparison: what is
+    left over is then scanned as if it shipped, which can ask for too much and never for too little."""
     depth = 0
     in_item = False
     n = len(code)
+    body = j
+    while attr := re.match(r"\s*#(?=\[)", code[body:]):
+        body = _skip_attr_brackets(code, body + attr.end())
+    enders = ";" if _ITEM_START_RE.match(code, body) else ";,"
     while j < n:
         ch = code[j]
         if depth == 0 and not in_item and code[j:j + 2] == "#[":
             j = _skip_attr_brackets(code, j)
             continue
         change = (ch in "([{") - (ch in ")]}")
-        if depth == 0 and (change < 0 or ch == ";"):
-            return j + (ch == ";")   # a closer here ends what holds it: a field, an argument or an arm without a comma
+        if depth == 0 and (change < 0 or ch in enders):
+            return j + (ch in enders)   # a closer here ends what holds it: a field, an argument or an arm without a comma
         depth += change
         in_item = in_item or (ch == "{" and depth == 1)
         j += 1
@@ -320,6 +331,9 @@ def discover_constants(root: pathlib.Path, problems: list[str]) -> tuple[Declare
         for m in _MACRO_ITEM_RE.finditer(built):
             problems.append(f"{rel}:{code.count(chr(10), 0, m.start()) + 1}: a macro that names constants; write them out, "
                             "so that each is contracted or exempted")
+        for m in _ELSEWHERE_RE.finditer(built):
+            problems.append(f"{rel}:{code.count(chr(10), 0, m.start()) + 1}: code from a file named here, which this check would "
+                            "not read; give it a module of its own name")
         read = {m.start() for p in (_ITEM_RE, _MACRO_ITEM_RE, _NO_NAME_RE) for m in p.finditer(built)}
         for m in _WORD_RE.finditer(built):
             if m.start() not in read:

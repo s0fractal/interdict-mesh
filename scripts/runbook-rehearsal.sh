@@ -213,10 +213,12 @@ bundle_out=$(sudo CONTROL=/run/interdict/control.sock PEERS=/etc/interdict/peers
 bundle=$(ls -t /tmp/interdict-support-*.tar.gz 2>/dev/null | head -1)
 if [ -n "$bundle" ]; then
     [ "$(stat -c %a "$bundle")" = 600 ] && pass "support bundle $bundle (0600)" || fail "support bundle mode $(stat -c %a "$bundle")"
-    key_hex=$(sudo od -An -tx1 /var/lib/interdict/node.key | tr -d " \n" | cut -c1-32)
-    tmp=$(mktemp -d); tar -xzf "$bundle" -C "$tmp"
-    if grep -rq "$key_hex" "$tmp" || grep -rqaF "$(sudo head -c 16 /var/lib/interdict/node.key)" "$tmp"; then fail "the bundle contains key bytes"; else pass "the bundle holds no key bytes"; fi
-    rm -rf "$tmp"
+    held=0; where=$(sudo python3 "$REPO/scripts/holds-key.py" <"$bundle" 2>&1) || held=$?
+    case $held in
+        0) pass "the bundle holds no key bytes" ;;
+        1) fail "the bundle contains key bytes: $where" ;;
+        *) fail "the bundle was not searched for key bytes: $where" ;;
+    esac
 else
     fail "no support bundle: $(echo "$bundle_out" | tail -2)"
 fi
