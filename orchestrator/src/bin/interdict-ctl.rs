@@ -2245,7 +2245,8 @@ mod tests {
         tokio::time::pause(); // nothing is written from here on, so the clock runs to the wait's end
         let begun = tokio::time::Instant::now();
         read_telemetry(&st, me(), reader).await;
-        assert_eq!(begun.elapsed(), TELEMETRY_IDLE);
+        let waited = begun.elapsed(); // a timer of tokio ends at the next whole millisecond
+        assert!(waited >= TELEMETRY_IDLE && waited < TELEMETRY_IDLE + Duration::from_millis(2));
         drop(writer);
     }
 
