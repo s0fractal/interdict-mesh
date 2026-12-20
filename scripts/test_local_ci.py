@@ -13,6 +13,7 @@ import io
 import os
 from pathlib import Path
 import platform
+import re
 import shlex
 import shutil
 import subprocess
@@ -203,6 +204,48 @@ jobs:
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('zstd', result.stdout + result.stderr)
         self.assertFalse(self.calls.exists(), 'nothing is downloaded that cannot be unpacked')
+
+
+class SearchesUnderPipefail(unittest.TestCase):
+    """`cmd | grep -q X` under pipefail: grep leaves at the first match, cmd dies of SIGPIPE, and the pipe fails although X is
+    there. bench/mesh.sh did not see a panic in a long log, and the rehearsal's `! ip … | grep -q` could pass with XDP on."""
+
+    # grep with q, l, L or m in its options, or its output thrown away (GNU grep then leaves early too)
+    EARLY = re.compile(r"(?<!\|)\|\s*(?:sudo\s+)?[ef]?grep\b(?:[^|;&]*?\s(?:-[A-Za-z]*[qlLm]|--quiet|--silent|--max-count)|[^|;&]*>\s*/dev/null)")
+
+    def early(self, text):
+        joined = re.sub(r"\\\n", "  ", text)
+        # A string given to `bash -c` runs without this script's pipefail.
+        mine = [line.strip() for line in joined.splitlines() if "bash -c" not in line and not line.strip().startswith(('"', '#'))
+                and not (line.count('"') % 2 and line.rstrip().endswith('"'))]
+        return [line for line in mine if self.EARLY.search(line)]
+
+    def test_no_script_searches_a_pipe_that_grep_leaves_early(self):
+        root = Path(__file__).resolve().parent.parent
+        scripts = [p for d in ("scripts", "bench", ".githooks") for p in sorted((root / d).rglob("*")) if p.is_file()
+                   and (p.suffix == ".sh" or d == ".githooks") and "pipefail" in p.read_text()]
+        self.assertGreater(len(scripts), 10)
+        for path in scripts:
+            self.assertEqual(self.early(path.read_text()), [], f"{path.name}: write `out=$(cmd) && grep -q X <<<\"$out\"`")
+        for bad in ("a | grep -q x", "! a | grep -aqF -- x && b", "a | sudo grep -Eq x", "a | grep x >/dev/null", "a | grep -m1 x", "a \\\n | grep -q x"):
+            self.assertTrue(self.early(bad), bad)
+        for good in ("a | grep -c x", "a || grep -q x f", "grep -q x <<<\"$(a)\"", "bash -c \"a | grep -q x\"", "a | grep x | tail -1"):
+            self.assertFalse(self.early(good), good)
+
+    def test_a_panic_in_a_long_log_fails_the_mesh_run(self):
+        text = (Path(__file__).resolve().parent.parent / "bench" / "mesh.sh").read_text()
+        start = text.index("        panicked=0; grep")
+        block = text[start:text.index("\n", text.index("[ \"$panicked\"", start))]
+        for log, failed in (("thread 'main' panicked at x\n" + "line\n" * 200_000, "1"), ("line\n" * 1000, "0"), (None, "1")):
+            with tempfile.TemporaryDirectory() as tmp:
+                node = Path(tmp) / "n1"
+                node.mkdir()
+                if log is not None:
+                    (node / "node.log").write_text(log)
+                for options in ("set -uo pipefail", "set -euo pipefail"):
+                    run = subprocess.run(["bash", "-c", f"{options}; WORK={tmp}; i=1; fail=0\n{block}\necho \"fail=$fail\""],
+                                         capture_output=True, text=True, timeout=30)
+                    self.assertIn(f"fail={failed}", run.stdout, (options, run.stderr[-300:]))
 
 
 if __name__ == '__main__':

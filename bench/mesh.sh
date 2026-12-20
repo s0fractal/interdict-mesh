@@ -249,7 +249,7 @@ if case "$MODE" in unblock|relapse|bulkflush) true ;; *) false ;; esac && comman
     ip netns exec sk-n1 gobgpd -f "$WORK/gobgp-upstream.toml" --api-hosts 127.0.0.1:50052 >"$WORK/gobgpd-upstream.log" 2>&1 &
     PIDS+=($!)
     for _ in $(seq 1 40); do
-        if in_ns 1 gobgp -p 50052 neighbor >/dev/null 2>&1 && in_ns 1 gobgp -p 50051 neighbor 2>/dev/null | grep -q Establ; then
+        if in_ns 1 gobgp -p 50052 neighbor >/dev/null 2>&1 && grep -q Establ <<<"$(in_ns 1 gobgp -p 50051 neighbor 2>/dev/null)"; then
             FLOWSPEC=1; break
         fi
         sleep 0.5
@@ -521,7 +521,10 @@ soak)
     else echo "PASS all $N nodes agree on the active blocks ($actives)"; fi
     for i in $(seq 1 "$N"); do
         "$MON" --verify "$WORK/n$i/audit.log" >/dev/null 2>&1 || { echo "FAIL node $i audit chain does not verify"; fail=1; }
-        cat "$WORK/n$i"/node.log* | grep -q "panicked" && { echo "FAIL node $i panicked"; fail=1; }
+        # Not `cat | grep -q`: grep left at the first match, and under pipefail cat's SIGPIPE hid the panic of a long log.
+        # A log that cannot be read (2) says nothing of a panic, so it fails too.
+        panicked=0; grep -q "panicked" "$WORK/n$i"/node.log* || panicked=$?
+        [ "$panicked" = 1 ] || { echo "FAIL node $i panicked, or its log cannot be read"; fail=1; }
     done
     [ $fail = 0 ] && echo "PASS every audit chain verifies; no node panicked"
     # Only samples in which the node answered (blocks_pending read): one taken in a restart holds the
