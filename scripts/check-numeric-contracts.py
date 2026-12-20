@@ -45,6 +45,11 @@ _CFG_ATTR_RE = re.compile(r"#\[[ \t]*cfg[ \t]*\(([^)]*)\)[ \t]*\]")
 _CFG_TOKEN_RE = re.compile(r"\b(?:test|kani)\b")
 _ITEM_RE = re.compile(r"\b(?:const|static)\s+(?:mut\s+)?(?:r#)?([A-Za-z]\w*|_\w+)\s*:(?!:)")  # `const _` names nothing
 _MACRO_ITEM_RE = re.compile(r"\b(?:const|static)\s+(?:mut\s+)?\$")
+# Every other use of the two words: `*const T`, `&'static`, a function, a block, a closure, `const _: T`. Whatever is none of
+# these and not read by the two patterns above is a problem, so that no form of a declaration is passed over in silence.
+_NO_NAME_RE = re.compile(r"(?:(?<=\*)const|(?<=')static)\b|\b(?:const|static)\b(?=\s*(?:\{|\|\||\||_\s*:|(?:(?:async|unsafe|move|safe)\b\s*)*"
+                         r"(?:extern\b\s*(?:\"[^\"]*\"\s*)?)?(?:fn\b|\|)))")
+_WORD_RE = re.compile(r"\b(?:const|static)\b")
 _TEXT_RE = re.compile(r"\(\)|str|\[str(?:;.*)?\]", re.DOTALL)
 _NUMERIC_TYPE_RE = re.compile(r"\b(?:[ui](?:8|16|32|64|128|size)|f32|f64|NonZero\w*|Duration)\b")
 # What a flag may take besides a number. A type outside this list is a problem: an alias or a wrapper of a number
@@ -315,6 +320,11 @@ def discover_constants(root: pathlib.Path, problems: list[str]) -> tuple[Declare
         for m in _MACRO_ITEM_RE.finditer(built):
             problems.append(f"{rel}:{code.count(chr(10), 0, m.start()) + 1}: a macro that names constants; write them out, "
                             "so that each is contracted or exempted")
+        read = {m.start() for p in (_ITEM_RE, _MACRO_ITEM_RE, _NO_NAME_RE) for m in p.finditer(built)}
+        for m in _WORD_RE.finditer(built):
+            if m.start() not in read:
+                problems.append(f"{rel}:{code.count(chr(10), 0, m.start()) + 1}: `{' '.join(code[m.start():m.start() + 60].split())}` "
+                                "declares what this check cannot read; a constant's name is ASCII letters, digits and _")
     return non_test, all_consts, test_files
 
 

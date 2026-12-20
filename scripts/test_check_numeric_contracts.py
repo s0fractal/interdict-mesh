@@ -191,6 +191,23 @@ class NumericContractsCheckerTest(unittest.TestCase):
         problems, _ = CNC.check_repository(self._minimal_repo(common_rust=cap + "pub mod probe { pub const PROBE_CAP: usize = 128; }"))
         self.assertEqual([p.split(":")[0] for p in problems], ["uncovered bound constant common/src/lib.rs"])
 
+    def test_a_declaration_the_check_cannot_read_is_a_problem(self):
+        """Codex on 812416127a24: a bound whose name began with a letter beyond ASCII was passed over in silence."""
+        self.assertEqual(CNC.check_repository(self._minimal_repo(common_rust="pub const CAP: usize = 64;\n"))[0], [])
+        for text in ("pub const МЕЖА: usize = 123;", "pub static mut Ліміт: u64 = 1;", "const ÉTÉ: Duration = X;",
+                     "impl A { pub const ˆ: usize = 1; }", "const CAP2 usize = 1;"):
+            problems, _ = CNC.check_repository(self._minimal_repo(common_rust="pub const CAP: usize = 64;\n" + text + "\n"))
+            self.assertEqual(len(problems), 1, (text, problems))
+            self.assertIn("common/src/lib.rs:2: ", problems[0])
+            self.assertIn("cannot read", problems[0])
+        # what only tests build is asked for nothing, and every other use of the two words is no declaration
+        for text in ("#[cfg(test)]\nconst МЕЖА: usize = 1;", "const _: () = assert!(CAP > 1);", "const _: usize = 3;",
+                     "fn f(p: *const u8, s: &'static str) {}", "pub const fn g() {}", "const unsafe fn h() {}", "const async unsafe fn i() {}",
+                     'pub const unsafe extern "C" fn j() {}', "const extern fn k() {}", "fn l() { const { assert!(true) } }",
+                     "fn m() { let c = static || 1; let d = const |x| x; let e = static move |x| x; }"):
+            problems, _ = CNC.check_repository(self._minimal_repo(common_rust="pub const CAP: usize = 64;\n" + text + "\n"))
+            self.assertEqual(problems, [], text)
+
     def test_a_flag_or_a_setting_is_of_one_declaration(self):
         flag = "struct {} {{\n    #[arg(long, default_value_t = {})]\n    cap: usize,\n}}\n"
         kw = dict(nc_extra='    flag!("NC-F", args.cap);\n', json_extra=[{"id": "NC-F"}])
