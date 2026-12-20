@@ -228,8 +228,8 @@ python3 docs/measurements/2026-12-15-mass-end-paced/ticks.py r21 r22
 | all 65 536 entries removed, after the node was let go | 0.75 s | 0.94 s |
 | B's longest tick | 0.169 s | 0.210 s |
 
-- **All 262 144 ended in that one tick:** it removed 4 096 entries and left 258 048 targets to the next ones, which took
-  0.056 to 0.065 s each in r21.
+- **All 262 144 ended in that one tick:** it removed 4 096 entries and left 258 048 targets to the next ones; those of them a
+  sample caught took 0.056 to 0.065 s in r21.
 - **r22 did not cross S7, but nothing else ran in it.** Nobody asked for the table meanwhile, so the lock cost nothing, and with no claim left
   the state's copy was small. In r9 to r12, where drivers kept asking, the lock alone took 125 to 136 ms: with that r22's tick would
   have taken 0.59 s and r21's 0.41 s.
