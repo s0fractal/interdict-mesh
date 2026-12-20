@@ -170,11 +170,12 @@ pub const DIGEST_INTERVAL: std::time::Duration = std::time::Duration::from_secs(
 /// copy of the state on the same tick the sum passed S7 (measurement 2026-12-15-mass-end-paced).
 pub const DIGEST_PUT_OFF: std::time::Duration = std::time::Duration::from_millis(250);
 
-/// Whether a tick that has run for `tick` sends the digest, `since` after the last one. A digest
-/// is put off for at most one more interval, however long the ticks are.
-pub fn digest_due(since: std::time::Duration, tick: std::time::Duration) -> bool {
-    since >= DIGEST_INTERVAL
-        && (tick < DIGEST_PUT_OFF || since >= DIGEST_INTERVAL.saturating_add(DIGEST_INTERVAL))
+/// Whether a tick that has run for `tick` sends the digest, `since` after the last one, when
+/// `put_off` ticks in a row have already left it to the next. At most DIGEST_INTERVAL's worth of
+/// one-second ticks do. Ticks are counted, not time: a node that was stopped for longer than that
+/// has put nothing off, and its first tick is the long one.
+pub fn digest_due(since: std::time::Duration, tick: std::time::Duration, put_off: u64) -> bool {
+    since >= DIGEST_INTERVAL && (tick < DIGEST_PUT_OFF || put_off >= DIGEST_INTERVAL.as_secs())
 }
 /// How often this node offers its audit head to peers, when it changed (ADR-0021).
 pub const AUDIT_HEAD_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
@@ -407,13 +408,18 @@ mod tests {
     /// A long tick leaves the digest to the next one, and a node whose every tick is long still
     /// sends one every second interval.
     #[test]
-    fn a_long_tick_puts_the_digest_off_for_at_most_one_interval() {
+    fn a_long_tick_puts_the_digest_off_for_at_most_fifteen_ticks() {
         let ms = std::time::Duration::from_millis;
-        assert!(!digest_due(ms(14_999), ms(0)), "not before the interval");
-        assert!(digest_due(ms(15_000), ms(249)), "a short tick sends it");
-        assert!(!digest_due(ms(15_000), ms(250)), "a long one does not");
-        assert!(!digest_due(ms(29_999), ms(900)));
-        assert!(digest_due(ms(30_000), ms(900)), "but no longer than this");
+        assert!(!digest_due(ms(14_999), ms(0), 0), "not before the interval");
+        assert!(digest_due(ms(15_000), ms(249), 0), "a short tick sends it");
+        assert!(!digest_due(ms(15_000), ms(250), 0), "a long one does not");
+        assert!(!digest_due(ms(29_999), ms(900), 14));
+        assert!(
+            digest_due(ms(30_000), ms(900), 15),
+            "but no more than 15 in a row"
+        );
+        // Run r11 of 2026-12-15-mass-end-paced: stopped for 28 s, the first tick is the long one.
+        assert!(!digest_due(ms(43_000), ms(360), 0));
     }
 
     /// pack_retraction keeps every frame within SNAPSHOT_PAYLOAD_BUDGET, packs them full, and

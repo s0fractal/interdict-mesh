@@ -2360,6 +2360,7 @@ async fn main() -> Result<(), anyhow::Error> {
 
     let mut ticker = tokio::time::interval(Duration::from_millis(common::load::REPORT_TICK_MS));
     let mut tick_max_secs = 0.0f64;
+    let mut digest_put_off = 0u64; // ticks in a row that left a due digest to the next
     let mut tick_max_parts = metrics::TickParts::default();
     let mut load_shadow =
         common::load::LoadShadowRuntime::default_with_enabled(args.shadow_load_adapt);
@@ -2552,10 +2553,12 @@ async fn main() -> Result<(), anyhow::Error> {
                 // view differed from it (docs/measurements/2026-12-04-resend-behind-live, r14
                 // queued after the lock, r15 under it). The registry lock comes after the table
                 // lock here as in a reload (CONTROL-R1), and `broadcast` never waits for a queue.
-                if mesh_sync::digest_due(last_digest.elapsed(), tick_started.elapsed())
-                    && queue_digest_of(&table, &registry_tick, node_id_tick, &crypto_tick).await
+                let since = last_digest.elapsed();
+                if !mesh_sync::digest_due(since, tick_started.elapsed(), digest_put_off) {
+                    digest_put_off += u64::from(since >= mesh_sync::DIGEST_INTERVAL);
+                } else if queue_digest_of(&table, &registry_tick, node_id_tick, &crypto_tick).await
                 {
-                    last_digest = std::time::Instant::now();
+                    (last_digest, digest_put_off) = (std::time::Instant::now(), 0);
                 }
                 drop(table);
                 laps.to(metrics::TickPart::Digest, std::time::Instant::now());
