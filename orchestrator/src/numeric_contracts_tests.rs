@@ -694,6 +694,8 @@ fn render_exempted(doc: &serde_json::Value) -> String {
                 ("script_exemptions", flag) if flag.starts_with("--") => {
                     format!("{}:{flag}", f("path"))
                 }
+                // a function is written as one: a bare name in a code span is a cited test
+                ("in_place", function) if function != "-" => format!("{function}()"),
                 (_, shown) => shown,
             };
             out.push_str(&format!(
