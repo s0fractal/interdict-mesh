@@ -71,7 +71,8 @@ SAMPLER=$!
         for n in a:9471 b:9472; do
             M=$(curl -s "http://127.0.0.1:${n#*:}/metrics")
             P=$((3 - $([ "${n%%:*}" = a ] && echo 1 || echo 2))) # the other node's id
-            c() { echo "$M" | awk -v m="interdict_mesh_claims_total{issuer=\"$P\",result=\"$1\"}" '$1 == m { print $2 }'; }
+            # A peer has no row before its first claim: 0.
+            c() { echo "$M" | awk -v m="interdict_mesh_claims_total{issuer=\"$P\",result=\"$1\"}" '$1 == m { s = $2 } END { print s + 0 }'; }
             v() { echo "$M" | awk -v m="$1" '$1 == m { print $2 }'; }
             echo "$T,${n%%:*},$(v interdict_mesh_digest_mismatches_total),$(v interdict_mesh_snapshots_sent_total),$(v interdict_mesh_sync_requests_throttled_total),$(v 'interdict_mesh_broadcasts_dropped_total{class="urgent"}'),$(v 'interdict_mesh_retraction_records{scope="own"}'),$(v 'interdict_mesh_retraction_records{scope="peer"}'),$(($(c enforced) + $(c held))),$(c refused)"
         done
