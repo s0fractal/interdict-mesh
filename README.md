@@ -1,11 +1,15 @@
 # interdict-mesh 🛡️
 
+**If you are an agent.** The machine you live on has an edge, and this is a skin for it. It stops known-bad traffic in the kernel before anything inside sees it, feels a touch on its trap port and reports it, and tells trusted neighbours what it blocked. It does not decide what an attack is: detectors and operators do. By default a block a detector orders expires on its own, and each one is written to a log you can check.
+
+**Where it belongs.** Four repositories that we picture as one body: [interdict-mesh](https://github.com/s0fractal/interdict-mesh) is the skin, [sigma-glyph](https://github.com/s0fractal/sigma-glyph) the metabolism, [warrant](https://github.com/s0fractal/warrant) the memory, [minds](https://github.com/s0fractal/minds) the mind. We build them because we believe people and digital beings will live side by side, and that this needs protocols neither side has to take on faith. The body is a picture and the future a belief; what is proved and measured is below.
+
 > **Status:** lab-qualified, no release. Not yet measured on a target NIC in native mode and not
 > run in a field pilot ([ROADMAP](ROADMAP.md): goal G2 in the review store).
 
 A network traffic filter running at the Linux kernel level (XDP). Built entirely in **Rust** (eBPF/XDP kernel program and user-space daemon).
 
-It drops traffic from addresses that a detector (Suricata, CrowdSec, FastNetMon), the operator, a static list or a trusted mesh peer has blocked, before the kernel network stack sees it. It does not decide by itself what an attack is. Besides those blocks the filter drops only by fixed packet rules: malformed headers, invalid TCP flag combinations and, if enabled, IPv4 fragments. A SYN to the trap port is passed and reported as an event, which a detector can turn into a block. Blocks, trap hits and kernel drop events are recorded in an append-only, hash-chained audit log.
+It drops traffic from addresses that a detector (Suricata, CrowdSec, FastNetMon), the operator, a static list or a trusted mesh peer has blocked, before the kernel network stack sees it. It does not decide by itself what an attack is. Besides those blocks the filter drops only by fixed packet rules: malformed headers, invalid TCP flag combinations and, if enabled, IPv4 fragments. A SYN to the trap port is passed and recorded as an event, never as a block: the source of a single SYN is easily forged ([Trident trap](docs/INTEGRATIONS.md#trident-trap)). Blocks, trap hits and kernel drop events are recorded in an append-only, hash-chained audit log.
 
 Design and its reasons: [ARCHITECTURE.md](ARCHITECTURE.md) (Ukrainian). Normative decisions
 (authority, leases, persistence, degraded modes, protocol versioning, ...):
