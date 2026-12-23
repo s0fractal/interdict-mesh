@@ -498,6 +498,7 @@ As the code declares them (`docs/numeric-contract-exemptions.json`, held to the 
 | orchestrator/src/block_table.rs | `event_key()` | `16` | bit-layout | The bytes of a hash kept as an event's key |
 | orchestrator/src/block_table.rs | `first_schema()` | `1` | protocol-format | The schema of a state file that does not name one |
 | orchestrator/src/block_table.rs | `next_strike()` | `1` | internal-heuristic | The first strike of a target |
+| orchestrator/src/block_table.rs | `restore()` | `1_000` | internal-heuristic | A second over a claim's whole length: issue_own may date it some milliseconds ahead |
 | orchestrator/src/block_table.rs | `strike_order_due()` | `2` | internal-heuristic | The list of strikes in their order is written anew when it is twice NC-STRIKE-TARGETS long; no strike is lost by it |
 | orchestrator/src/block_table.rs | `update()` | `100.0` | cli-display | Per cent |
 | orchestrator/src/cluster_state.rs | `code()` | `1, 2, 3` | identifier | The number of a cluster state in the metrics |
