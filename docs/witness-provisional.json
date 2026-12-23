@@ -179,7 +179,7 @@
    "orchestrator/src/mesh_sync.rs:448d38c18ead8985d30c99c6c8ef8e746083b405dc6691fccc0da374d4ceb7b6"
   ],
   "a_settled_digest_differs_for_no_clock_and_no_delay_the_mesh_admits": [
-   "orchestrator/src/block_table.rs:558f2d518497013dbc4eb5ac39b47b0d702560562811879234c410c320b86727"
+   "orchestrator/src/block_table.rs:7cc8a95bea638331bc04987b3ff8a169384cf67f7d9916b005b89bfd65743d2d"
   ],
   "a_settled_digest_shows_a_lost_claim_and_a_lost_retraction_until_they_nearly_end": [
    "orchestrator/src/block_table.rs:27510b15c2aa4a93f58b82a9868bccd7140a3225ed71e4dd08ffc341b3e71668"

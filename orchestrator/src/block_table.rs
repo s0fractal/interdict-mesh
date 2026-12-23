@@ -818,8 +818,9 @@ pub struct BlockTable<B = KernelBlocklist> {
     /// How many of `claims` are dead (`Held::dead`): still held, at most MAX_TICK_FORGETS of them
     /// forgotten a tick, sooner where a new claim needs their place (`insert_held`).
     dead: usize,
-    /// Peers' live claims refused for want of room (ADR-0025), per issuer: id -> end on this
-    /// table's clock. Not held, not enforced, not persisted. While the issuer has no room here
+    /// Peers' live claims refused for want of room (ADR-0025), per issuer: id -> end as signed,
+    /// which the settled digest compares: an end moved to this table's clock and back is another
+    /// one after the wall clock moved a millisecond. Not held, not enforced, not persisted. While the issuer has no room here
     /// they count in this node's view of it (`digest_ids_of`): its digest then matches, and a
     /// node whose share of a peer is full no longer asks that peer for its whole table at every
     /// digest (RC-2 measurement 2026-11-07, finding 4). At most MAX_REFUSED_CLAIMS in all
@@ -2654,8 +2655,7 @@ impl<B: Blocklist> BlockTable<B> {
             return Adoption::Held("retracted");
         }
         if let Some(why) = self.no_room_for(claim.issuer) {
-            let end = self.end_of(&claim);
-            self.note_refused(id, claim.issuer, end);
+            self.note_refused(id, claim.issuer, claim.expires_ms);
             return Adoption::Refused(why);
         }
         self.forget_refused(claim.issuer, &id);
@@ -2938,8 +2938,9 @@ impl<B: Blocklist> BlockTable<B> {
     /// their retractions) and retries pending map operations. Returns targets no longer blocked.
     pub fn tick(&mut self, now_ms: u64) -> Vec<IpNet> {
         let mut refused = 0usize;
+        let wall_ms = self.to_wall(now_ms);
         self.refused.retain(|_, ids| {
-            ids.retain(|_, end| end.is_none_or(|e| e > now_ms));
+            ids.retain(|_, end| end.is_none_or(|e| e > wall_ms));
             refused = refused.saturating_add(ids.len());
             !ids.is_empty()
         });
@@ -3231,9 +3232,10 @@ impl<B: Blocklist> BlockTable<B> {
         };
         // A retraction by the issuer forgets its refused claim (`retract`), and a claim taken
         // back before it arrived is never refused (`adopt` answers it from the record).
+        let wall_ms = self.to_wall(now_ms);
         let refused = refused
             .iter()
-            .filter(|(_, end)| end.is_none_or(|e| e > now_ms))
+            .filter(|(_, end)| end.is_none_or(|e| e > wall_ms))
             .map(|(id, _)| id.clone());
         held.chain(refused).collect()
     }
@@ -3277,7 +3279,7 @@ impl<B: Blocklist> BlockTable<B> {
         };
         let refused = refused
             .iter()
-            .filter(|(_, end)| settled(end.map(|e| self.to_wall(e)), at_ms))
+            .filter(|(_, end)| settled(**end, at_ms))
             .map(|(id, _)| id.clone());
         held.chain(refused).collect()
     }
@@ -8477,7 +8479,8 @@ mod tests {
         }
     }
 
-    /// Three nodes whose clocks differ by up to what the mesh admits (NC-CLOCK-SKEW), after any
+    /// Three nodes whose clocks differ by up to what the mesh admits (NC-CLOCK-SKEW) and are set
+    /// anew within it, one of them with little room for the others' claims, after any
     /// history of detections, retractions, lost messages and time passing: once each has every
     /// other's snapshot, no settled digest differs, whichever clock reads it and however late
     /// within NC-DIGEST-MARGIN. With the plain digest one claim ending in between is enough to
@@ -8508,10 +8511,17 @@ mod tests {
             Pass {
                 ms: u64,
             },
+            /// The node's wall clock is set to this far ahead of true time.
+            Set {
+                node: usize,
+                ahead: u64,
+            },
         }
 
         fn op() -> impl Strategy<Value = Op> {
             prop_oneof![
+                1 => (0..3usize, 0..=MAX_CLOCK_SKEW_MS)
+                    .prop_map(|(node, ahead)| Op::Set { node, ahead }),
                 4 => (0..3usize, 0..6usize, 0..3u8, 1..180u64)
                     .prop_map(|(node, t, event, ttl)| Op::Signal { node, t, event, ttl }),
                 1 => (0..3usize, 0..6usize, 0..3u8)
@@ -8549,8 +8559,15 @@ mod tests {
                 ops in prop::collection::vec(op(), 1..40),
                 ahead in prop::array::uniform3(0..=MAX_CLOCK_SKEW_MS),
                 late in 0..=DIGEST_MARGIN_MS - MAX_CLOCK_SKEW_MS,
+                set in prop::option::of((0..3usize, 0..=MAX_CLOCK_SKEW_MS)),
             ) {
-                let mut nodes = vec![table(1, 64), table(2, 64), table(3, 64)];
+                // The third keeps two claims of each peer and refuses the rest.
+                let two = Envelope { max_known: 2, ..Envelope::unlimited(POLICY.max) };
+                let full = limited(3, Envelope::unlimited(POLICY.max), &[(1, two), (2, two)]);
+                let mut nodes = vec![table(1, 64), table(2, 64), full];
+                let set_clock = |n: &mut BlockTable<FakeLists>, node: usize, to: u64| {
+                    n.set_clock_offset(to as i64 - ahead[node] as i64);
+                };
                 let mut now = T0;
                 let clocks = |now: u64| ahead.map(|a| now + a);
                 for op in ops {
@@ -8563,6 +8580,7 @@ mod tests {
                             let _ = nodes[node].retract_detection("ids", &event.to_string(), ip(&target(t)), at[node]);
                         }
                         Op::Exchange { from, to } => send(&mut nodes, from, to, &at),
+                        Op::Set { node, ahead } => set_clock(&mut nodes[node], node, ahead),
                         Op::Pass { ms } => {
                             now += ms;
                             for (n, at) in nodes.iter_mut().zip(clocks(now)) {
@@ -8579,12 +8597,20 @@ mod tests {
                 }
                 let sent: Vec<(u64, String)> =
                     nodes.iter().zip(at).map(|(n, at)| n.settled_digest(at)).collect();
+                if let Some((node, to)) = set {
+                    set_clock(&mut nodes[node], node, to);
+                }
+                let had: Vec<usize> = (1..=2).map(|i| nodes[2].refused.get(&i).map_or(0, HashMap::len)).collect();
                 let read = clocks(now + late);
                 for (n, at) in nodes.iter_mut().zip(read) {
                     n.tick(at);
                 }
                 for (i, (at_ms, digest)) in sent.iter().enumerate() {
                     for (j, reader) in nodes.iter().enumerate() {
+                        // A claim that ended since made room: this node asks for what it refused.
+                        if j == 2 && i < 2 && had[i] > 0 && reader.no_room_for(i as u64 + 1).is_none() {
+                            continue;
+                        }
                         let ids = reader.settled_ids_of(i as u64 + 1, *at_ms, read[j]);
                         prop_assert_eq!(&digest_from(ids), digest, "node {} reads node {}", j + 1, i + 1);
                     }
@@ -9054,6 +9080,16 @@ mod tests {
         };
         assert!(same(&a, &b, T0), "the refused claims count");
         let nearly = claims[2].expires_ms.unwrap() - DIGEST_MARGIN_MS;
+        // This node's wall clock is set forward or back in between, as NTP does all day: the
+        // refused claims are still compared by their signed ends (Codex on #197).
+        for moved in [1, -1, 20_000, -20_000] {
+            b.set_clock_offset(moved);
+            b.tick(nearly - 1);
+            assert!(same(&a, &b, nearly - 1), "the clock moved {moved} ms");
+            b.tick(nearly);
+            assert!(same(&a, &b, nearly), "the clock moved {moved} ms");
+        }
+        b.set_clock_offset(0);
         assert!(
             same(&a, &b, nearly),
             "a refused claim is left out by its end too"
@@ -9138,6 +9174,13 @@ mod tests {
         assert_eq!(view(&b, 2, T0 + 10 * S), vec![long.id()], "ended");
         b.tick(T0 + 9 * S);
         assert_eq!(b.refused_len(), 3, "a tick before its end keeps it");
+        // Its end is a wall-clock time: with that clock five seconds back it has not come.
+        b.set_clock_offset(-(5 * S as i64));
+        assert_eq!(view(&b, 2, T0 + 14 * S), both);
+        b.tick(T0 + 14 * S);
+        assert_eq!(b.refused_len(), 3);
+        assert_eq!(view(&b, 2, T0 + 15 * S), vec![long.id()], "ended");
+        b.set_clock_offset(0);
         b.tick(T0 + 10 * S);
         assert_eq!(b.refused_len(), 2);
         // Another node's retraction of it does not take it back; its issuer's does.
