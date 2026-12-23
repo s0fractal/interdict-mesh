@@ -2237,10 +2237,13 @@ impl<B: Blocklist> BlockTable<B> {
             return DetectorRetraction::Duplicate;
         }
         let key = event_key(source, id);
+        // A reason that ran out holds nothing, whether or not a tick has dropped it yet: the
+        // answer follows from the times, so audit replay gives it too (ADR-0016).
+        let holds = |s: &Support| s.event == Some(key) && s.until.is_none_or(|u| u > now_ms);
         let supported = self
             .support
             .get(&net)
-            .is_some_and(|list| list.iter().any(|s| s.event == Some(key)));
+            .is_some_and(|list| list.iter().any(holds));
         // Every own detector claim that still stands, also one the protected set suspends now
         // (ADR-0012): it would come back when the target leaves the host, and peers that
         // adopted it enforce it meanwhile, so the retraction must reach it too.
@@ -2281,7 +2284,7 @@ impl<B: Blocklist> BlockTable<B> {
             return DetectorRetraction::Duplicate;
         }
         let removed = self.support.get_mut(&net).and_then(|list| {
-            let i = list.iter().position(|s| s.event == Some(key))?;
+            let i = list.iter().position(holds)?;
             Some(list.remove(i))
         });
         if removed.is_some() {
@@ -2796,6 +2799,16 @@ impl<B: Blocklist> BlockTable<B> {
     /// long as those claims could live anywhere; this node's own detector claims are retracted
     /// mesh-wide. A later, new decision about `net` is a different claim and is not affected.
     pub fn lift(&mut self, net: IpNet, now_ms: u64) -> Result<Lifted, LiftError> {
+        self.lift_known(net, now_ms, false)
+    }
+
+    /// A lift the audit log records: it succeeded, also where the block it lifted was a peer's,
+    /// which no record of this node names (ADR-0016). It forgets what [`Self::lift`] forgot.
+    pub fn lift_recorded(&mut self, net: IpNet, now_ms: u64) {
+        let _ = self.lift_known(net, now_ms, true);
+    }
+
+    fn lift_known(&mut self, net: IpNet, now_ms: u64, recorded: bool) -> Result<Lifted, LiftError> {
         let net = canonical(net);
         let ids: Vec<ClaimId> = self
             .by_target
@@ -2820,7 +2833,7 @@ impl<B: Blocklist> BlockTable<B> {
                 liftable.push(id);
             }
         }
-        if !blocked {
+        if !blocked && !recorded {
             return Err(if has_static {
                 LiftError::Static
             } else {
@@ -8518,6 +8531,32 @@ mod tests {
                         prop_assert_eq!(&digest_from(ids), digest, "node {} reads node {}", j + 1, i + 1);
                     }
                 }
+            }
+        }
+    }
+
+    /// What a retraction answers follows from the times, not from whether the second's tick has
+    /// already dropped a reason that ran out.
+    #[test]
+    fn a_reason_that_ran_out_holds_nothing_before_the_tick_either() {
+        for ticked in [false, true] {
+            for (late, want) in [(4_999, "still_held"), (5_000, "not_holding")] {
+                let mut t = table(1, 64);
+                let net = ip("203.0.113.9");
+                t.detect(net, "x", T0, None, None);
+                t.detect(
+                    net,
+                    "x",
+                    T0,
+                    Some(("ids", "1")),
+                    Some(Duration::from_secs(5)),
+                );
+                if ticked {
+                    t.tick(T0 + late);
+                }
+                let got = t.retract_detection("ids", "1", net, T0 + late);
+                assert_eq!(got.label(), want, "ticked {ticked}, {late} ms");
+                assert!(t.is_blocked(net), "the other reason still holds it");
             }
         }
     }
