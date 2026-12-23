@@ -229,6 +229,18 @@ impl<B: Blocklist + Send + 'static, M: ConfigMap + 'static> MeshDispatch<B, M> {
                 );
                 }
             }
+            MeshCommand::SettledDigest {
+                issuer,
+                at_ms,
+                digest,
+            } => {
+                let ids =
+                    self.blocks
+                        .lock()
+                        .await
+                        .settled_ids_of(issuer, at_ms, block_table::local_ms());
+                self.compare_digest(issuer, ids, &digest).await;
+            }
             MeshCommand::Digest { issuer, digest } => {
                 // Our view of the sender's own claims differs: ask the sender for them. Only
                 // the ids are taken under the table lock; they are sorted and hashed after it
@@ -238,31 +250,7 @@ impl<B: Blocklist + Send + 'static, M: ConfigMap + 'static> MeshDispatch<B, M> {
                     .lock()
                     .await
                     .digest_ids_of(issuer, block_table::local_ms());
-                let ours = block_table::digest_from(ids);
-                if ours == digest {
-                    self.registry
-                        .stats
-                        .digest_matches
-                        .fetch_add(1, Ordering::Relaxed);
-                } else {
-                    self.registry
-                        .stats
-                        .digest_mismatches
-                        .fetch_add(1, Ordering::Relaxed);
-                    if let Some(addr) = self.registry.addr_of(issuer).await {
-                        log::info!(
-                            "[Mesh] Node {}'s claims differ from our view; asking it",
-                            issuer
-                        );
-                        let cmd = MeshCommand::SyncRequest {
-                            issuer: self.node_id,
-                        };
-                        let _ = self
-                            .registry
-                            .send_to(addr, &cmd, self.node_id, &self.crypto)
-                            .await;
-                    }
-                }
+                self.compare_digest(issuer, ids, &digest).await;
             }
             MeshCommand::SyncRequest { issuer } => {
                 // A snapshot is the most expensive answer (the whole table, signed frames):
@@ -316,6 +304,30 @@ impl<B: Blocklist + Send + 'static, M: ConfigMap + 'static> MeshDispatch<B, M> {
                     let _ = self.telemetry_tx.try_send(record);
                 }
             }
+        }
+    }
+
+    /// Counts whether `ids`, this node's view of `issuer`'s claims, hash to the digest it sent,
+    /// and asks it for its claims when they do not. Called after the table lock is released.
+    async fn compare_digest(&self, issuer: u64, ids: Vec<block_table::ClaimId>, digest: &str) {
+        let stats = &self.registry.stats;
+        if block_table::digest_from(ids) == digest {
+            stats.digest_matches.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        stats.digest_mismatches.fetch_add(1, Ordering::Relaxed);
+        if let Some(addr) = self.registry.addr_of(issuer).await {
+            log::info!(
+                "[Mesh] Node {}'s claims differ from our view; asking it",
+                issuer
+            );
+            let cmd = MeshCommand::SyncRequest {
+                issuer: self.node_id,
+            };
+            let _ = self
+                .registry
+                .send_to(addr, &cmd, self.node_id, &self.crypto)
+                .await;
         }
     }
 
@@ -816,6 +828,41 @@ mod tests {
             "one mesh block became several operator telemetry lines: {line:?}"
         );
         assert!(line.ends_with('\n'));
+    }
+
+    /// A settled digest is read as of the time it carries, not of this node's clock: a claim that
+    /// ends within the margin of that time is not missed, one that ends later is.
+    #[tokio::test]
+    async fn a_settled_digest_is_compared_as_of_the_time_it_carries() {
+        use std::sync::atomic::Ordering;
+        let mut n = node("settled-digest", None);
+        let end = now_ms() + 100_000;
+        let mut claim = peer_claim("203.0.113.77");
+        claim.expires_ms = Some(end);
+        n.dispatch.peer(MeshCommand::Claim { claim }).await;
+        let empty = block_table::digest_from(Vec::new());
+        for (at_ms, matches, mismatches) in [
+            (end - mesh_sync::DIGEST_MARGIN_MS, 1, 0),
+            (end - mesh_sync::DIGEST_MARGIN_MS - 1, 1, 1),
+        ] {
+            let digest = empty.clone();
+            let issuer = PEER;
+            n.dispatch
+                .peer(MeshCommand::SettledDigest {
+                    issuer,
+                    at_ms,
+                    digest,
+                })
+                .await;
+            let stats = &n.dispatch.registry.stats;
+            assert_eq!(
+                (
+                    stats.digest_matches.load(Ordering::Relaxed),
+                    stats.digest_mismatches.load(Ordering::Relaxed)
+                ),
+                (matches, mismatches)
+            );
+        }
     }
 
     /// RC-2 finding 4: a peer's digest that differs from this node's view of its claims is

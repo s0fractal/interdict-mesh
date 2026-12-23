@@ -18,6 +18,8 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::mesh_sync::settled;
+
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 
@@ -460,6 +462,16 @@ pub const PEER_RETRACTION_OVERFLOW: [&str; 2] = ["lifted", "dropped"];
 pub fn digest_from(mut ids: Vec<ClaimId>) -> String {
     ids.sort_unstable();
     blake3::hash(ids.concat().as_bytes()).to_hex().to_string()
+}
+
+/// [`digest_from`] over borrowed ids, for the digests taken under the table lock.
+fn digest_of_refs(mut ids: Vec<&ClaimId>) -> String {
+    ids.sort_unstable();
+    let mut hasher = blake3::Hasher::new();
+    for id in ids {
+        hasher.update(id.as_bytes());
+    }
+    hasher.finalize().to_hex().to_string()
 }
 
 /// Why `adopt` refuses a claim of a peer that has used its known-claims share (ADR-0025).
@@ -3149,6 +3161,50 @@ impl<B: Blocklist> BlockTable<B> {
         held.chain(refused).collect()
     }
 
+    /// This node's own settled digest, and its clock when taken (`MeshCommand::SettledDigest`):
+    /// [`Self::digest`] over the claims that end more than DIGEST_MARGIN_MS later.
+    pub fn settled_digest(&self, now_ms: u64) -> (u64, String) {
+        let at_ms = self.to_wall(now_ms);
+        let ids = self
+            .claims
+            .iter()
+            .filter(|(id, h)| {
+                h.claim.issuer == self.node_id
+                    && settled(h.claim.expires_ms, at_ms)
+                    && self.shared(id, h, now_ms)
+            })
+            .map(|(id, _)| id)
+            .collect();
+        (at_ms, digest_of_refs(ids))
+    }
+
+    /// The ids `issuer`'s settled digest taken at `at_ms` (its own clock) names if this node sees
+    /// that issuer as it sees itself. Ends are compared as signed, not on this node's clock.
+    /// Claims refused for want of room count as in [`Self::digest_ids_of`].
+    pub fn settled_ids_of(&self, issuer: u64, at_ms: u64, now_ms: u64) -> Vec<ClaimId> {
+        let held = self
+            .claims
+            .iter()
+            .filter(|(id, h)| {
+                h.claim.issuer == issuer
+                    && settled(h.claim.expires_ms, at_ms)
+                    && self.shared(id, h, now_ms)
+            })
+            .map(|(id, _)| id.clone());
+        let Some(refused) = self
+            .refused
+            .get(&issuer)
+            .filter(|_| self.no_room_for(issuer).is_some())
+        else {
+            return held.collect();
+        };
+        let refused = refused
+            .iter()
+            .filter(|(_, end)| settled(end.map(|e| self.to_wall(e)), at_ms))
+            .map(|(id, _)| id.clone());
+        held.chain(refused).collect()
+    }
+
     /// Digest of this node's own shared claims, as [`digest_from`] hashes them, over borrowed
     /// ids: the tick takes it under the table lock (RC-2 finding 4, 2026-12-04). A digest
     /// names the claims as of its place among this node's live claims and retractions; hashed
@@ -3157,18 +3213,13 @@ impl<B: Blocklist> BlockTable<B> {
     /// 2026-12-04-resend-behind-live). Own claims are never refused here, so these are the ids
     /// [`Self::digest_ids_of`] takes for this node. Not `cfg(test)`: pinned witnesses reach it.
     pub fn digest(&self, now_ms: u64) -> String {
-        let mut ids: Vec<&ClaimId> = self
+        let ids = self
             .claims
             .iter()
             .filter(|(id, h)| h.claim.issuer == self.node_id && self.shared(id, h, now_ms))
             .map(|(id, _)| id)
             .collect();
-        ids.sort_unstable();
-        let mut hasher = blake3::Hasher::new();
-        for id in ids {
-            hasher.update(id.as_bytes());
-        }
-        hasher.finalize().to_hex().to_string()
+        digest_of_refs(ids)
     }
 
     /// Whether the durable part changed since the last [`Self::take_persisted`].
@@ -8307,6 +8358,196 @@ mod tests {
                 run(ops)?;
             }
         }
+    }
+
+    /// Three nodes whose clocks differ by up to what the mesh admits (NC-CLOCK-SKEW), after any
+    /// history of detections, retractions, lost messages and time passing: once each has every
+    /// other's snapshot, no settled digest differs, whichever clock reads it and however late
+    /// within NC-DIGEST-MARGIN. With the plain digest one claim ending in between is enough to
+    /// differ, and the snapshot then asked for cannot change it.
+    mod apart {
+        use super::*;
+        use crate::mesh_sync::DIGEST_MARGIN_MS;
+        use common::replay::MAX_CLOCK_SKEW_MS;
+        use proptest::prelude::*;
+
+        #[derive(Clone, Debug)]
+        enum Op {
+            Signal {
+                node: usize,
+                t: usize,
+                event: u8,
+                ttl: u64,
+            },
+            Retract {
+                node: usize,
+                t: usize,
+                event: u8,
+            },
+            Exchange {
+                from: usize,
+                to: usize,
+            },
+            Pass {
+                ms: u64,
+            },
+        }
+
+        fn op() -> impl Strategy<Value = Op> {
+            prop_oneof![
+                4 => (0..3usize, 0..6usize, 0..3u8, 1..180u64)
+                    .prop_map(|(node, t, event, ttl)| Op::Signal { node, t, event, ttl }),
+                1 => (0..3usize, 0..6usize, 0..3u8)
+                    .prop_map(|(node, t, event)| Op::Retract { node, t, event }),
+                2 => (0..3usize, 0..3usize).prop_map(|(from, to)| Op::Exchange { from, to }),
+                2 => (0..40_000u64).prop_map(|ms| Op::Pass { ms }),
+            ]
+        }
+
+        fn target(t: usize) -> String {
+            format!("203.0.113.{t}")
+        }
+
+        /// `from`'s snapshot, taken by its clock, is applied by `to` on its own.
+        fn send(nodes: &mut [BlockTable<FakeLists>], from: usize, to: usize, at: &[u64]) {
+            if from == to {
+                return;
+            }
+            let (claims, ids) = nodes[from].snapshot(at[from]);
+            let issuer = nodes[from].node_id;
+            for c in claims {
+                nodes[to].adopt(c, true, at[to]);
+            }
+            nodes[to].retract(issuer, &ids, at[to]);
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: std::env::var("SOKOL_FUZZ_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(1024),
+                max_shrink_iters: 4096,
+                ..ProptestConfig::default()
+            })]
+            #[test]
+            fn a_settled_digest_differs_for_no_clock_and_no_delay_the_mesh_admits(
+                ops in prop::collection::vec(op(), 1..40),
+                ahead in prop::array::uniform3(0..=MAX_CLOCK_SKEW_MS),
+                late in 0..=DIGEST_MARGIN_MS - MAX_CLOCK_SKEW_MS,
+            ) {
+                let mut nodes = vec![table(1, 64), table(2, 64), table(3, 64)];
+                let mut now = T0;
+                let clocks = |now: u64| ahead.map(|a| now + a);
+                for op in ops {
+                    let at = clocks(now);
+                    match op {
+                        Op::Signal { node, t, event, ttl } => {
+                            signal(&mut nodes[node], "ids", &event.to_string(), &target(t), at[node], Some(ttl));
+                        }
+                        Op::Retract { node, t, event } => {
+                            let _ = nodes[node].retract_detection("ids", &event.to_string(), ip(&target(t)), at[node]);
+                        }
+                        Op::Exchange { from, to } => send(&mut nodes, from, to, &at),
+                        Op::Pass { ms } => {
+                            now += ms;
+                            for (n, at) in nodes.iter_mut().zip(clocks(now)) {
+                                n.tick(at);
+                            }
+                        }
+                    }
+                }
+                let at = clocks(now);
+                for from in 0..3 {
+                    for to in 0..3 {
+                        send(&mut nodes, from, to, &at);
+                    }
+                }
+                let sent: Vec<(u64, String)> =
+                    nodes.iter().zip(at).map(|(n, at)| n.settled_digest(at)).collect();
+                let read = clocks(now + late);
+                for (n, at) in nodes.iter_mut().zip(read) {
+                    n.tick(at);
+                }
+                for (i, (at_ms, digest)) in sent.iter().enumerate() {
+                    for (j, reader) in nodes.iter().enumerate() {
+                        let ids = reader.settled_ids_of(i as u64 + 1, *at_ms, read[j]);
+                        prop_assert_eq!(&digest_from(ids), digest, "node {} reads node {}", j + 1, i + 1);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The settled digest still shows what was lost: a claim the peer never got, and one its
+    /// issuer took back and the peer still holds. It leaves out a claim that ends within
+    /// NC-DIGEST-MARGIN, to the millisecond, on both sides alike.
+    #[test]
+    fn a_settled_digest_shows_a_lost_claim_and_a_lost_retraction_until_they_nearly_end() {
+        use crate::mesh_sync::DIGEST_MARGIN_MS;
+        let (mut a, mut b) = (table(1, 64), table(2, 64));
+        let same = |a: &BlockTable<FakeLists>, b: &BlockTable<FakeLists>, now: u64| {
+            let (at_ms, digest) = a.settled_digest(now);
+            digest_from(b.settled_ids_of(1, at_ms, now)) == digest
+        };
+        let lost = signal(&mut a, "ids", "1", "203.0.113.1", T0, Some(300))
+            .unwrap()
+            .claim;
+        let end = lost.expires_ms.unwrap();
+        assert!(!same(&a, &b, T0), "a claim the peer never got");
+        assert!(!same(&a, &b, end - DIGEST_MARGIN_MS - 1));
+        assert!(
+            same(&a, &b, end - DIGEST_MARGIN_MS),
+            "it ends within the margin"
+        );
+        b.adopt(lost, true, T0);
+        assert!(same(&a, &b, T0));
+        a.retract_detection("ids", "1", ip("203.0.113.1"), T0 + S);
+        assert!(!same(&a, &b, T0 + S), "a retraction the peer never got");
+        assert!(same(&a, &b, end - DIGEST_MARGIN_MS));
+    }
+
+    /// As `a_full_share_of_a_peer_matches_its_digest_until_room_frees`, for the settled digest:
+    /// claims refused for want of room count by their ends, and stop counting once room frees.
+    #[test]
+    fn a_full_share_of_a_peer_matches_its_settled_digest_until_room_frees() {
+        use crate::mesh_sync::DIGEST_MARGIN_MS;
+        let two = Envelope {
+            max_known: 2,
+            ..Envelope::unlimited(POLICY.max)
+        };
+        let mut a = table(2, 64);
+        let mut b = limited(1, Envelope::unlimited(POLICY.max), &[(2, two)]);
+        let claims: Vec<Claim> = [300, 400, 200, 500]
+            .iter()
+            .enumerate()
+            .map(|(i, ttl)| {
+                let target = format!("203.0.113.{}", 10 + i);
+                signal(&mut a, "ids", &i.to_string(), &target, T0, Some(*ttl))
+                    .unwrap()
+                    .claim
+            })
+            .collect();
+        for c in &claims {
+            b.adopt(c.clone(), true, T0);
+        }
+        assert_eq!(b.refused_len(), 2);
+        let same = |a: &BlockTable<FakeLists>, b: &BlockTable<FakeLists>, now: u64| {
+            let (at_ms, digest) = a.settled_digest(now);
+            digest_from(b.settled_ids_of(2, at_ms, now)) == digest
+        };
+        assert!(same(&a, &b, T0), "the refused claims count");
+        let nearly = claims[2].expires_ms.unwrap() - DIGEST_MARGIN_MS;
+        assert!(
+            same(&a, &b, nearly),
+            "a refused claim is left out by its end too"
+        );
+        let freed = claims[0].expires_ms.unwrap();
+        a.tick(freed);
+        b.tick(freed);
+        assert!(
+            !same(&a, &b, freed),
+            "with room again the peer asks for what it refused"
+        );
+        b.adopt(claims[3].clone(), true, freed);
+        assert!(same(&a, &b, freed));
     }
 
     /// A node whose share of a peer is full sees that peer as the peer sees itself: the claims

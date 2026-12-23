@@ -45,6 +45,15 @@ pub enum MeshCommand {
         issuer: u64,
         digest: String,
     },
+    /// Digest of those of the sender's own claims that end more than DIGEST_MARGIN_MS after
+    /// `at_ms`, the sender's clock when it was taken. The peer counts the same claims by their
+    /// signed ends against `at_ms`, so neither a delay nor the difference of the two clocks makes
+    /// equal views differ. Sent in place of `Digest` to peers that announced `settled-digest`.
+    SettledDigest {
+        issuer: u64,
+        at_ms: u64,
+        digest: String,
+    },
     /// The sender asks for the receiver's own claims (a BlockSync).
     SyncRequest {
         issuer: u64,
@@ -165,6 +174,17 @@ pub fn pack_retraction(issuer: u64, ids: Vec<ClaimId>) -> Vec<MeshCommand> {
 
 /// How often each node sends its digest to its peers.
 pub const DIGEST_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
+/// A settled digest leaves out the claims that end this soon after it was taken. A peer reads it
+/// with its clock up to MAX_CLOCK_SKEW_MS from the sender's (transit included, or the envelope is
+/// refused), and it may wait as long again for its turn: up to that sum later the peer still
+/// holds every claim the digest names.
+pub const DIGEST_MARGIN_MS: u64 = 2 * common::replay::MAX_CLOCK_SKEW_MS;
+
+/// Whether a claim with the signed end `expires_ms` counts in a digest taken at `at_ms` (both on
+/// the issuer's clock).
+pub fn settled(expires_ms: Option<u64>, at_ms: u64) -> bool {
+    expires_ms.is_none_or(|end| end > at_ms.saturating_add(DIGEST_MARGIN_MS))
+}
 /// A tick that has taken this long leaves a due digest to the next one: hashing the ids of a full
 /// table takes up to 0.13 s under its lock, and with the end of every block in the kernel and a
 /// copy of the state on the same tick the sum passed S7 (measurement 2026-12-15-mass-end-paced).
@@ -230,6 +250,7 @@ impl MeshCommand {
             MeshCommand::Claim { .. }
                 | MeshCommand::Retract { .. }
                 | MeshCommand::Digest { .. }
+                | MeshCommand::SettledDigest { .. }
                 | MeshCommand::SyncRequest { .. }
         )
     }
@@ -242,6 +263,7 @@ impl MeshCommand {
             MeshCommand::Retract { issuer, .. }
             | MeshCommand::BlockSync { issuer, .. }
             | MeshCommand::Digest { issuer, .. }
+            | MeshCommand::SettledDigest { issuer, .. }
             | MeshCommand::SyncRequest { issuer }
             | MeshCommand::AuditHead { issuer, .. } => Some(*issuer),
             MeshCommand::Telemetry { node_id, .. } => Some(*node_id),
@@ -254,6 +276,7 @@ impl MeshCommand {
     pub fn feature(&self) -> Option<&'static str> {
         match self {
             MeshCommand::AuditHead { .. } => Some(crate::p2p::FEATURE_AUDIT_HEAD),
+            MeshCommand::SettledDigest { .. } => Some(crate::p2p::FEATURE_SETTLED_DIGEST),
             MeshCommand::Claim { .. }
             | MeshCommand::Retract { .. }
             | MeshCommand::Alert { .. }
@@ -262,6 +285,11 @@ impl MeshCommand {
             | MeshCommand::SyncRequest { .. }
             | MeshCommand::Telemetry { .. } => None,
         }
+    }
+
+    /// The feature whose peers are sent another command in this one's place, so not this one.
+    pub fn replaced_for(&self) -> Option<&'static str> {
+        matches!(self, MeshCommand::Digest { .. }).then_some(crate::p2p::FEATURE_SETTLED_DIGEST)
     }
 }
 

@@ -1281,7 +1281,8 @@ async fn enforce_block_local<B: block_table::Blocklist>(
 /// (RC-2 finding 4, ADR-0013 amendment 2026-12-04). Not while a publication of its own claims or
 /// retractions is in flight: that change is in the hash but not yet queued, and a peer reading
 /// the digest first would ask for a whole table (review of #99, F1). Returns whether it was
-/// queued; the tick tries again at its next turn.
+/// queued; the tick tries again at its next turn. Peers that announced `settled-digest` get a
+/// [`MeshCommand::SettledDigest`], the others a `Digest`; each is hashed only if someone reads it.
 async fn queue_digest_of<B: block_table::Blocklist>(
     table: &BlockTable<B>,
     registry: &PeerRegistry,
@@ -1291,12 +1292,25 @@ async fn queue_digest_of<B: block_table::Blocklist>(
     if table.publication_in_flight() {
         return false;
     }
-    let digest = table.digest(block_table::local_ms());
-    let cmd = MeshCommand::Digest {
-        issuer: node_id,
-        digest,
-    };
-    let _ = registry.broadcast(&cmd, node_id, crypto).await;
+    let now = block_table::local_ms();
+    let (settled, plain) = registry.announced(p2p::FEATURE_SETTLED_DIGEST).await;
+    if settled {
+        let (at_ms, digest) = table.settled_digest(now);
+        let cmd = MeshCommand::SettledDigest {
+            issuer: node_id,
+            at_ms,
+            digest,
+        };
+        let _ = registry.broadcast(&cmd, node_id, crypto).await;
+    }
+    if plain {
+        let digest = table.digest(now);
+        let cmd = MeshCommand::Digest {
+            issuer: node_id,
+            digest,
+        };
+        let _ = registry.broadcast(&cmd, node_id, crypto).await;
+    }
     true
 }
 
@@ -4514,6 +4528,73 @@ mod tests {
             1,
             "a snapshot to a peer that is not connected was counted"
         );
+    }
+
+    /// A mesh is upgraded node by node: a peer that announced `settled-digest` gets that digest
+    /// and no other, one that did not gets the digest it knows, and each agrees with its sender.
+    #[tokio::test]
+    async fn each_peer_gets_the_one_digest_it_understands() {
+        let ttl = TtlPolicy {
+            base: Duration::from_secs(300),
+            max: Duration::from_secs(600),
+        };
+        let mut table = BlockTable::with_lists(AcceptLists, ttl, 1);
+        let target = parse_target("198.51.100.79").unwrap();
+        let now = block_table::local_ms();
+        let claim = table
+            .add_local(target, block_table::ClaimKind::Detector, "x", now)
+            .unwrap()
+            .claim;
+        let blocks = Arc::new(tokio::sync::Mutex::new(table));
+        let registry = PeerRegistry::new(TrustStore::default());
+        let crypto = NodeCrypto::generate();
+        let mut queues = Vec::new();
+        for (node, features) in [
+            (2, vec![p2p::FEATURE_SETTLED_DIGEST.to_string()]),
+            (3, vec![]),
+        ] {
+            let (urgent, rx) = tokio::sync::mpsc::channel(8);
+            let (bulk, _) = tokio::sync::mpsc::channel(8);
+            let link = p2p::PeerLink {
+                urgent,
+                bulk,
+                features: features.into(),
+            };
+            let addr = format!("127.0.0.1:{node}").parse().unwrap();
+            registry.add_peer(addr, link, node, node).await;
+            queues.push(rx);
+        }
+        assert!(queue_own_digest(&blocks, &registry, 1, &crypto).await);
+        let mut peer = BlockTable::with_lists(AcceptLists, ttl, 2);
+        peer.adopt(claim, true, now);
+        let mut got = Vec::new();
+        for rx in &mut queues {
+            while let Ok(envelope) = rx.try_recv() {
+                got.push(match serde_json::from_slice(&envelope.payload).unwrap() {
+                    p2p::NetworkMessage::Command(MeshCommand::SettledDigest {
+                        issuer,
+                        at_ms,
+                        digest,
+                    }) => (
+                        "settled",
+                        block_table::digest_from(peer.settled_ids_of(issuer, at_ms, now)) == digest,
+                    ),
+                    p2p::NetworkMessage::Command(MeshCommand::Digest { issuer, digest }) => {
+                        ("plain", peer.digest_of(issuer, now) == digest)
+                    }
+                    other => panic!("unexpected queued message {:?}", other),
+                });
+            }
+            got.push(("-", true));
+        }
+        assert_eq!(
+            got,
+            [("settled", true), ("-", true), ("plain", true), ("-", true)]
+        );
+        assert!(matches!(
+            p2p::NetworkMessage::handshake(1),
+            p2p::NetworkMessage::Handshake { features, .. } if features.iter().any(|f| f == p2p::FEATURE_SETTLED_DIGEST)
+        ));
     }
 
     /// Review of #99 (F1): a digest hashes this node's own claims, so a peer must read it after

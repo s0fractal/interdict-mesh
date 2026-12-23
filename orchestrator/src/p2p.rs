@@ -856,6 +856,8 @@ pub enum NetworkMessage {
 
 /// This node understands `MeshCommand::AuditHead` (ADR-0021).
 pub const FEATURE_AUDIT_HEAD: &str = "audit-head";
+/// This node understands `MeshCommand::SettledDigest` (ADR-0013, amendment 2026-12-23).
+pub const FEATURE_SETTLED_DIGEST: &str = "settled-digest";
 
 impl NetworkMessage {
     pub fn handshake(node_id: u64) -> Self {
@@ -863,7 +865,10 @@ impl NetworkMessage {
             node_id,
             wire_min: WIRE_VERSION_MIN,
             wire_max: WIRE_VERSION_MAX,
-            features: vec![FEATURE_AUDIT_HEAD.to_string()],
+            features: vec![
+                FEATURE_AUDIT_HEAD.to_string(),
+                FEATURE_SETTLED_DIGEST.to_string(),
+            ],
         }
     }
 }
@@ -1048,6 +1053,10 @@ pub const URGENT_QUEUE: usize = 256;
 pub const BULK_QUEUE: usize = 64;
 
 impl PeerLink {
+    fn announced(&self, feature: &str) -> bool {
+        self.features.iter().any(|f| f == feature)
+    }
+
     fn for_command(&self, command: &MeshCommand) -> &mpsc::Sender<SecureEnvelope> {
         if command.urgent() {
             &self.urgent
@@ -1187,6 +1196,13 @@ impl PeerRegistry {
 
     pub fn on_peer_up(&self, tx: mpsc::UnboundedSender<SocketAddr>) {
         *self.peer_up.lock().unwrap_or_else(|p| p.into_inner()) = Some(tx);
+    }
+
+    /// Whether some connected peer announced `feature`, and whether some did not.
+    pub async fn announced(&self, feature: &str) -> (bool, bool) {
+        let peers = self.peers.read().await;
+        let mut links = peers.values().map(|(link, _, _)| link.announced(feature));
+        (links.clone().any(|a| a), links.any(|a| !a))
     }
 
     /// Sends one command to one connected peer.
@@ -1343,10 +1359,10 @@ impl PeerRegistry {
         let mut by_node: HashMap<u64, Vec<(u64, &SocketAddr, &PeerLink)>> = HashMap::new();
         for (addr, (link, id, conn)) in peers.iter() {
             // A peer that did not announce the command's feature would drop the connection.
-            if let Some(feature) = command.feature() {
-                if !link.features.iter().any(|f| f == feature) {
-                    continue;
-                }
+            if command.feature().is_some_and(|f| !link.announced(f))
+                || command.replaced_for().is_some_and(|f| link.announced(f))
+            {
+                continue;
             }
             by_node.entry(*id).or_default().push((*conn, addr, link));
         }

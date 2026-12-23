@@ -466,6 +466,7 @@ fn constants() -> Vec<(&'static str, &'static str, Value)> {
         nc!("NC-DIAL-BACKOFF-MAX", crate::p2p::DIAL_BACKOFF_MAX),
         nc!("NC-DIGEST-INTERVAL", crate::mesh_sync::DIGEST_INTERVAL),
         nc!("NC-DIGEST-PUT-OFF", crate::mesh_sync::DIGEST_PUT_OFF),
+        nc!("NC-DIGEST-MARGIN", crate::mesh_sync::DIGEST_MARGIN_MS),
         nc!("NC-RETRACTORS", crate::block_table::MAX_RETRACTORS),
         nc!("NC-OUTCOMES", crate::block_table::MAX_OUTCOMES),
         nc!("NC-CAPACITY-WARNING", crate::block_table::WATERMARK),
@@ -901,7 +902,7 @@ fn queue_word(command: &MeshCommand) -> &'static str {
     match command {
         MeshCommand::Claim { .. } => "claims",
         MeshCommand::Retract { .. } => "retractions",
-        MeshCommand::Digest { .. } => "digests",
+        MeshCommand::Digest { .. } | MeshCommand::SettledDigest { .. } => "digests",
         MeshCommand::SyncRequest { .. } => "sync requests",
         MeshCommand::BlockSync { .. } => "snapshots",
         MeshCommand::Telemetry { .. } => "telemetry",
@@ -949,6 +950,11 @@ fn each_queue_contract_names_the_commands_the_node_puts_in_that_queue() {
         },
         MeshCommand::Digest {
             issuer,
+            digest: text(),
+        },
+        MeshCommand::SettledDigest {
+            issuer,
+            at_ms: 0,
             digest: text(),
         },
         MeshCommand::SyncRequest { issuer },

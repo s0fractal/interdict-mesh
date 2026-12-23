@@ -19,8 +19,15 @@
   "a_retraction_is_packed_into_full_frames_within_the_budget": [
    "orchestrator/src/mesh_sync.rs:fe4b4ceeff92b165770cbdb7b280f104f3c31875f378a384f138c4679d40a889"
   ],
+  "a_settled_digest_differs_for_no_clock_and_no_delay_the_mesh_admits": [],
+  "a_settled_digest_shows_a_lost_claim_and_a_lost_retraction_until_they_nearly_end": [
+   "orchestrator/src/block_table.rs:75c0b800b24d30b281889ac26869f072f95a157ce27fdfb84d2152430a352d93"
+  ],
   "concurrent_reloads_leave_table_and_registry_on_one_trust_store": [
    "orchestrator/src/control_exec.rs:52c612d973f7881bf82455e7379a4334190e5aa53be2e83cf13a411adabcd032"
+  ],
+  "each_peer_gets_the_one_digest_it_understands": [
+   "orchestrator/src/main.rs:82ac3e5c14929f63d35d508aca5eeddf94335ff5e75f5629d1e82cfc330e802d"
   ],
   "mesh_floors_roundtrip_within_their_bound_and_refuse_past_it": [
    "orchestrator/src/state_input.rs:77f2f3fc0e17d53dbbacba9fc992c7fd8b708e37b34885b2457e67c195444fd6"
@@ -32,6 +39,7 @@
  "contracts_v2": {
   "CONTROL-R1": "4741bcde6e034df3336b9b139a3bd30cad8face683dcd05d8846e139e47d7a6b",
   "IPC-D1": "4480afad8e6f2505f3d41a5aed24ceed8a925f9f1e2c9ce8cb9e6b1469e13f54",
+  "MESH-D1": "2bac3c00d35bfbb0b45e283f55efd82168ea5a929b7457283b2351d6df099d46",
   "MESH-F1": "7464e7150599affcb5b5bb6c8b7a5f9b50b7f29e3c2d52015bb55caa52cc673d",
   "MESH-N2": "bb727d7d125c90d2243d9bdeb9973531b449b8ff19220841072f260d061368ea",
   "POLICY-L1": "28516e18833fda8490848d3332fb27bc7db3d1c78529aad8da04d5a2849b36ba"
@@ -47,6 +55,14 @@
    "statement": "090e2e6873d7047b40a8cabcf21137beb099374e741e608e527f474c4d5573c9",
    "witnesses": [
     "a_lifted_retraction_is_on_disk_before_it_is_answered"
+   ]
+  },
+  "MESH-D1": {
+   "statement": "bd16465c4f6a49030913edfeeddc7394a1a923863934e85a899e2a1b3bd556ab",
+   "witnesses": [
+    "a_settled_digest_differs_for_no_clock_and_no_delay_the_mesh_admits",
+    "a_settled_digest_shows_a_lost_claim_and_a_lost_retraction_until_they_nearly_end",
+    "each_peer_gets_the_one_digest_it_understands"
    ]
   },
   "MESH-F1": {
@@ -92,8 +108,17 @@
   "a_retraction_is_packed_into_full_frames_within_the_budget": [
    "orchestrator/src/mesh_sync.rs:448d38c18ead8985d30c99c6c8ef8e746083b405dc6691fccc0da374d4ceb7b6"
   ],
+  "a_settled_digest_differs_for_no_clock_and_no_delay_the_mesh_admits": [
+   "orchestrator/src/block_table.rs:558f2d518497013dbc4eb5ac39b47b0d702560562811879234c410c320b86727"
+  ],
+  "a_settled_digest_shows_a_lost_claim_and_a_lost_retraction_until_they_nearly_end": [
+   "orchestrator/src/block_table.rs:27510b15c2aa4a93f58b82a9868bccd7140a3225ed71e4dd08ffc341b3e71668"
+  ],
   "concurrent_reloads_leave_table_and_registry_on_one_trust_store": [
    "orchestrator/src/control_exec.rs:e20d73decbdfecaa3c6d8616ab71d98d7eb64ce502e56a3caf40cd7991a274d5"
+  ],
+  "each_peer_gets_the_one_digest_it_understands": [
+   "orchestrator/src/main.rs:399cb6150ae259b5316508bc0926e0c6a9afac3c1843a0098955e01c3c9dabb1"
   ],
   "mesh_floors_roundtrip_within_their_bound_and_refuse_past_it": [
    "orchestrator/src/state_input.rs:a379546ec86207520cfe807169fa3c84e15b3d3bef46ff395245ae0f2a101eb1"
