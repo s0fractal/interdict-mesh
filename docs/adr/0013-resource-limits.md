@@ -263,4 +263,13 @@ hashes twice.
 random histories and clocks), `a_settled_digest_shows_a_lost_claim_and_a_lost_retraction_until_they_nearly_end`,
 `a_full_share_of_a_peer_matches_its_settled_digest_until_room_frees`,
 `a_settled_digest_is_compared_as_of_the_time_it_carries`, `each_peer_gets_the_one_digest_it_understands`.
-Not run: a mesh of real nodes with clocks set apart.
+
+**Effect.** `bench/mesh.sh clock`, C10, three real nodes in one VM (aarch64, kernel 6.8), node 3 at
++20 s, node 1 taking a 90 s block a second; one run of each binary, 2026-12-23:
+
+| binary | digests node 3 read | differed |
+|---|---|---|
+| c85e97e (before) | 11 | 6 (C10 fails) |
+| 56e407c (after) | 11 | 0 |
+
+The five that agreed before the change are what node 2's would be, which issued nothing.
