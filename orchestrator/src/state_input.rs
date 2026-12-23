@@ -16,10 +16,11 @@ pub const MAX_JSON_STRING_BYTES: usize = 6 * block_table::MAX_REASON_BYTES;
 pub const MAX_JSON_ATOM_BYTES: usize = 32; // u64 uses at most 20 decimal bytes
 pub const READ_BUFFER_BYTES: usize = 65_536; // 64 KiB prefetch, independent of admission
 /// Input policy ceiling, derived for the current maximal compact writer profile:
-/// known*(6*reason+256+3*128) + events*80 + support*(128+8*80) + mesh_floors*48 + 1024.
+/// known*(6*reason+256+3*128) + events*80 + support*(128+8*80) + mesh_floors*48 + 1024, and
+/// strikes*80 since 2026-12-23 (ADR-0004).
 /// Its named runtime counts/record sizes are checked against real serialization below;
 /// increasing them beyond this ceiling requires a new input policy, not a silent larger cap.
-pub const MAX_STATE_BYTES: usize = 1_028_850_688;
+pub const MAX_STATE_BYTES: usize = 1_034_093_568;
 
 struct JsonReader<R> {
     inner: R,
@@ -158,6 +159,11 @@ fn withheld<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
         v.len() <= MAX_TARGET_BYTES
     })
 }
+/// Counted detector blocks (ADR-0003): at most MAX_STRIKES targets.
+fn strikes<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<SavedStrike>, D::Error> {
+    entries(d, block_table::MAX_STRIKES, |_: &SavedStrike| true)
+}
+type SavedStrike = (block_table::SavedNet, u32, u64);
 fn schema<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
     let schema = u32::deserialize(d)?;
     if schema != block_table::STATE_SCHEMA {
@@ -193,6 +199,8 @@ struct State {
     support_sources: Vec<(String, Vec<u8>)>,
     #[serde(default, deserialize_with = "withheld")]
     withheld: Vec<String>,
+    #[serde(default, deserialize_with = "strikes")]
+    strikes: Vec<SavedStrike>,
     #[serde(default)]
     saved_ms: Option<u64>,
     #[serde(default, deserialize_with = "floors")]
@@ -223,6 +231,7 @@ pub fn parse<R: Read>(input: R) -> Result<Persisted, String> {
         sources: state.sources,
         support_sources: state.support_sources,
         withheld: state.withheld,
+        strikes: state.strikes,
         saved_ms: state.saved_ms,
         mesh_floors: state.mesh_floors,
     })
@@ -411,6 +420,39 @@ mod tests {
         );
     }
 
+    /// The counts of repeated blocks are read back as written up to MAX_STRIKES of them, and are
+    /// refused past it or for a target that is none.
+    #[test]
+    fn saved_strikes_are_read_back_up_to_their_bound_and_refused_past_it() {
+        let longest = "ffff:ffff:ffff:ffff:ffff:ffff:ffff:fffe/127";
+        let net = block_table::SavedNet(block_table::parse_target(longest).unwrap());
+        let record = (net, u32::MAX, u64::MAX);
+        let bytes = serde_json::to_vec(&record).unwrap().len();
+        assert_eq!(
+            bytes,
+            MAX_TARGET_BYTES + 36,
+            "the longest target, count and time"
+        );
+        // Their bytes in the largest file: `the_largest_file_with_reason_sources_fits_the_input_bound`.
+        let file = |n: usize| {
+            let strikes = vec![record; n];
+            serde_json::to_vec(&Persisted {
+                strikes,
+                ..Persisted::default()
+            })
+            .unwrap()
+        };
+        let full = parse(file(block_table::MAX_STRIKES).as_slice()).unwrap();
+        assert_eq!(full.strikes.len(), block_table::MAX_STRIKES);
+        assert_eq!(full.strikes[0], record);
+        assert!(parse(file(block_table::MAX_STRIKES + 1).as_slice()).is_err());
+        let bad =
+            br#"{"claims":[],"operator_lifts":[],"retracted":[],"strikes":[["nowhere",1,1]]}"#;
+        assert!(parse(bad.as_slice())
+            .unwrap_err()
+            .contains("not an address"));
+    }
+
     #[test]
     fn oversized_state_fields_are_refused_in_each_table() {
         let mut saved = Persisted::default();
@@ -562,7 +604,7 @@ mod source_tests {
         assert!(sm_state_with(&list(block_table::MAX_KNOWN_CLAIMS + 1)).is_err());
     }
 
-    /// The bytes the sources add to the largest file: every support target listed sm_state_with
+    /// The bytes the sources and the counts of repeated blocks add to the largest file: every support target listed sm_state_with
     /// MAX_SUPPORT_PER_TARGET of the widest index, and every name at its longest. Added to the
     /// rest of the largest file (the pinned `maximal_writer_records_roundtrip_...` profile,
     /// recomputed here), the total stays within MAX_STATE_BYTES.
@@ -581,7 +623,8 @@ mod source_tests {
         let added = block_table::MAX_SUPPORT_TARGETS * row_bytes
             + block_table::MAX_SOURCE_NAMES * name
             + block_table::MAX_KNOWN_CLAIMS * (MAX_TARGET_BYTES + 3)
-            + 80; // the three field names, colons and brackets
+            + block_table::MAX_STRIKES * (MAX_TARGET_BYTES + 37)
+            + 100; // the four field names, colons and brackets
         let rest = super::sm_profile::sm_maximal_writer_bytes();
         assert!(
             rest + added <= MAX_STATE_BYTES,

@@ -16,6 +16,10 @@
   "a_peer_claim_racing_a_protection_change_is_not_enforced": [
    "orchestrator/src/mesh_dispatch.rs:3a105e21a2029efe3cd18358c1efd9a7bfae73936532872a098eaab5797c4a05"
   ],
+  "a_restart_at_any_moment_changes_no_later_answer": [],
+  "a_restart_keeps_the_count_of_repeated_blocks_for_its_24_hours": [
+   "orchestrator/src/block_table.rs:a65d286abe8effc2bd668c87ee9421dada9ad2f423ce7b74b50b0e7a21d5fd67"
+  ],
   "a_retraction_is_packed_into_full_frames_within_the_budget": [
    "orchestrator/src/mesh_sync.rs:fe4b4ceeff92b165770cbdb7b280f104f3c31875f378a384f138c4679d40a889"
   ],
@@ -42,6 +46,7 @@
   "MESH-D1": "2bac3c00d35bfbb0b45e283f55efd82168ea5a929b7457283b2351d6df099d46",
   "MESH-F1": "7464e7150599affcb5b5bb6c8b7a5f9b50b7f29e3c2d52015bb55caa52cc673d",
   "MESH-N2": "bb727d7d125c90d2243d9bdeb9973531b449b8ff19220841072f260d061368ea",
+  "NODE-R6": "1bc34dd732142ea230aad0864cf5ea424551bcd1341c9001e6ba6042f0fe1f90",
   "POLICY-L1": "28516e18833fda8490848d3332fb27bc7db3d1c78529aad8da04d5a2849b36ba"
  },
  "rows_v2": {
@@ -79,6 +84,13 @@
     "saved_floors_refuse_what_the_previous_process_accepted_after_the_start"
    ]
   },
+  "NODE-R6": {
+   "statement": "7688f81119d6b636b912d887cbfb39ee73509d1611ccc548e5b9686044c07ccb",
+   "witnesses": [
+    "a_restart_at_any_moment_changes_no_later_answer",
+    "a_restart_keeps_the_count_of_repeated_blocks_for_its_24_hours"
+   ]
+  },
   "POLICY-L1": {
    "statement": "f11fe1682015065a9f37f4cb651def6e6781c97688c0f6697307ee2caf9cff95",
    "witnesses": [
@@ -104,6 +116,12 @@
   ],
   "a_peer_claim_racing_a_protection_change_is_not_enforced": [
    "orchestrator/src/mesh_dispatch.rs:58f8bc0f960f27921592bbc964dc3530fcb0b8072bc1e2985ba4360958ded91c"
+  ],
+  "a_restart_at_any_moment_changes_no_later_answer": [
+   "orchestrator/src/block_table.rs:c18caa8508912bcfaa5f50e9d23e0e003533582d5d8dda96182c04db76107d11"
+  ],
+  "a_restart_keeps_the_count_of_repeated_blocks_for_its_24_hours": [
+   "orchestrator/src/block_table.rs:999398247fa3e6204d99c3d1be7b0bb10031e576081964da2634b5071419c94d"
   ],
   "a_retraction_is_packed_into_full_frames_within_the_budget": [
    "orchestrator/src/mesh_sync.rs:448d38c18ead8985d30c99c6c8ef8e746083b405dc6691fccc0da374d4ceb7b6"

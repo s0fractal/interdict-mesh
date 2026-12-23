@@ -598,6 +598,7 @@ impl Default for Persisted {
             sources: Vec::new(),
             support_sources: Vec::new(),
             withheld: Vec::new(),
+            strikes: Vec::new(),
             saved_ms: None,
             mesh_floors: Vec::new(),
         }
@@ -618,6 +619,28 @@ impl Persisted {
         self.support.sort_unstable();
         self.support_sources.sort_unstable();
         self.withheld.sort_unstable();
+        self.strikes
+            .sort_unstable_by_key(|&(net, _, last)| (last, net));
+    }
+}
+
+/// A target as the state file writes it ([`show`]). It is copied as numbers under the table lock;
+/// the writer makes the text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SavedNet(pub IpNet);
+
+impl Serialize for SavedNet {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&show(&self.0))
+    }
+}
+
+impl<'de> Deserialize<'de> for SavedNet {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(d)?;
+        let net = parse_target(&text);
+        net.map(SavedNet)
+            .ok_or_else(|| serde::de::Error::custom("not an address or a prefix"))
     }
 }
 
@@ -681,6 +704,11 @@ pub struct Persisted {
     /// what a peer may hold. A file without it predates the field: every claim counts as offered.
     #[serde(default)]
     pub withheld: Vec<String>,
+    /// Detector blocks counted per target (ADR-0003): (target, count, time of the last), at most
+    /// MAX_STRIKES, so a restart does not start a repeated attacker over at the base term. A file
+    /// without it predates the field and counts none.
+    #[serde(default)]
+    pub strikes: Vec<(SavedNet, u32, u64)>,
     /// Wall-clock time of this write. A restore keeps no claim longer than it had left then,
     /// so a clock that is wrong at the restart cannot stretch it (ADR-0017). A file without it
     /// predates the field and is restored by its signed ends alone.
@@ -3321,6 +3349,12 @@ impl<B: Blocklist> BlockTable<B> {
             sources: self.sources.iter().map(|(name, _)| name.clone()).collect(),
             support_sources,
             withheld: self.withheld.iter().map(show).collect(),
+            strikes: self
+                .strikes
+                .iter()
+                .filter(|(_, (_, last))| now_ms.saturating_sub(*last) <= ms(STRIKE_MEMORY))
+                .map(|(net, (count, last))| (SavedNet(*net), *count, self.to_wall(*last)))
+                .collect(),
             saved_ms: Some(self.to_wall(now_ms)),
             mesh_floors: Vec::new(),
         }
@@ -3369,6 +3403,18 @@ impl<B: Blocklist> BlockTable<B> {
         for (key, seen) in events.into_iter().skip(skip) {
             self.events.insert(key, seen);
             self.event_order.push_back((key, seen));
+        }
+        // The last is never later than now, so a wrong clock cannot keep a count past
+        // STRIKE_MEMORY from here. `strike_order` is by time, oldest first.
+        let mut strikes: Vec<(IpNet, u32, u64)> = state
+            .strikes
+            .iter()
+            .map(|(net, count, last)| (net.0, *count, self.to_local(*last).min(now_ms)))
+            .collect();
+        strikes.sort_unstable_by_key(|&(net, _, last)| (last, net));
+        for (net, count, last) in strikes {
+            self.strikes.insert(net, (count, last));
+            self.strike_order.push_back((net, last));
         }
         // ADR-0035: a saved source index names a saved source; it takes this table's index for
         // that name (DEFAULT_SOURCE past MAX_SOURCE_NAMES, or for an index naming nothing).
@@ -8471,6 +8517,226 @@ mod tests {
                         let ids = reader.settled_ids_of(i as u64 + 1, *at_ms, read[j]);
                         prop_assert_eq!(&digest_from(ids), digest, "node {} reads node {}", j + 1, i + 1);
                     }
+                }
+            }
+        }
+    }
+
+    /// A repeated attacker is not started over by a restart (ADR-0003): the count comes back, for
+    /// 24 h from the last block and no longer. A clock that reads early at the restart does not
+    /// stretch that: a time still to come counts as now. A file without counts has none.
+    #[test]
+    fn a_restart_keeps_the_count_of_repeated_blocks_for_its_24_hours() {
+        let ttl = |t: &mut BlockTable<FakeLists>, now: u64| {
+            detect(t, "203.0.113.9", now).expires_ms.unwrap() - now
+        };
+        let mut t = table(1, 64);
+        assert_eq!(ttl(&mut t, T0), 60 * S);
+        let last = T0 + 100 * S;
+        assert_eq!(ttl(&mut t, last), 120 * S);
+        let file = serde_json::to_vec(&t.take_persisted(last)).unwrap();
+        let day = ms(STRIKE_MEMORY);
+        let early = last - 7200 * S;
+        for (read, repeat, want) in [
+            (last + S, last + S + 300 * S, 240),
+            (last + S, last + day, 240),
+            (last + S, last + day + 1, 60),
+            (early, early + day, 240),
+            (early, early + day + 1, 60),
+        ] {
+            let mut r = table(1, 64);
+            r.restore(serde_json::from_slice(&file).unwrap(), |_| true, read);
+            r.tick(repeat);
+            assert_eq!(
+                ttl(&mut r, repeat),
+                want * S,
+                "read {read}, repeated {repeat}"
+            );
+        }
+        let forgotten = t.take_persisted(last + day + 1);
+        assert!(
+            forgotten.strikes.is_empty(),
+            "a count past its day is not written"
+        );
+        assert_eq!(t.take_persisted(last + day).strikes.len(), 1);
+        for (i, at) in [(1, 30), (3, 10), (2, 20), (0, 20)] {
+            t.strike(net_of(i), last + at * S);
+        }
+        let mut saved = t.take_persisted_unsorted(last + 40 * S);
+        saved.sort();
+        let order: Vec<IpNet> = saved.strikes.iter().map(|(net, _, _)| net.0).collect();
+        let by_time = [
+            ip("203.0.113.9"),
+            net_of(3),
+            net_of(0),
+            net_of(2),
+            net_of(1),
+        ];
+        assert_eq!(order, by_time, "written oldest first");
+        let mut old: serde_json::Value = serde_json::from_slice(&file).unwrap();
+        old.as_object_mut().unwrap().remove("strikes");
+        let mut r = table(1, 64);
+        r.restore(serde_json::from_value(old).unwrap(), |_| true, last + S);
+        assert_eq!(ttl(&mut r, last + 300 * S), 60 * S);
+    }
+
+    /// A restart changes no later answer (ADR-0004, ADR-0019): of two nodes with one history of
+    /// detector events, their retractions, operator bans, lifts and flushes, one restarted at any
+    /// moments from the state it last saved, each blocks the same targets, gives every event
+    /// and every retraction the same answer, and has the same own claims.
+    mod restarted {
+        use super::*;
+        use proptest::prelude::*;
+
+        const TARGETS: &[&str] = &[
+            "203.0.113.1",
+            "203.0.113.2",
+            "203.0.113.0/24",
+            "2001:db8::1",
+        ];
+
+        #[derive(Clone, Debug)]
+        enum Op {
+            Signal {
+                source: bool,
+                event: Option<u8>,
+                t: usize,
+                ttl: Option<u64>,
+            },
+            Retract {
+                source: bool,
+                event: u8,
+                t: usize,
+            },
+            Ban {
+                t: usize,
+            },
+            Lift {
+                t: usize,
+            },
+            FlushDetector,
+            Pass {
+                ms: u64,
+            },
+            Restart,
+        }
+
+        fn op() -> impl Strategy<Value = Op> {
+            let t = 0..TARGETS.len();
+            prop_oneof![
+                6 => (any::<bool>(), prop::option::weighted(0.8, 0..4u8), t.clone(), prop::option::weighted(0.8, 1..900u64))
+                    .prop_map(|(source, event, t, ttl)| Op::Signal { source, event, t, ttl }),
+                4 => (any::<bool>(), 0..4u8, t.clone()).prop_map(|(source, event, t)| Op::Retract { source, event, t }),
+                1 => t.clone().prop_map(|t| Op::Ban { t }),
+                1 => t.prop_map(|t| Op::Lift { t }),
+                1 => Just(Op::FlushDetector),
+                3 => prop_oneof![9 => 0..400_000u64, 1 => 0..50 * 3_600_000u64].prop_map(|ms| Op::Pass { ms }),
+                3 => Just(Op::Restart),
+            ]
+        }
+
+        fn name(source: bool) -> &'static str {
+            if source {
+                "ids"
+            } else {
+                "lapi"
+            }
+        }
+
+        fn step(t: &mut BlockTable<FakeLists>, op: &Op, now: u64) -> String {
+            match op {
+                Op::Signal {
+                    source,
+                    event,
+                    t: i,
+                    ttl,
+                } => {
+                    let event = event.map(|e| e.to_string());
+                    let event = event.as_deref().map(|e| (name(*source), e));
+                    match t.detect(
+                        ip(TARGETS[*i]),
+                        "test",
+                        now,
+                        event,
+                        ttl.map(Duration::from_secs),
+                    ) {
+                        Detected::Duplicate => "duplicate".into(),
+                        Detected::Added(a) => {
+                            format!("added {} {:?} new {}", a.claim.id(), a.ttl, a.new)
+                        }
+                        Detected::Refused(why) => why.to_string(),
+                    }
+                }
+                Op::Retract {
+                    source,
+                    event,
+                    t: i,
+                } => {
+                    format!(
+                        "{:?}",
+                        t.retract_detection(
+                            name(*source),
+                            &event.to_string(),
+                            ip(TARGETS[*i]),
+                            now
+                        )
+                    )
+                }
+                Op::Ban { t: i } => {
+                    match t.add_local(ip(TARGETS[*i]), ClaimKind::Operator, "op", now) {
+                        Ok(a) => a.claim.id(),
+                        Err(why) => format!("{why:?}"),
+                    }
+                }
+                Op::Lift { t: i } => match t.lift(ip(TARGETS[*i]), now) {
+                    Ok(mut l) => {
+                        l.retracted.sort();
+                        format!("{l:?}")
+                    }
+                    Err(why) => format!("{why:?}"),
+                },
+                Op::FlushDetector => {
+                    t.flush_detector(now);
+                    String::new()
+                }
+                Op::Pass { .. } | Op::Restart => {
+                    let mut ended = t.tick(now);
+                    ended.sort();
+                    format!("{ended:?}")
+                }
+            }
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: std::env::var("SOKOL_FUZZ_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(2048),
+                max_shrink_iters: 8192,
+                ..ProptestConfig::default()
+            })]
+            #[test]
+            fn a_restart_at_any_moment_changes_no_later_answer(ops in prop::collection::vec(op(), 1..40)) {
+                let (mut steady, mut other) = (table(1, 64), table(1, 64));
+                let mut file = serde_json::to_vec(&other.take_persisted(T0)).unwrap();
+                let mut now = T0;
+                for (n, op) in ops.iter().enumerate() {
+                    if let Op::Pass { ms } = op {
+                        now += ms;
+                    }
+                    if let Op::Restart = op {
+                        // As the node: a copy is written only when the durable part changed.
+                        if other.dirty() {
+                            file = serde_json::to_vec(&other.take_persisted(now)).unwrap();
+                        }
+                        other = table(1, 64);
+                        other.restore(serde_json::from_slice(&file).unwrap(), |_| true, now);
+                        steady.tick(now);
+                        other.tick(now);
+                    } else {
+                        let (a, b) = (step(&mut steady, op, now), step(&mut other, op, now));
+                        prop_assert_eq!(a, b, "step {} {:?}: steady, restarted", n, op);
+                    }
+                    prop_assert_eq!(&steady.applied, &other.applied, "after step {} {:?}", n, op);
+                    prop_assert_eq!(steady.digest(now), other.digest(now), "own claims after step {} {:?}", n, op);
                 }
             }
         }
