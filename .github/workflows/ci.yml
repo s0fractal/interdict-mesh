@@ -5,6 +5,7 @@ on:
     branches: [main]
     tags: ['v*']
   pull_request:
+  workflow_dispatch:   # main after a merge by merge-on-acceptance.yml, which starts no push run
 
 # A new push to a pull request cancels the run of the push before it; main and tags never cancel.
 concurrency:
@@ -513,7 +514,7 @@ jobs:
   candidate-provenance:
     name: candidate origin [${{ matrix.arch }}]
     # Origin attestations only, after the native suites; no public RC or admission.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: [build-test-smoke, kani]
     runs-on: ubuntu-24.04
     permissions:
