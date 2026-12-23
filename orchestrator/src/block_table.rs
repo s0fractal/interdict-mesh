@@ -18,6 +18,8 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::mesh_sync::settled;
+
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 
@@ -462,6 +464,16 @@ pub fn digest_from(mut ids: Vec<ClaimId>) -> String {
     blake3::hash(ids.concat().as_bytes()).to_hex().to_string()
 }
 
+/// [`digest_from`] over borrowed ids, for the digests taken under the table lock.
+fn digest_of_refs(mut ids: Vec<&ClaimId>) -> String {
+    ids.sort_unstable();
+    let mut hasher = blake3::Hasher::new();
+    for id in ids {
+        hasher.update(id.as_bytes());
+    }
+    hasher.finalize().to_hex().to_string()
+}
+
 /// Why `adopt` refuses a claim of a peer that has used its known-claims share (ADR-0025).
 pub const PEER_SHARE_FULL: &str = "peer known-claims share full";
 
@@ -573,6 +585,10 @@ fn first_schema() -> u32 {
     1
 }
 
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
 impl Default for Persisted {
     fn default() -> Self {
         Self {
@@ -586,7 +602,9 @@ impl Default for Persisted {
             sources: Vec::new(),
             support_sources: Vec::new(),
             withheld: Vec::new(),
+            strikes: Vec::new(),
             saved_ms: None,
+            past_shift_ms: 0,
             mesh_floors: Vec::new(),
         }
     }
@@ -606,6 +624,26 @@ impl Persisted {
         self.support.sort_unstable();
         self.support_sources.sort_unstable();
         self.withheld.sort_unstable();
+    }
+}
+
+/// A target as the state file writes it ([`show`]). It is copied as numbers under the table lock;
+/// the writer makes the text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SavedNet(pub IpNet);
+
+impl Serialize for SavedNet {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&show(&self.0))
+    }
+}
+
+impl<'de> Deserialize<'de> for SavedNet {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(d)?;
+        let net = parse_target(&text);
+        net.map(SavedNet)
+            .ok_or_else(|| serde::de::Error::custom("not an address or a prefix"))
     }
 }
 
@@ -669,11 +707,21 @@ pub struct Persisted {
     /// what a peer may hold. A file without it predates the field: every claim counts as offered.
     #[serde(default)]
     pub withheld: Vec<String>,
+    /// Detector blocks counted per target (ADR-0003): (target, count, time of the last), least
+    /// recently struck first, at most MAX_STRIKES, so a restart does not start a repeated attacker over at the base term. A file
+    /// without it predates the field and counts none.
+    #[serde(default)]
+    pub strikes: Vec<(SavedNet, u32, u64)>,
     /// Wall-clock time of this write. A restore keeps no claim longer than it had left then,
     /// so a clock that is wrong at the restart cannot stretch it (ADR-0017). A file without it
     /// predates the field and is restored by its signed ends alone.
     #[serde(default)]
     pub saved_ms: Option<u64>,
+    /// How much later than they were the times of `events` and `strikes` are written: a node whose
+    /// clock starts at 1970 remembers what happened before it, and the file has no time below zero.
+    /// Zero, and left out, once the clock is past the memory's 24 h.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub past_shift_ms: u64,
     /// Per mesh sender, the newest envelope timestamp the process accepted or refused
     /// (MESH-N2): the next process refuses those again, even stamped after its start. Filled
     /// by the node, not the table; at most [`MAX_MESH_FLOORS`].
@@ -683,6 +731,27 @@ pub struct Persisted {
 
 /// Saved mesh replay floors a state file may hold: one per trusted sender.
 pub const MAX_MESH_FLOORS: usize = 4096;
+
+/// A time something remembered happened at, on the table's clock. Signed: after a restart by a
+/// clock that starts at 1970 it lies before zero, and cut to zero it would be younger than it is.
+type Past = i64;
+
+fn past(now_ms: u64) -> Past {
+    Past::try_from(now_ms).unwrap_or(Past::MAX)
+}
+
+/// How long ago `then` was at `now_ms`; none for a time still to come.
+fn age_ms(then: Past, now_ms: u64) -> u64 {
+    u64::try_from(i128::from(now_ms) - i128::from(then)).unwrap_or(0)
+}
+
+/// Detector blocks counted for one target (ADR-0003).
+struct Strikes {
+    count: u32,
+    last: Past,
+    /// When it was struck among the others: two strikes in one millisecond have an order too.
+    turn: u64,
+}
 
 /// Block decisions (claims) with owners, and the kernel maps kept in line with them.
 ///
@@ -712,14 +781,15 @@ pub struct BlockTable<B = KernelBlocklist> {
     /// target that keeps failing goes to the back, so it cannot starve the others.
     retry: std::collections::VecDeque<IpNet>,
     queued: HashSet<IpNet>,
-    strikes: HashMap<IpNet, (u32, u64)>,
-    /// (target, last strike) in the order strikes were taken; an entry whose time no longer
-    /// matches the map is stale and skipped. Compacted when it holds twice MAX_STRIKES.
+    strikes: HashMap<IpNet, Strikes>,
+    /// (target, turn of its last strike), oldest first; an entry whose turn no longer matches
+    /// the map is stale and skipped. Compacted when it holds twice MAX_STRIKES.
     strike_order: std::collections::VecDeque<(IpNet, u64)>,
+    strike_turn: u64,
     strikes_evicted: u64,
     /// Detector events already acted on, keyed by hash of (source, event id), oldest first.
-    events: HashMap<[u8; 16], u64>,
-    event_order: std::collections::VecDeque<([u8; 16], u64)>,
+    events: HashMap<[u8; 16], Past>,
+    event_order: std::collections::VecDeque<([u8; 16], Past)>,
     events_evicted: u64,
     /// Reasons for own detector blocks, per target (ADR-0019).
     support: HashMap<IpNet, Vec<Support>>,
@@ -748,8 +818,9 @@ pub struct BlockTable<B = KernelBlocklist> {
     /// How many of `claims` are dead (`Held::dead`): still held, at most MAX_TICK_FORGETS of them
     /// forgotten a tick, sooner where a new claim needs their place (`insert_held`).
     dead: usize,
-    /// Peers' live claims refused for want of room (ADR-0025), per issuer: id -> end on this
-    /// table's clock. Not held, not enforced, not persisted. While the issuer has no room here
+    /// Peers' live claims refused for want of room (ADR-0025), per issuer: id -> end as signed,
+    /// which the settled digest compares: an end moved to this table's clock and back is another
+    /// one after the wall clock moved a millisecond. Not held, not enforced, not persisted. While the issuer has no room here
     /// they count in this node's view of it (`digest_ids_of`): its digest then matches, and a
     /// node whose share of a peer is full no longer asks that peer for its whole table at every
     /// digest (RC-2 measurement 2026-11-07, finding 4). At most MAX_REFUSED_CLAIMS in all
@@ -867,6 +938,7 @@ impl<B: Blocklist> BlockTable<B> {
             queued: HashSet::new(),
             strikes: HashMap::new(),
             strike_order: std::collections::VecDeque::new(),
+            strike_turn: 0,
             strikes_evicted: 0,
             events: HashMap::new(),
             event_order: std::collections::VecDeque::new(),
@@ -1508,7 +1580,7 @@ impl<B: Blocklist> BlockTable<B> {
     /// first; records nothing.
     fn event_seen(&mut self, source: &str, event: &str, now_ms: u64) -> bool {
         while let Some(&(key, seen)) = self.event_order.front() {
-            if now_ms.saturating_sub(seen) <= ms(EVENT_MEMORY) {
+            if age_ms(seen, now_ms) <= ms(EVENT_MEMORY) {
                 break;
             }
             self.event_order.pop_front();
@@ -1531,8 +1603,8 @@ impl<B: Blocklist> BlockTable<B> {
                 self.events_evicted += 1;
             }
         }
-        self.events.insert(key, now_ms);
-        self.event_order.push_back((key, now_ms));
+        self.events.insert(key, past(now_ms));
+        self.event_order.push_back((key, past(now_ms)));
         self.dirty = true;
     }
 
@@ -1635,9 +1707,7 @@ impl<B: Blocklist> BlockTable<B> {
     /// The count `strike` would return now, without recording it.
     fn next_strike(&self, net: IpNet, now_ms: u64) -> u32 {
         match self.strikes.get(&net) {
-            Some(&(count, last)) if now_ms.saturating_sub(last) <= ms(STRIKE_MEMORY) => {
-                count.saturating_add(1)
-            }
+            Some(s) if age_ms(s.last, now_ms) <= ms(STRIKE_MEMORY) => s.count.saturating_add(1),
             _ => 1,
         }
     }
@@ -1645,31 +1715,38 @@ impl<B: Blocklist> BlockTable<B> {
     /// Records a strike on `net` and returns its count (at least 1). A new target over
     /// MAX_STRIKES makes room by forgetting the least recently struck ones.
     fn strike(&mut self, net: IpNet, now_ms: u64) -> u32 {
+        let had = self
+            .strikes
+            .get(&net)
+            .filter(|s| age_ms(s.last, now_ms) <= ms(STRIKE_MEMORY))
+            .map_or(0, |s| s.count);
+        let count = had.saturating_add(1);
+        self.remember_strikes(net, count, past(now_ms));
+        count
+    }
+
+    /// `net` as the latest struck, with `count` strikes, the last at `last`.
+    fn remember_strikes(&mut self, net: IpNet, count: u32, last: Past) {
         if !self.strikes.contains_key(&net) {
             while self.strikes.len() >= MAX_STRIKES {
-                let Some((old, seen)) = self.strike_order.pop_front() else {
+                let Some((old, turn)) = self.strike_order.pop_front() else {
                     break;
                 };
-                if self.strikes.get(&old).map(|&(_, last)| last) == Some(seen) {
+                if self.strikes.get(&old).map(|s| s.turn) == Some(turn) {
                     self.strikes.remove(&old);
                     self.strikes_evicted += 1;
                 }
             }
         }
-        let entry = self.strikes.entry(net).or_insert((0, now_ms));
-        if now_ms.saturating_sub(entry.1) > ms(STRIKE_MEMORY) {
-            entry.0 = 0;
-        }
-        entry.0 = entry.0.saturating_add(1);
-        entry.1 = now_ms;
-        let count = entry.0;
-        self.strike_order.push_back((net, now_ms));
+        self.strike_turn += 1;
+        let turn = self.strike_turn;
+        self.strikes.insert(net, Strikes { count, last, turn });
+        self.strike_order.push_back((net, turn));
         if self.strike_order_due() {
             let strikes = &self.strikes;
             self.strike_order
-                .retain(|(n, seen)| strikes.get(n).map(|&(_, last)| last) == Some(*seen));
+                .retain(|(n, turn)| strikes.get(n).map(|s| s.turn) == Some(*turn));
         }
-        count
     }
 
     /// Whether `strike_order` holds enough stale entries to compact (amortized: at most one
@@ -2192,15 +2269,18 @@ impl<B: Blocklist> BlockTable<B> {
         if self
             .events
             .get(&event_key(&retract_source, id))
-            .is_some_and(|seen| now_ms.saturating_sub(*seen) <= ms(EVENT_MEMORY))
+            .is_some_and(|seen| age_ms(*seen, now_ms) <= ms(EVENT_MEMORY))
         {
             return DetectorRetraction::Duplicate;
         }
         let key = event_key(source, id);
+        // A reason that ran out holds nothing, whether or not a tick has dropped it yet: the
+        // answer follows from the times, so audit replay gives it too (ADR-0016).
+        let holds = |s: &Support| s.event == Some(key) && s.until.is_none_or(|u| u > now_ms);
         let supported = self
             .support
             .get(&net)
-            .is_some_and(|list| list.iter().any(|s| s.event == Some(key)));
+            .is_some_and(|list| list.iter().any(holds));
         // Every own detector claim that still stands, also one the protected set suspends now
         // (ADR-0012): it would come back when the target leaves the host, and peers that
         // adopted it enforce it meanwhile, so the retraction must reach it too.
@@ -2241,7 +2321,7 @@ impl<B: Blocklist> BlockTable<B> {
             return DetectorRetraction::Duplicate;
         }
         let removed = self.support.get_mut(&net).and_then(|list| {
-            let i = list.iter().position(|s| s.event == Some(key))?;
+            let i = list.iter().position(holds)?;
             Some(list.remove(i))
         });
         if removed.is_some() {
@@ -2575,8 +2655,7 @@ impl<B: Blocklist> BlockTable<B> {
             return Adoption::Held("retracted");
         }
         if let Some(why) = self.no_room_for(claim.issuer) {
-            let end = self.end_of(&claim);
-            self.note_refused(id, claim.issuer, end);
+            self.note_refused(id, claim.issuer, claim.expires_ms);
             return Adoption::Refused(why);
         }
         self.forget_refused(claim.issuer, &id);
@@ -2756,6 +2835,16 @@ impl<B: Blocklist> BlockTable<B> {
     /// long as those claims could live anywhere; this node's own detector claims are retracted
     /// mesh-wide. A later, new decision about `net` is a different claim and is not affected.
     pub fn lift(&mut self, net: IpNet, now_ms: u64) -> Result<Lifted, LiftError> {
+        self.lift_known(net, now_ms, false)
+    }
+
+    /// A lift the audit log records: it succeeded, also where the block it lifted was a peer's,
+    /// which no record of this node names (ADR-0016). It forgets what [`Self::lift`] forgot.
+    pub fn lift_recorded(&mut self, net: IpNet, now_ms: u64) {
+        let _ = self.lift_known(net, now_ms, true);
+    }
+
+    fn lift_known(&mut self, net: IpNet, now_ms: u64, recorded: bool) -> Result<Lifted, LiftError> {
         let net = canonical(net);
         let ids: Vec<ClaimId> = self
             .by_target
@@ -2780,7 +2869,7 @@ impl<B: Blocklist> BlockTable<B> {
                 liftable.push(id);
             }
         }
-        if !blocked {
+        if !blocked && !recorded {
             return Err(if has_static {
                 LiftError::Static
             } else {
@@ -2849,8 +2938,9 @@ impl<B: Blocklist> BlockTable<B> {
     /// their retractions) and retries pending map operations. Returns targets no longer blocked.
     pub fn tick(&mut self, now_ms: u64) -> Vec<IpNet> {
         let mut refused = 0usize;
+        let wall_ms = self.to_wall(now_ms);
         self.refused.retain(|_, ids| {
-            ids.retain(|_, end| end.is_none_or(|e| e > now_ms));
+            ids.retain(|_, end| end.is_none_or(|e| e > wall_ms));
             refused = refused.saturating_add(ids.len());
             !ids.is_empty()
         });
@@ -2966,9 +3056,9 @@ impl<B: Blocklist> BlockTable<B> {
             self.dirty = true;
         }
         self.strikes
-            .retain(|_, (_, last)| now_ms.saturating_sub(*last) <= ms(STRIKE_MEMORY));
-        while let Some(&(net, seen)) = self.strike_order.front() {
-            if self.strikes.get(&net).map(|&(_, last)| last) == Some(seen) {
+            .retain(|_, s| age_ms(s.last, now_ms) <= ms(STRIKE_MEMORY));
+        while let Some(&(net, turn)) = self.strike_order.front() {
+            if self.strikes.get(&net).map(|s| s.turn) == Some(turn) {
                 break;
             }
             self.strike_order.pop_front();
@@ -3142,9 +3232,54 @@ impl<B: Blocklist> BlockTable<B> {
         };
         // A retraction by the issuer forgets its refused claim (`retract`), and a claim taken
         // back before it arrived is never refused (`adopt` answers it from the record).
+        let wall_ms = self.to_wall(now_ms);
         let refused = refused
             .iter()
-            .filter(|(_, end)| end.is_none_or(|e| e > now_ms))
+            .filter(|(_, end)| end.is_none_or(|e| e > wall_ms))
+            .map(|(id, _)| id.clone());
+        held.chain(refused).collect()
+    }
+
+    /// This node's own settled digest, and its clock when taken (`MeshCommand::SettledDigest`):
+    /// [`Self::digest`] over the claims that end more than DIGEST_MARGIN_MS later.
+    pub fn settled_digest(&self, now_ms: u64) -> (u64, String) {
+        let at_ms = self.to_wall(now_ms);
+        let ids = self
+            .claims
+            .iter()
+            .filter(|(id, h)| {
+                h.claim.issuer == self.node_id
+                    && settled(h.claim.expires_ms, at_ms)
+                    && self.shared(id, h, now_ms)
+            })
+            .map(|(id, _)| id)
+            .collect();
+        (at_ms, digest_of_refs(ids))
+    }
+
+    /// The ids `issuer`'s settled digest taken at `at_ms` (its own clock) names if this node sees
+    /// that issuer as it sees itself. Ends are compared as signed, not on this node's clock.
+    /// Claims refused for want of room count as in [`Self::digest_ids_of`].
+    pub fn settled_ids_of(&self, issuer: u64, at_ms: u64, now_ms: u64) -> Vec<ClaimId> {
+        let held = self
+            .claims
+            .iter()
+            .filter(|(id, h)| {
+                h.claim.issuer == issuer
+                    && settled(h.claim.expires_ms, at_ms)
+                    && self.shared(id, h, now_ms)
+            })
+            .map(|(id, _)| id.clone());
+        let Some(refused) = self
+            .refused
+            .get(&issuer)
+            .filter(|_| self.no_room_for(issuer).is_some())
+        else {
+            return held.collect();
+        };
+        let refused = refused
+            .iter()
+            .filter(|(_, end)| settled(**end, at_ms))
             .map(|(id, _)| id.clone());
         held.chain(refused).collect()
     }
@@ -3157,18 +3292,13 @@ impl<B: Blocklist> BlockTable<B> {
     /// 2026-12-04-resend-behind-live). Own claims are never refused here, so these are the ids
     /// [`Self::digest_ids_of`] takes for this node. Not `cfg(test)`: pinned witnesses reach it.
     pub fn digest(&self, now_ms: u64) -> String {
-        let mut ids: Vec<&ClaimId> = self
+        let ids = self
             .claims
             .iter()
             .filter(|(id, h)| h.claim.issuer == self.node_id && self.shared(id, h, now_ms))
             .map(|(id, _)| id)
             .collect();
-        ids.sort_unstable();
-        let mut hasher = blake3::Hasher::new();
-        for id in ids {
-            hasher.update(id.as_bytes());
-        }
-        hasher.finalize().to_hex().to_string()
+        digest_of_refs(ids)
     }
 
     /// Whether the durable part changed since the last [`Self::take_persisted`].
@@ -3226,12 +3356,19 @@ impl<B: Blocklist> BlockTable<B> {
                 )
             })
             .collect();
+        // What is written is at most the memory's 24 h old, so the shift leaves none below zero.
+        let wall_now = self.to_wall(now_ms);
+        let past_shift_ms = ms(STRIKE_MEMORY.max(EVENT_MEMORY)).saturating_sub(wall_now);
+        let written = |then: Past| {
+            let age = age_ms(then, now_ms);
+            wall_now.saturating_add(past_shift_ms).saturating_sub(age)
+        };
         let events = self
             .event_order
             .iter()
             .filter(|(key, seen)| self.events.get(key) == Some(seen))
-            .filter(|(_, seen)| now_ms.saturating_sub(*seen) <= ms(EVENT_MEMORY))
-            .map(|(key, seen)| (crate::p2p::to_hex(key), self.to_wall(*seen)))
+            .filter(|(_, seen)| age_ms(*seen, now_ms) <= ms(EVENT_MEMORY))
+            .map(|(key, seen)| (crate::p2p::to_hex(key), written(*seen)))
             .collect();
         let mut support: Vec<(String, SavedReasons)> = Vec::new();
         let mut support_sources: Vec<(String, Vec<u8>)> = Vec::new();
@@ -3270,7 +3407,17 @@ impl<B: Blocklist> BlockTable<B> {
             sources: self.sources.iter().map(|(name, _)| name.clone()).collect(),
             support_sources,
             withheld: self.withheld.iter().map(show).collect(),
-            saved_ms: Some(self.to_wall(now_ms)),
+            strikes: self
+                .strike_order
+                .iter()
+                .filter_map(|(net, turn)| {
+                    let s = self.strikes.get(net).filter(|s| s.turn == *turn)?;
+                    (age_ms(s.last, now_ms) <= ms(STRIKE_MEMORY))
+                        .then(|| (SavedNet(*net), s.count, written(s.last)))
+                })
+                .collect(),
+            saved_ms: Some(wall_now),
+            past_shift_ms,
             mesh_floors: Vec::new(),
         }
     }
@@ -3295,17 +3442,26 @@ impl<B: Blocklist> BlockTable<B> {
                 None => local,
             }
         };
-        let mut events: Vec<([u8; 16], u64)> = state
+        // A past time is at least as long ago as it was at the write, for the same reason: what
+        // was over of an event's or a strike's 24 h stays over.
+        let shift = state.past_shift_ms;
+        let wall_now = self.to_wall(now_ms);
+        let restored_past = |written: u64| {
+            let age_at = |wall: u64| wall.saturating_add(shift).saturating_sub(written);
+            let age = saved.map_or(0, age_at).max(age_at(wall_now));
+            past(now_ms).saturating_sub(past(age))
+        };
+        let mut events: Vec<([u8; 16], Past)> = state
             .events
             .iter()
-            .filter(|(_, seen)| now_ms.saturating_sub(self.to_local(*seen)) <= ms(EVENT_MEMORY))
             .filter_map(|(hex, seen)| {
                 let bytes = crate::p2p::from_hex(hex).ok()?;
                 Some((
                     <[u8; 16]>::try_from(bytes.as_slice()).ok()?,
-                    self.to_local(*seen),
+                    restored_past(*seen),
                 ))
             })
+            .filter(|(_, seen)| age_ms(*seen, now_ms) <= ms(EVENT_MEMORY))
             .collect();
         events.sort_by_key(|(_, seen)| *seen);
         let skip = events.len().saturating_sub(MAX_EVENTS);
@@ -3318,6 +3474,12 @@ impl<B: Blocklist> BlockTable<B> {
         for (key, seen) in events.into_iter().skip(skip) {
             self.events.insert(key, seen);
             self.event_order.push_back((key, seen));
+        }
+        // In the file's order, least recently struck first, so the same target is the next to be
+        // forgotten.
+        for &(net, count, wall) in &state.strikes {
+            let last = restored_past(wall);
+            self.remember_strikes(net.0, count, last);
         }
         // ADR-0035: a saved source index names a saved source; it takes this table's index for
         // that name (DEFAULT_SOURCE past MAX_SOURCE_NAMES, or for an index naming nothing).
@@ -3347,7 +3509,7 @@ impl<B: Blocklist> BlockTable<B> {
                     },
                     Some(Err(_)) => continue,
                 };
-                let until = until.map(|u| self.to_local(u));
+                let until = until.map(|u| restored_end(self, u));
                 if until.is_none_or(|u| u > now_ms) {
                     let net = canonical(net);
                     // `note_support` refuses a new target past MAX_SUPPORT_TARGETS or once
@@ -3406,7 +3568,15 @@ impl<B: Blocklist> BlockTable<B> {
                 refused += 1;
                 continue;
             };
-            let end = claim.expires_ms.map(|e| restored_end(self, e));
+            // Nor longer than its whole length: a board that starts at 1970 every time writes
+            // that the claim has decades left, and would believe it at the next start. A second of
+            // allowance, since `issue_own` may date a claim some milliseconds ahead. A file
+            // without a write time is restored by its signed ends alone.
+            let end = claim.expires_ms.map(|e| {
+                let whole = e.saturating_sub(claim.issued_ms).saturating_add(1_000);
+                let most = saved.map_or(u64::MAX, |_| now_ms.saturating_add(whole));
+                restored_end(self, e).min(most)
+            });
             if claim.issuer != self.node_id
                 || claim.kind == ClaimKind::Static
                 || end.is_some_and(|e| e <= now_ms)
@@ -8309,6 +8479,671 @@ mod tests {
         }
     }
 
+    /// Three nodes whose clocks differ by up to what the mesh admits (NC-CLOCK-SKEW) and are set
+    /// anew within one span of it (past that: `a_clock_set_back_while_a_claim_is_held_costs_one_snapshot`), one of them with little room for the others' claims, after any
+    /// history of detections, retractions, lost messages and time passing: once each has every
+    /// other's snapshot, no settled digest differs, whichever clock reads it and however late
+    /// within NC-DIGEST-MARGIN. With the plain digest one claim ending in between is enough to
+    /// differ, and the snapshot then asked for cannot change it.
+    mod apart {
+        use super::*;
+        use crate::mesh_sync::DIGEST_MARGIN_MS;
+        use common::replay::MAX_CLOCK_SKEW_MS;
+        use proptest::prelude::*;
+
+        #[derive(Clone, Debug)]
+        enum Op {
+            Signal {
+                node: usize,
+                t: usize,
+                event: u8,
+                ttl: u64,
+            },
+            Retract {
+                node: usize,
+                t: usize,
+                event: u8,
+            },
+            Exchange {
+                from: usize,
+                to: usize,
+            },
+            Pass {
+                ms: u64,
+            },
+            /// The node's wall clock is set to this far ahead of true time.
+            Set {
+                node: usize,
+                ahead: u64,
+            },
+        }
+
+        fn op() -> impl Strategy<Value = Op> {
+            prop_oneof![
+                1 => (0..3usize, 0..=MAX_CLOCK_SKEW_MS)
+                    .prop_map(|(node, ahead)| Op::Set { node, ahead }),
+                4 => (0..3usize, 0..6usize, 0..3u8, 1..180u64)
+                    .prop_map(|(node, t, event, ttl)| Op::Signal { node, t, event, ttl }),
+                1 => (0..3usize, 0..6usize, 0..3u8)
+                    .prop_map(|(node, t, event)| Op::Retract { node, t, event }),
+                2 => (0..3usize, 0..3usize).prop_map(|(from, to)| Op::Exchange { from, to }),
+                2 => (0..40_000u64).prop_map(|ms| Op::Pass { ms }),
+            ]
+        }
+
+        fn target(t: usize) -> String {
+            format!("203.0.113.{t}")
+        }
+
+        /// `from`'s snapshot, taken by its clock, is applied by `to` on its own.
+        fn send(nodes: &mut [BlockTable<FakeLists>], from: usize, to: usize, at: &[u64]) {
+            if from == to {
+                return;
+            }
+            let (claims, ids) = nodes[from].snapshot(at[from]);
+            let issuer = nodes[from].node_id;
+            for c in claims {
+                nodes[to].adopt(c, true, at[to]);
+            }
+            nodes[to].retract(issuer, &ids, at[to]);
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: std::env::var("SOKOL_FUZZ_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(1024),
+                max_shrink_iters: 4096,
+                ..ProptestConfig::default()
+            })]
+            #[test]
+            fn a_settled_digest_differs_for_no_clock_and_no_delay_the_mesh_admits(
+                ops in prop::collection::vec(op(), 1..40),
+                ahead in prop::array::uniform3(0..=MAX_CLOCK_SKEW_MS),
+                late in 0..=DIGEST_MARGIN_MS - MAX_CLOCK_SKEW_MS,
+                set in prop::option::of((0..3usize, 0..=MAX_CLOCK_SKEW_MS)),
+            ) {
+                // The third keeps two claims of each peer and refuses the rest.
+                let two = Envelope { max_known: 2, ..Envelope::unlimited(POLICY.max) };
+                let full = limited(3, Envelope::unlimited(POLICY.max), &[(1, two), (2, two)]);
+                let mut nodes = vec![table(1, 64), table(2, 64), full];
+                let set_clock = |n: &mut BlockTable<FakeLists>, node: usize, to: u64| {
+                    n.set_clock_offset(to as i64 - ahead[node] as i64);
+                };
+                let mut now = T0;
+                let clocks = |now: u64| ahead.map(|a| now + a);
+                for op in ops {
+                    let at = clocks(now);
+                    match op {
+                        Op::Signal { node, t, event, ttl } => {
+                            signal(&mut nodes[node], "ids", &event.to_string(), &target(t), at[node], Some(ttl));
+                        }
+                        Op::Retract { node, t, event } => {
+                            let _ = nodes[node].retract_detection("ids", &event.to_string(), ip(&target(t)), at[node]);
+                        }
+                        Op::Exchange { from, to } => send(&mut nodes, from, to, &at),
+                        Op::Set { node, ahead } => set_clock(&mut nodes[node], node, ahead),
+                        Op::Pass { ms } => {
+                            now += ms;
+                            for (n, at) in nodes.iter_mut().zip(clocks(now)) {
+                                n.tick(at);
+                            }
+                        }
+                    }
+                }
+                let at = clocks(now);
+                for from in 0..3 {
+                    for to in 0..3 {
+                        send(&mut nodes, from, to, &at);
+                    }
+                }
+                let sent: Vec<(u64, String)> =
+                    nodes.iter().zip(at).map(|(n, at)| n.settled_digest(at)).collect();
+                if let Some((node, to)) = set {
+                    set_clock(&mut nodes[node], node, to);
+                }
+                let had: Vec<usize> = (1..=2).map(|i| nodes[2].refused.get(&i).map_or(0, HashMap::len)).collect();
+                let read = clocks(now + late);
+                for (n, at) in nodes.iter_mut().zip(read) {
+                    n.tick(at);
+                }
+                for (i, (at_ms, digest)) in sent.iter().enumerate() {
+                    for (j, reader) in nodes.iter().enumerate() {
+                        // A claim that ended since made room: this node asks for what it refused.
+                        if j == 2 && i < 2 && had[i] > 0 && reader.no_room_for(i as u64 + 1).is_none() {
+                            continue;
+                        }
+                        let ids = reader.settled_ids_of(i as u64 + 1, *at_ms, read[j]);
+                        prop_assert_eq!(&digest_from(ids), digest, "node {} reads node {}", j + 1, i + 1);
+                    }
+                }
+            }
+        }
+    }
+
+    /// What a retraction answers follows from the times, not from whether the second's tick has
+    /// already dropped a reason that ran out.
+    #[test]
+    fn a_reason_that_ran_out_holds_nothing_before_the_tick_either() {
+        for ticked in [false, true] {
+            for (late, want) in [(4_999, "still_held"), (5_000, "not_holding")] {
+                let mut t = table(1, 64);
+                let net = ip("203.0.113.9");
+                t.detect(net, "x", T0, None, None);
+                t.detect(
+                    net,
+                    "x",
+                    T0,
+                    Some(("ids", "1")),
+                    Some(Duration::from_secs(5)),
+                );
+                if ticked {
+                    t.tick(T0 + late);
+                }
+                let got = t.retract_detection("ids", "1", net, T0 + late);
+                assert_eq!(got.label(), want, "ticked {ticked}, {late} ms");
+                assert!(t.is_blocked(net), "the other reason still holds it");
+            }
+        }
+    }
+
+    /// A repeated attacker is not started over by a restart (ADR-0003): the count comes back, for
+    /// 24 h from the last block and no longer. A clock that reads early at the restart does not
+    /// stretch that: a time still to come counts as now. A file without counts has none.
+    #[test]
+    fn a_restart_keeps_the_count_of_repeated_blocks_for_its_24_hours() {
+        let ttl = |t: &mut BlockTable<FakeLists>, now: u64| {
+            detect(t, "203.0.113.9", now).expires_ms.unwrap() - now
+        };
+        let mut t = table(1, 64);
+        assert_eq!(ttl(&mut t, T0), 60 * S);
+        let last = T0 + 100 * S;
+        assert_eq!(ttl(&mut t, last), 120 * S);
+        let file = serde_json::to_vec(&t.take_persisted(last)).unwrap();
+        let day = ms(STRIKE_MEMORY);
+        let early = last - 7200 * S;
+        for (read, repeat, want) in [
+            (last + S, last + S + 300 * S, 240),
+            (last + S, last + day, 240),
+            (last + S, last + day + 1, 60),
+            (early, early + day, 240),
+            (early, early + day + 1, 60),
+        ] {
+            let mut r = table(1, 64);
+            r.restore(serde_json::from_slice(&file).unwrap(), |_| true, read);
+            r.tick(repeat);
+            assert_eq!(
+                ttl(&mut r, repeat),
+                want * S,
+                "read {read}, repeated {repeat}"
+            );
+        }
+        let forgotten = t.take_persisted(last + day + 1);
+        assert!(
+            forgotten.strikes.is_empty(),
+            "a count past its day is not written"
+        );
+        assert_eq!(t.take_persisted(last + day).strikes.len(), 1);
+        let mut old: serde_json::Value = serde_json::from_slice(&file).unwrap();
+        old.as_object_mut().unwrap().remove("strikes");
+        let mut r = table(1, 64);
+        r.restore(serde_json::from_value(old).unwrap(), |_| true, last + S);
+        assert_eq!(ttl(&mut r, last + 300 * S), 60 * S);
+    }
+
+    /// A file written long after the last strike: what was over of its 24 h then is over, also
+    /// when the clock at the restart reads earlier than the write (Codex on #197).
+    #[test]
+    fn an_early_clock_at_a_restart_gives_no_strike_or_event_back_its_spent_hours() {
+        let day = ms(STRIKE_MEMORY);
+        let hour = 3600 * S;
+        let net = ip("203.0.113.9");
+        for (spent, back) in [(23 * hour, 2 * hour), (hour, 0), (day, 5 * hour), (0, hour)] {
+            for (more, want) in [(day - spent, 2), (day - spent + 1, 1)] {
+                let mut t = table(1, 64);
+                t.strike(net, T0);
+                assert!(t.first_sighting("ids", "1", T0));
+                let file = serde_json::to_vec(&t.take_persisted(T0 + spent)).unwrap();
+                let read = T0 + spent - back;
+                let mut r = table(1, 64);
+                r.restore(serde_json::from_slice(&file).unwrap(), |_| true, read);
+                r.tick(read + more);
+                assert_eq!(
+                    r.strike(net, read + more),
+                    want,
+                    "written {spent} ms after the strike, read {back} ms early, {more} ms later"
+                );
+                assert_eq!(
+                    r.first_sighting("ids", "1", read + more),
+                    want == 1,
+                    "the event: {spent}, {back}, {more}"
+                );
+            }
+        }
+    }
+
+    /// The same where the clock starts at 1970, before what the file remembers, and over a second
+    /// such start: the 23 h spent stay spent (Codex on #197).
+    #[test]
+    fn a_clock_that_starts_at_1970_gives_no_strike_or_event_back_its_spent_hours() {
+        let day = ms(STRIKE_MEMORY);
+        let spent = 23 * 3600 * S;
+        let net = ip("203.0.113.9");
+        let read = |file: &[u8]| crate::state_input::parse(file).unwrap();
+        for boot in [0, 5 * S, day - spent, day, day + 1] {
+            for (more, want) in [(day - spent, 2), (day - spent + 1, 1)] {
+                let mut t = table(1, 64);
+                t.strike(net, T0);
+                assert!(t.first_sighting("ids", "1", T0));
+                let first = serde_json::to_vec(&t.take_persisted(T0 + spent)).unwrap();
+                for ran in [None, Some(0), Some(600 * S)] {
+                    let mut r = table(1, 64);
+                    r.restore(read(&first), |_| true, boot);
+                    if let Some(ran) = ran {
+                        let second = r.take_persisted(boot + ran);
+                        assert_eq!(second.past_shift_ms, day.saturating_sub(boot + ran));
+                        let second = serde_json::to_vec(&second).unwrap();
+                        let names = |b: &[u8]| String::from_utf8_lossy(b).contains("past_shift_ms");
+                        assert!(!names(&first), "left out where it is zero");
+                        assert_eq!(names(&second), boot + ran < day);
+                        r = table(1, 64);
+                        r.restore(read(&second), |_| true, boot);
+                    }
+                    let at = boot + more - ran.unwrap_or(0);
+                    r.tick(at);
+                    assert_eq!(r.strike(net, at), want, "start {boot}, {more}, {ran:?}");
+                    assert_eq!(
+                        r.first_sighting("ids", "1", at),
+                        want == 1,
+                        "the event: start {boot}, {more}, {ran:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A board without a clock of its own starts at 1970 every time. The second start reads a file
+    /// the first one wrote, by which the signed end is decades away: the block still ends within
+    /// its own length.
+    #[test]
+    fn a_block_restored_twice_by_a_clock_far_behind_ends_within_its_length() {
+        let net = ip("203.0.113.9");
+        let mut t = table(1, 64);
+        detect(&mut t, "203.0.113.9", T0 + 1_000_000 * S);
+        let mut file = serde_json::to_vec(&t.take_persisted(T0 + 1_000_020 * S)).unwrap();
+        for start in 1..4 {
+            let boot = 5 * S;
+            let mut r = table(1, 64);
+            r.restore(serde_json::from_slice(&file).unwrap(), |_| true, boot);
+            r.tick(boot);
+            assert!(r.is_blocked(net), "start {start}");
+            file = serde_json::to_vec(&r.take_persisted(boot + S)).unwrap();
+            let left = if start == 1 { 40 } else { 61 };
+            r.tick(boot + left * S - 1);
+            assert!(r.is_blocked(net), "start {start}");
+            r.tick(boot + left * S);
+            assert!(!r.is_blocked(net), "start {start}: {left} s after it");
+        }
+    }
+
+    /// At the bound a restarted node forgets the target the other would forget, also among
+    /// strikes of one millisecond (Codex on #197).
+    #[test]
+    fn a_restart_keeps_which_target_is_forgotten_next() {
+        let mut t = table(1, 64);
+        let n = MAX_STRIKES;
+        for i in [1, 0].into_iter().chain(2..n) {
+            t.strike(net_of(i), T0 + (i / 4) as u64);
+        }
+        t.strike(net_of(2), T0 + n as u64);
+        let now = T0 + 200 * S;
+        let mut saved = t.take_persisted_unsorted(now);
+        saved.sort();
+        assert_eq!(saved.strikes.len(), MAX_STRIKES, "one entry a target");
+        let file = serde_json::to_vec(&saved).unwrap();
+        let mut r = table(1, 64);
+        r.restore(serde_json::from_slice(&file).unwrap(), |_| true, now);
+        for (step, i) in (n..n + 6).enumerate() {
+            let left = |t: &mut BlockTable<FakeLists>| {
+                t.strike(net_of(i), now);
+                [1, 0, 3, 4, 5, 6, 2].map(|i| t.strikes.contains_key(&net_of(i)))
+            };
+            let live = left(&mut t);
+            assert_eq!(live, left(&mut r), "after {} more", step + 1);
+            assert_eq!(live, [0, 1, 2, 3, 4, 5, 6].map(|k| k > step || k == 6));
+        }
+        assert_eq!(t.strike_memory(), (MAX_STRIKES, 6));
+    }
+
+    /// A restart changes no later answer (ADR-0004, ADR-0019): of two nodes with one history of
+    /// detector events, their retractions, operator bans, lifts and flushes, one restarted at any
+    /// moments from the state it last saved, each blocks the same targets, gives every event
+    /// and every retraction the same answer, and has the same own claims.
+    mod restarted {
+        use super::*;
+        use proptest::prelude::*;
+
+        const TARGETS: &[&str] = &[
+            "203.0.113.1",
+            "203.0.113.2",
+            "203.0.113.0/24",
+            "2001:db8::1",
+        ];
+
+        #[derive(Clone, Debug)]
+        enum Op {
+            Signal {
+                source: bool,
+                event: Option<u8>,
+                t: usize,
+                ttl: Option<u64>,
+            },
+            Retract {
+                source: bool,
+                event: u8,
+                t: usize,
+            },
+            Ban {
+                t: usize,
+            },
+            Lift {
+                t: usize,
+            },
+            FlushDetector,
+            Pass {
+                ms: u64,
+            },
+            Restart,
+        }
+
+        fn op() -> impl Strategy<Value = Op> {
+            let t = 0..TARGETS.len();
+            prop_oneof![
+                6 => (any::<bool>(), prop::option::weighted(0.8, 0..4u8), t.clone(), prop::option::weighted(0.8, 1..900u64))
+                    .prop_map(|(source, event, t, ttl)| Op::Signal { source, event, t, ttl }),
+                4 => (any::<bool>(), 0..4u8, t.clone()).prop_map(|(source, event, t)| Op::Retract { source, event, t }),
+                1 => t.clone().prop_map(|t| Op::Ban { t }),
+                1 => t.prop_map(|t| Op::Lift { t }),
+                1 => Just(Op::FlushDetector),
+                3 => prop_oneof![9 => 0..400_000u64, 1 => 0..50 * 3_600_000u64].prop_map(|ms| Op::Pass { ms }),
+                3 => Just(Op::Restart),
+            ]
+        }
+
+        fn name(source: bool) -> &'static str {
+            if source {
+                "ids"
+            } else {
+                "lapi"
+            }
+        }
+
+        /// What the node answers; without `ids`, which name the time a claim was issued at, what
+        /// two nodes with different clocks answer alike.
+        fn step(t: &mut BlockTable<FakeLists>, op: &Op, now: u64, ids: bool) -> String {
+            match op {
+                Op::Signal {
+                    source,
+                    event,
+                    t: i,
+                    ttl,
+                } => {
+                    let event = event.map(|e| e.to_string());
+                    let event = event.as_deref().map(|e| (name(*source), e));
+                    match t.detect(
+                        ip(TARGETS[*i]),
+                        "test",
+                        now,
+                        event,
+                        ttl.map(Duration::from_secs),
+                    ) {
+                        Detected::Duplicate => "duplicate".into(),
+                        Detected::Added(a) if !ids => format!("added {:?} new {}", a.ttl, a.new),
+                        Detected::Added(a) => {
+                            format!("added {} {:?} new {}", a.claim.id(), a.ttl, a.new)
+                        }
+                        Detected::Refused(why) => why.to_string(),
+                    }
+                }
+                Op::Retract {
+                    source,
+                    event,
+                    t: i,
+                } => {
+                    let event = event.to_string();
+                    let r = t.retract_detection(name(*source), &event, ip(TARGETS[*i]), now);
+                    if ids {
+                        format!("{r:?}")
+                    } else {
+                        r.label().into()
+                    }
+                }
+                Op::Ban { t: i } => {
+                    match t.add_local(ip(TARGETS[*i]), ClaimKind::Operator, "op", now) {
+                        Ok(a) => {
+                            if ids {
+                                a.claim.id()
+                            } else {
+                                String::new()
+                            }
+                        }
+                        Err(why) => format!("{why:?}"),
+                    }
+                }
+                Op::Lift { t: i } => match t.lift(ip(TARGETS[*i]), now) {
+                    Ok(l) if !ids => format!("{} taken back", l.retracted.len()),
+                    Ok(mut l) => {
+                        l.retracted.sort();
+                        format!("{l:?}")
+                    }
+                    Err(why) => format!("{why:?}"),
+                },
+                Op::FlushDetector => {
+                    t.flush_detector(now);
+                    String::new()
+                }
+                Op::Pass { .. } | Op::Restart => {
+                    let mut ended = t.tick(now);
+                    ended.sort();
+                    format!("{ended:?}")
+                }
+            }
+        }
+
+        proptest! {
+                   #![proptest_config(ProptestConfig {
+                       cases: std::env::var("SOKOL_FUZZ_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(2048),
+                       max_shrink_iters: 8192,
+                       ..ProptestConfig::default()
+                   })]
+                   #[test]
+                   fn a_restart_at_any_moment_changes_no_later_answer(ops in prop::collection::vec(op(), 1..40)) {
+                       let (mut steady, mut other) = (table(1, 64), table(1, 64));
+                       let mut file = serde_json::to_vec(&other.take_persisted(T0)).unwrap();
+                       let mut now = T0;
+                       for (n, op) in ops.iter().enumerate() {
+                           if let Op::Pass { ms } = op {
+                               now += ms;
+                           }
+                           if let Op::Restart = op {
+                               // As the node: a copy is written only when the durable part changed.
+                               if other.dirty() {
+                                   file = serde_json::to_vec(&other.take_persisted(now)).unwrap();
+                               }
+                               other = table(1, 64);
+                               other.restore(serde_json::from_slice(&file).unwrap(), |_| true, now);
+                               steady.tick(now);
+                               other.tick(now);
+                           } else {
+                               let (a, b) = (step(&mut steady, op, now, true), step(&mut other, op, now, true));
+                               prop_assert_eq!(a, b, "step {} {:?}: steady, restarted", n, op);
+                           }
+                           prop_assert_eq!(&steady.applied, &other.applied, "after step {} {:?}", n, op);
+                           prop_assert_eq!(steady.digest(now), other.digest(now), "own claims after step {} {:?}", n, op);
+                       }
+                   }
+
+                   /// A clock that reads early at a restart changes nothing either (ADR-0017): the time
+                   /// a block, a reason, an event or a strike had left when the file was written is the
+                   /// time it has left. The file is written at the restart, so no downtime is lost. One
+                   /// such restart in a history: a claim is saved with its signed end alone, so a second
+                   /// one while the clock is still behind adds the error, up to the claim's length
+            /// (ADR-0004).
+                   #[test]
+                   fn a_restart_with_an_early_clock_changes_no_later_answer(
+                       ops in prop::collection::vec(op(), 1..40),
+                       early in prop_oneof![3 => 0..3 * 3_600_000u64, 1 => Just(u64::MAX)],
+                       at in 0..40usize,
+                   ) {
+                       let (mut steady, mut other) = (table(1, 64), table(1, 64));
+                       let mut now = T0 + 1_000_000 * S;
+                       let mut behind = 0;
+                       for (n, op) in ops.iter().enumerate() {
+                           if let Op::Pass { ms } = op {
+                               now += ms;
+                           }
+                           if matches!(op, Op::Restart) && behind == 0 {
+                               let file = serde_json::to_vec(&other.take_persisted(now - behind)).unwrap();
+                               if n >= at {
+        // Or as a board without a clock: it starts five seconds after 1970.
+        behind = early.min(now - 5_000);
+        }
+                               other = table(1, 64);
+                               other.restore(serde_json::from_slice(&file).unwrap(), |_| true, now - behind);
+                               steady.tick(now);
+                               other.tick(now - behind);
+                           } else {
+                               let a = step(&mut steady, op, now, false);
+                               let b = step(&mut other, op, now - behind, false);
+                               prop_assert_eq!(a, b, "step {} {:?}: steady, restarted {} ms behind", n, op, behind);
+                           }
+                           prop_assert_eq!(&steady.applied, &other.applied, "after step {} {:?}", n, op);
+                       }
+                   }
+               }
+    }
+
+    /// The settled digest still shows what was lost: a claim the peer never got, and one its
+    /// issuer took back and the peer still holds. It leaves out a claim that ends within
+    /// NC-DIGEST-MARGIN, to the millisecond, on both sides alike.
+    #[test]
+    fn a_settled_digest_shows_a_lost_claim_and_a_lost_retraction_until_they_nearly_end() {
+        use crate::mesh_sync::DIGEST_MARGIN_MS;
+        let (mut a, mut b) = (table(1, 64), table(2, 64));
+        let same = |a: &BlockTable<FakeLists>, b: &BlockTable<FakeLists>, now: u64| {
+            let (at_ms, digest) = a.settled_digest(now);
+            digest_from(b.settled_ids_of(1, at_ms, now)) == digest
+        };
+        let lost = signal(&mut a, "ids", "1", "203.0.113.1", T0, Some(300))
+            .unwrap()
+            .claim;
+        let end = lost.expires_ms.unwrap();
+        assert!(!same(&a, &b, T0), "a claim the peer never got");
+        assert!(!same(&a, &b, end - DIGEST_MARGIN_MS - 1));
+        assert!(
+            same(&a, &b, end - DIGEST_MARGIN_MS),
+            "it ends within the margin"
+        );
+        b.adopt(lost, true, T0);
+        assert!(same(&a, &b, T0));
+        a.retract_detection("ids", "1", ip("203.0.113.1"), T0 + S);
+        assert!(!same(&a, &b, T0 + S), "a retraction the peer never got");
+        assert!(same(&a, &b, end - DIGEST_MARGIN_MS));
+    }
+
+    /// Where NC-DIGEST-MARGIN stops: both clocks are set back 29 s, one after the other, while the
+    /// claim is held. At each moment they are within NC-CLOCK-SKEW, but the reader gave the claim
+    /// its end by a clock that is now 29 s behind, and has ended it. It asks for one snapshot, takes
+    /// the claim again to its signed end, and differs no more (Codex on #197).
+    #[test]
+    fn a_clock_set_back_while_a_claim_is_held_costs_one_snapshot() {
+        let (mut a, mut b) = (table(1, 64), table(2, 64));
+        b.set_clock_offset(29_000);
+        let claim = signal(&mut a, "ids", "1", "203.0.113.1", T0, Some(100))
+            .unwrap()
+            .claim;
+        b.adopt(claim.clone(), true, T0);
+        b.set_clock_offset(0);
+        a.set_clock_offset(-29_000);
+        let taken = T0 + 68 * S;
+        let (at_ms, digest) = a.settled_digest(taken);
+        let same =
+            |b: &BlockTable<FakeLists>, now| digest_from(b.settled_ids_of(1, at_ms, now)) == digest;
+        assert!(same(&b, taken));
+        let read = taken + 4 * S;
+        b.tick(read);
+        assert!(
+            !b.is_blocked(ip("203.0.113.1")),
+            "its hundred seconds from then are over"
+        );
+        assert!(!same(&b, read));
+        let (claims, _) = a.snapshot(read);
+        assert_eq!(claims, vec![claim]);
+        for c in claims {
+            b.adopt(c, true, read);
+        }
+        for now in [read, T0 + 100 * S - 1] {
+            b.tick(now);
+            assert!(same(&b, now), "one snapshot was enough");
+        }
+        b.tick(T0 + 100 * S);
+        assert!(!b.is_blocked(ip("203.0.113.1")));
+    }
+
+    /// As `a_full_share_of_a_peer_matches_its_digest_until_room_frees`, for the settled digest:
+    /// claims refused for want of room count by their ends, and stop counting once room frees.
+    #[test]
+    fn a_full_share_of_a_peer_matches_its_settled_digest_until_room_frees() {
+        use crate::mesh_sync::DIGEST_MARGIN_MS;
+        let two = Envelope {
+            max_known: 2,
+            ..Envelope::unlimited(POLICY.max)
+        };
+        let mut a = table(2, 64);
+        let mut b = limited(1, Envelope::unlimited(POLICY.max), &[(2, two)]);
+        let claims: Vec<Claim> = [300, 400, 200, 500]
+            .iter()
+            .enumerate()
+            .map(|(i, ttl)| {
+                let target = format!("203.0.113.{}", 10 + i);
+                signal(&mut a, "ids", &i.to_string(), &target, T0, Some(*ttl))
+                    .unwrap()
+                    .claim
+            })
+            .collect();
+        for c in &claims {
+            b.adopt(c.clone(), true, T0);
+        }
+        assert_eq!(b.refused_len(), 2);
+        let same = |a: &BlockTable<FakeLists>, b: &BlockTable<FakeLists>, now: u64| {
+            let (at_ms, digest) = a.settled_digest(now);
+            digest_from(b.settled_ids_of(2, at_ms, now)) == digest
+        };
+        assert!(same(&a, &b, T0), "the refused claims count");
+        let nearly = claims[2].expires_ms.unwrap() - DIGEST_MARGIN_MS;
+        // This node's wall clock is set forward or back in between, as NTP does all day: the
+        // refused claims are still compared by their signed ends (Codex on #197).
+        for moved in [1, -1, 20_000, -20_000] {
+            b.set_clock_offset(moved);
+            b.tick(nearly - 1);
+            assert!(same(&a, &b, nearly - 1), "the clock moved {moved} ms");
+            b.tick(nearly);
+            assert!(same(&a, &b, nearly), "the clock moved {moved} ms");
+        }
+        b.set_clock_offset(0);
+        assert!(
+            same(&a, &b, nearly),
+            "a refused claim is left out by its end too"
+        );
+        let freed = claims[0].expires_ms.unwrap();
+        a.tick(freed);
+        b.tick(freed);
+        assert!(
+            !same(&a, &b, freed),
+            "with room again the peer asks for what it refused"
+        );
+        b.adopt(claims[3].clone(), true, freed);
+        assert!(same(&a, &b, freed));
+    }
+
     /// A node whose share of a peer is full sees that peer as the peer sees itself: the claims
     /// it refused for want of room count in its view, so the peer's digest matches and no
     /// snapshot is asked for at every digest (RC-2 measurement 2026-11-07, finding 4). Once room
@@ -8378,6 +9213,13 @@ mod tests {
         assert_eq!(view(&b, 2, T0 + 10 * S), vec![long.id()], "ended");
         b.tick(T0 + 9 * S);
         assert_eq!(b.refused_len(), 3, "a tick before its end keeps it");
+        // Its end is a wall-clock time: with that clock five seconds back it has not come.
+        b.set_clock_offset(-(5 * S as i64));
+        assert_eq!(view(&b, 2, T0 + 14 * S), both);
+        b.tick(T0 + 14 * S);
+        assert_eq!(b.refused_len(), 3);
+        assert_eq!(view(&b, 2, T0 + 15 * S), vec![long.id()], "ended");
+        b.set_clock_offset(0);
         b.tick(T0 + 10 * S);
         assert_eq!(b.refused_len(), 2);
         // Another node's retraction of it does not take it back; its issuer's does.

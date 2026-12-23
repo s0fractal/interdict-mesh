@@ -80,6 +80,12 @@
 #                   C7 within 60 s after that node 1 holds node 3's block.
 #                S4 exploratory, observations only: node 2 steps +3600 s and then -3600 s while
 #                   holding its own block; how long each block lasts in real time is printed.
+#                S5 node 2 cut off, node 3 at +20 s again, node 1 taking one 90 s block a second:
+#                   C10 in the 105 s after the first of them ended, node 3 reads at least 5 digests
+#                   of node 1 and at most one differs (every one that differs resends a whole
+#                   table). Node 1 must have answered OK applied to every one, node 3 must hold at
+#                   least 60 of them at the end and see node 1 alone before and after; a counter
+#                   that cannot be read, or falls, fails it.
 #              C8 no node exits; C9 no tick over 500 ms.
 #
 # observe:     a mixed mesh (ADR-0018): node 1 runs --enforce observe, nodes 2 and 3 drop.
@@ -697,6 +703,35 @@ clock)
     t=$(wait_for 150 'test "$(active 2)" = 0' || true)
     echo "OBS  S4 node 2 stepped -3600 s holding a fresh 60 s block: it lasted ${t:-over 150} s more (real)"
     echo "+0" >"$WORK/n2/clock"
+    # S5. Node 2 is cut off first: an idle peer's digests always agree, and node 3 counts
+    # digests of all its peers together, so only without node 2 are they node 1's (Codex on #197).
+    ip link set skv2-h down
+    echo "+20" >"$WORK/n3/clock"
+    peers3() { metric 3 interdict_p2p_active_peers; }
+    wait_for 120 'test "$(peers3)" = 1' >/dev/null || true
+    before=$(peers3)
+    # Both counters in one scrape, or nothing: an unread one is no zero.
+    digests() { in_ns 3 curl -s http://127.0.0.1:9470/metrics | awk '
+        $1 == "interdict_mesh_digest_matches_total" { m = $2 } $1 == "interdict_mesh_digest_mismatches_total" { d = $2 }
+        END { if (m ~ /^[0-9]+$/ && d ~ /^[0-9]+$/) print m, d }' || true; }
+    k=0; taken=0; from=; t0=$SECONDS
+    while [ $((SECONDS - t0)) -lt 205 ]; do
+        [ $((SECONDS - t0)) -ge $k ] || { sleep 0.1; continue; }
+        k=$((k + 1))
+        printf 'ACK\nSIGNAL#s5-%s;ttl=90:clock|198.18.9.%s|-|clock test\n' "$k" "$k" | in_ns 1 nc -U -q1 "$WORK/n1/ipc.sock" >"$WORK/answer" || true
+        grep -q '^OK applied' "$WORK/answer" && taken=$((taken + 1))
+        [ -z "$from" ] && [ $((SECONDS - t0)) -ge 100 ] && from=$(digests)
+    done
+    to=$(digests); held=$(active 3); after=$(peers3)
+    # The count says something only where node 1 took the blocks and node 3 held them.
+    if [ -n "$from" ] && [ -n "$to" ]; then
+        same=$((${to% *} - ${from% *})); differ=$((${to#* } - ${from#* }))
+    else same=-1; differ=-1; fi
+    what="node 3 at +20 s: $differ of $((same + differ)) digests of node 1 differed; node 1 took $taken of $k blocks, node 3 holds $held, peers $before then $after"
+    if [ "$before" = 1 ] && [ "$after" = 1 ] && [ "$taken" = "$k" ] && [ "$held" != down ] && [ "$held" -ge 60 ] \
+        && [ $same -ge 0 ] && [ $differ -ge 0 ] && [ $((same + differ)) -ge 5 ] && [ $differ -le 1 ]; then pass "C10 $what"
+    else flunk "C10 $what"; fi
+    ip link set skv2-h up
     for i in $(seq 1 "$N"); do grep -h 'Rejected envelope\|StaleTimestamp' "$WORK/n$i/node.log" | head -1 | sed "s/^/OBS  node $i log: /" | cut -c1-200; done
     dead=0
     for i in $(seq 1 "$N"); do pid=${NODE_PID[$i]}; { [ -e "/proc/$pid" ] && [ "$(awk '{print $3}' "/proc/$pid/stat")" != Z ]; } || dead=1; done

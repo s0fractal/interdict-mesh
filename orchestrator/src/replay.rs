@@ -389,7 +389,7 @@ impl<'a> Replay<'a> {
             }
             Kind::OperatorUnban => {
                 if let (Some(net), Some(at)) = (net, at(&f)) {
-                    let _ = table.lift(net, at);
+                    table.lift_recorded(net, at);
                 }
             }
             Kind::OperatorFlush => {
@@ -1506,5 +1506,280 @@ mod tests {
         let report = run(&lines);
         assert_eq!(report.mismatched, vec![]);
         assert_eq!(report.reproduced, 2);
+    }
+
+    /// The unban of a block only a peer made is recorded, the peer's claim is not. The lift forgot
+    /// the target's strikes, so the next detection starts at the base again: replay said MISMATCH
+    /// of a node that decided by the rules (2026-12-23).
+    #[test]
+    fn a_recorded_unban_of_a_peers_block_is_replayed() {
+        let unban = "OPERATOR_UNBAN_V4|IP:198.51.100.7|Claims:1|At:1100000".to_string();
+        let lines = |second: &str| {
+            vec![
+                start(60, 600),
+                decision("198.51.100.7", "60s", "new", 1_000_000, "-"),
+                unban.clone(),
+                decision("198.51.100.7", second, "new", 1_102_000, "-"),
+            ]
+        };
+        let report = run(&lines("60s"));
+        assert_eq!((report.mismatched, report.reproduced), (vec![], 2));
+        assert_eq!(
+            run(&lines("120s")).mismatched.len(),
+            1,
+            "a wrong term is still seen"
+        );
+    }
+
+    /// One random history, two readers: the node's table, ticked when the node ticks, and replay
+    /// of the records the node writes for it. An honest log has no mismatch, whatever was decided,
+    /// taken back, banned, lifted, flushed or left to end between two records.
+    mod honest_logs {
+        use super::*;
+        use crate::block_table::{show, Claim, Detected};
+        use proptest::prelude::*;
+
+        const TARGETS: &[&str] = &[
+            "203.0.113.1",
+            "203.0.113.2",
+            "203.0.113.0/24",
+            "2001:db8::1",
+        ];
+
+        #[derive(Clone, Debug)]
+        enum Op {
+            Signal {
+                source: bool,
+                event: Option<u8>,
+                t: usize,
+                ttl: Option<u64>,
+            },
+            Retract {
+                source: bool,
+                event: u8,
+                t: usize,
+            },
+            Ban {
+                t: usize,
+            },
+            Lift {
+                t: usize,
+            },
+            Flush {
+                all: bool,
+            },
+            /// A peer's claim arrives, or is taken back by it: neither is in this node's log.
+            Peer {
+                t: usize,
+                ttl: Option<u64>,
+            },
+            PeerRetract {
+                t: usize,
+            },
+            /// The host's addresses change: the target is never blocked from now on, or no longer.
+            Protect {
+                t: usize,
+            },
+            /// Time passes, and the node ticks at its end or not yet.
+            Pass {
+                ms: u64,
+                tick: bool,
+            },
+        }
+
+        fn op() -> impl Strategy<Value = Op> {
+            let t = 0..TARGETS.len();
+            prop_oneof![
+                6 => (any::<bool>(), prop::option::weighted(0.8, 0..4u8), t.clone(), prop::option::weighted(0.5, 1..900u64))
+                    .prop_map(|(source, event, t, ttl)| Op::Signal { source, event, t, ttl }),
+                4 => (any::<bool>(), 0..4u8, t.clone()).prop_map(|(source, event, t)| Op::Retract { source, event, t }),
+                1 => t.clone().prop_map(|t| Op::Ban { t }),
+                2 => t.clone().prop_map(|t| Op::Lift { t }),
+                2 => (t.clone(), prop::option::weighted(0.8, 1..900u64)).prop_map(|(t, ttl)| Op::Peer { t, ttl }),
+                1 => t.clone().prop_map(|t| Op::PeerRetract { t }),
+                1 => t.prop_map(|t| Op::Protect { t }),
+                1 => any::<bool>().prop_map(|all| Op::Flush { all }),
+                3 => prop_oneof![9 => 0..400_000u64, 1 => 0..50 * 3_600_000u64].prop_map(|ms| Op::Pass { ms, tick: true }),
+                3 => (0..1_500u64).prop_map(|ms| Op::Pass { ms, tick: false }),
+            ]
+        }
+
+        fn name(source: bool) -> &'static str {
+            if source {
+                "ids"
+            } else {
+                "lapi"
+            }
+        }
+
+        /// The record the node writes for `op` at `now` (`enforce_block_local`,
+        /// `retraction_record`, `execute_control`), or none.
+        fn act(
+            table: &mut BlockTable<MemoryLists>,
+            protected: &mut HashSet<usize>,
+            peers: &mut Vec<(usize, String)>,
+            op: &Op,
+            now: u64,
+        ) -> Option<String> {
+            let net = |i: usize| parse_target(TARGETS[i]).unwrap();
+            match op {
+                Op::Signal { t, .. } if protected.contains(t) => Some(format!(
+                    "BLOCK_REFUSED|IP:{}|Protected:host address|Reason:scan",
+                    show(&net(*t))
+                )),
+                Op::Ban { t } if protected.contains(t) => None,
+                Op::Protect { t } => {
+                    if !protected.remove(t) {
+                        protected.insert(*t);
+                    }
+                    let never: HashSet<IpNet> = protected.iter().map(|i| net(*i)).collect();
+                    table.recheck(|n| !never.contains(&n), now);
+                    None
+                }
+                Op::Signal {
+                    source,
+                    event,
+                    t,
+                    ttl,
+                } => {
+                    let (net, id) = (net(*t), event.map(|e| e.to_string()));
+                    let event = id.as_deref().map(|id| (name(*source), id));
+                    let context = format!(
+                        "At:{now}|Event:{}{}",
+                        event.map_or("-".into(), |(s, id)| format!("{s}/{id}")),
+                        ttl.map_or(String::new(), |t| format!("|Ttl:{t}"))
+                    );
+                    let shown = show(&net);
+                    let requested = ttl.map(Duration::from_secs);
+                    Some(
+                        match table.detect_from(
+                            net,
+                            "scan",
+                            now,
+                            Some(name(*source)),
+                            event,
+                            requested,
+                        ) {
+                            Detected::Duplicate => format!("SIGNAL_DUPLICATE|IP:{shown}|{context}"),
+                            Detected::Refused(why) => {
+                                format!("BLOCK_REFUSED|IP:{shown}|Why:{why}|Reason:scan|{context}")
+                            }
+                            Detected::Added(added) => format!(
+                                "DYNAMIC_BLOCK_{}|IP:{shown}|TTL:{}|Reason:scan|Enforced|Claim:{}|{context}",
+                                if net.addr().is_ipv4() { "V4" } else { "V6" },
+                                ttl_label(added.ttl),
+                                if added.new { "new" } else { "merged" },
+                            ),
+                        },
+                    )
+                }
+                Op::Retract { source, event, t } => {
+                    let out =
+                        table.retract_detection(name(*source), &event.to_string(), net(*t), now);
+                    Some(format!(
+                        "DETECTOR_RETRACT|IP:{}|Result:{}|Claims:0|At:{now}|Event:{}/{event}",
+                        show(&net(*t)),
+                        out.label(),
+                        name(*source)
+                    ))
+                }
+                Op::Ban { t } => table
+                    .add_local(net(*t), ClaimKind::Operator, "operator", now)
+                    .ok()
+                    .map(|_| format!("OPERATOR_BAN_V4|IP:{}|At:{now}", show(&net(*t)))),
+                Op::Lift { t } => table
+                    .lift(net(*t), now)
+                    .ok()
+                    .map(|_| format!("OPERATOR_UNBAN_V4|IP:{}|Claims:1|At:{now}", show(&net(*t)))),
+                Op::Flush { all: false } => {
+                    table.flush_detector(now);
+                    Some(format!("OPERATOR_FLUSH|Released:0|At:{now}"))
+                }
+                Op::Flush { all: true } => {
+                    table.flush_all(now);
+                    Some(format!("OPERATOR_FLUSH_ALL|Released:0|At:{now}"))
+                }
+                Op::Peer { t, ttl } => {
+                    let claim = Claim {
+                        issuer: 2,
+                        kind: ClaimKind::Detector,
+                        target: show(&net(*t)),
+                        issued_ms: now,
+                        expires_ms: ttl.map(|t| now + t * 1000),
+                        reason: "peer".into(),
+                    };
+                    peers.push((*t, claim.id()));
+                    table.adopt(claim, !protected.contains(t), now);
+                    None
+                }
+                Op::PeerRetract { t } => {
+                    let (gone, left) = peers.drain(..).partition(|(of, _)| of == t);
+                    *peers = left;
+                    let gone: Vec<(usize, String)> = gone;
+                    let ids: Vec<_> = gone.into_iter().map(|(_, id)| id).collect();
+                    table.retract(2, &ids, now);
+                    None
+                }
+                Op::Pass { tick, .. } => {
+                    if *tick {
+                        table.tick(now);
+                    }
+                    None
+                }
+            }
+        }
+
+        /// The history's peer takes back what it sent: this node holds the claim before, not after.
+        #[test]
+        fn a_history_holds_a_peers_claim_until_the_peer_takes_it_back() {
+            let policy = TtlPolicy {
+                base: Duration::from_secs(60),
+                max: Duration::from_secs(600),
+            };
+            let lists = MemoryLists {
+                nets: HashSet::new(),
+            };
+            let mut table = BlockTable::with_lists(lists, policy, 1);
+            let (mut protected, mut peers) = (HashSet::new(), Vec::new());
+            let ttl = Some(300);
+            let ops = [
+                (Op::Peer { t: 0, ttl }, 1),
+                (Op::Peer { t: 1, ttl }, 2),
+                (Op::PeerRetract { t: 0 }, 1),
+                (Op::PeerRetract { t: 1 }, 0),
+            ];
+            for (now, (op, held)) in (1_700_000_000_000u64..).zip(ops) {
+                act(&mut table, &mut protected, &mut peers, &op, now);
+                assert_eq!(table.digest_ids_of(2, now).len(), held, "after {op:?}");
+            }
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: std::env::var("SOKOL_FUZZ_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(2048),
+                max_shrink_iters: 8192,
+                ..ProptestConfig::default()
+            })]
+            #[test]
+            fn an_honest_log_replays_without_a_mismatch(ops in prop::collection::vec(op(), 1..40)) {
+                let first = start(60, 600);
+                let policy = TtlPolicy { base: Duration::from_secs(60), max: Duration::from_secs(600) };
+                let mut table = BlockTable::with_lists(MemoryLists { nets: HashSet::new() }, policy, 1);
+                let (mut lines, mut now, mut decisions) = (vec![first], 1_700_000_000_000u64, 0);
+                let (mut protected, mut peers) = (HashSet::new(), Vec::new());
+                for op in &ops {
+                    if let Op::Pass { ms, .. } = op {
+                        now += ms;
+                    }
+                    let line = act(&mut table, &mut protected, &mut peers, op, now);
+                    let refused = line.as_ref().is_some_and(|l| l.contains("|Protected:"));
+                    lines.extend(line);
+                    decisions += u64::from(!refused && matches!(op, Op::Signal { .. } | Op::Retract { .. }));
+                }
+                let report = run(&lines);
+                prop_assert_eq!(&report.mismatched, &vec![], "{:#?}", lines);
+                prop_assert_eq!(report.reproduced, decisions);
+            }
+        }
     }
 }

@@ -857,6 +857,12 @@
     },
     {
       "path": "orchestrator/src/state_input.rs",
+      "setting": "State.past_shift_ms",
+      "category": "protocol-format",
+      "reason": "How much later than they were the remembered times are written, by a clock in the first day of 1970"
+    },
+    {
+      "path": "orchestrator/src/state_input.rs",
       "setting": "State.saved_ms",
       "category": "protocol-format",
       "reason": "When the node's own state file was written"
@@ -1771,6 +1777,13 @@
       "value": "1",
       "category": "internal-heuristic",
       "reason": "The first strike of a target"
+    },
+    {
+      "path": "orchestrator/src/block_table.rs",
+      "fn": "restore",
+      "value": "1_000",
+      "category": "internal-heuristic",
+      "reason": "A second over a claim's whole length: issue_own may date it some milliseconds ahead"
     },
     {
       "path": "orchestrator/src/block_table.rs",

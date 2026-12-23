@@ -856,6 +856,8 @@ pub enum NetworkMessage {
 
 /// This node understands `MeshCommand::AuditHead` (ADR-0021).
 pub const FEATURE_AUDIT_HEAD: &str = "audit-head";
+/// This node understands `MeshCommand::SettledDigest` (ADR-0013, amendment 2026-12-23).
+pub const FEATURE_SETTLED_DIGEST: &str = "settled-digest";
 
 impl NetworkMessage {
     pub fn handshake(node_id: u64) -> Self {
@@ -863,7 +865,10 @@ impl NetworkMessage {
             node_id,
             wire_min: WIRE_VERSION_MIN,
             wire_max: WIRE_VERSION_MAX,
-            features: vec![FEATURE_AUDIT_HEAD.to_string()],
+            features: vec![
+                FEATURE_AUDIT_HEAD.to_string(),
+                FEATURE_SETTLED_DIGEST.to_string(),
+            ],
         }
     }
 }
@@ -1048,6 +1053,10 @@ pub const URGENT_QUEUE: usize = 256;
 pub const BULK_QUEUE: usize = 64;
 
 impl PeerLink {
+    fn announced(&self, feature: &str) -> bool {
+        self.features.iter().any(|f| f == feature)
+    }
+
     fn for_command(&self, command: &MeshCommand) -> &mpsc::Sender<SecureEnvelope> {
         if command.urgent() {
             &self.urgent
@@ -1187,6 +1196,13 @@ impl PeerRegistry {
 
     pub fn on_peer_up(&self, tx: mpsc::UnboundedSender<SocketAddr>) {
         *self.peer_up.lock().unwrap_or_else(|p| p.into_inner()) = Some(tx);
+    }
+
+    /// Whether some connected peer announced `feature`, and whether some did not.
+    pub async fn announced(&self, feature: &str) -> (bool, bool) {
+        let peers = self.peers.read().await;
+        let mut links = peers.values().map(|(link, _, _)| link.announced(feature));
+        (links.clone().any(|a| a), links.any(|a| !a))
     }
 
     /// Sends one command to one connected peer.
@@ -1343,10 +1359,10 @@ impl PeerRegistry {
         let mut by_node: HashMap<u64, Vec<(u64, &SocketAddr, &PeerLink)>> = HashMap::new();
         for (addr, (link, id, conn)) in peers.iter() {
             // A peer that did not announce the command's feature would drop the connection.
-            if let Some(feature) = command.feature() {
-                if !link.features.iter().any(|f| f == feature) {
-                    continue;
-                }
+            if command.feature().is_some_and(|f| !link.announced(f))
+                || command.replaced_for().is_some_and(|f| link.announced(f))
+            {
+                continue;
             }
             by_node.entry(*id).or_default().push((*conn, addr, link));
         }
@@ -2068,6 +2084,31 @@ mod tests {
         }
     }
 
+    /// A digest is hashed under the table lock, so each of the two is computed only when some
+    /// connected peer reads it: nobody connected needs neither, a mixed mesh both.
+    #[tokio::test]
+    async fn the_mesh_says_whether_some_peer_has_a_feature_and_whether_some_lacks_it() {
+        for (peers, want) in [
+            (vec![], (false, false)),
+            (vec![true], (true, false)),
+            (vec![false, false], (false, true)),
+            (vec![true, false], (true, true)),
+        ] {
+            let registry = PeerRegistry::new(TrustStore::default());
+            for (node, has) in (2u64..).zip(peers.iter()) {
+                let other = if *has { "f" } else { "g" };
+                let link = PeerLink {
+                    urgent: mpsc::channel(1).0,
+                    bulk: mpsc::channel(1).0,
+                    features: vec![other.to_string()].into(),
+                };
+                let addr = format!("127.0.0.1:{node}").parse().unwrap();
+                registry.add_peer(addr, link, node, node).await;
+            }
+            assert_eq!(registry.announced("f").await, want, "{peers:?}");
+        }
+    }
+
     /// ADR-0021: a command that needs a handshake feature goes only to peers that announced it;
     /// an older peer would refuse the frame and drop the connection. Others still go to all.
     #[tokio::test]
@@ -2762,6 +2803,11 @@ mod tests {
         tokio::spawn(async move { connect_to_peer(addr, 2, n2c, reg2c, tx2).await });
         tokio::time::sleep(Duration::from_millis(500)).await;
 
+        // Each side keeps what the other announced: without it a command that needs a feature
+        // would never be sent, and nothing would say so.
+        for reg in [&reg1, &reg2] {
+            assert_eq!(reg.announced(FEATURE_SETTLED_DIGEST).await, (true, false));
+        }
         let cmd = alert;
         reg1.broadcast(&cmd("10.0.0.21"), 1, &n1).await.unwrap();
         reg2.broadcast(&cmd("10.0.0.12"), 2, &n2).await.unwrap();

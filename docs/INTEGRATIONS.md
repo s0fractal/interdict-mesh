@@ -393,7 +393,11 @@ claim keeps its own expiry but is enforced here for at most `--block-ttl-max`.
 - Every 15 s each node sends a digest of its own claims; a peer whose view of them differs asks
   for them (SyncRequest), so a node that missed messages (a partition, a full send queue)
   converges without waiting for a reconnect. `interdict_mesh_digest_matches_total` and
-  `interdict_mesh_digest_mismatches_total` count the digests that agreed and differed. A node speaks only for itself: a snapshot carrying
+  `interdict_mesh_digest_mismatches_total` count the digests that agreed and differed. Between
+  nodes that both announce `settled-digest` the digest leaves out claims with 60 s or less left, so
+  clocks that differ within the ±30 s window do not make equal views differ; a lost block that short
+  is not repaired by it. An older peer still gets the plain digest and asks for a whole table
+  whenever a claim ended in between. A node speaks only for itself: a snapshot carrying
   another node's claim closes the connection, so one peer cannot forge quorum votes. Connect the
   nodes as a full mesh. A node removed from the peers file loses its claims' effect on
   `RELOAD_PEERS`. All nodes of a mesh must run this protocol version.

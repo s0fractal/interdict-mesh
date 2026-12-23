@@ -153,7 +153,7 @@ of one entry (`measure_memory_at_bounds`, `measure_memory_at_all_bounds`; aarch6
 | Table | Bound | Kept for | Heap per entry | State file per entry | At the bound: heap / file |
 |---|---|---|---|---|---|
 | Detector event ids | 65 536 | 24 h | 74 B | 48 B | 4.8 MB / 3.1 MB |
-| Strikes (TTL escalation) | 65 536 addresses | 24 h | 114 B | not saved | 7.5 MB / 0 |
+| Strikes (TTL escalation) | 65 536 addresses | 24 h | 114 B | 31 B (since 2026-12-23) | 7.5 MB / 2.0 MB |
 | Reasons of own blocks (ADR-0019) | 524 288 reasons (≤ 8 per address, any of 262 144 addresses) | the block's end | 52 B (8 per address) | 50 B | 27 MB / 26 MB at 8 per address; at every bound (262 144 addresses × 2) the table grows by 40 MB heap, 4 MB file |
 | Claims, own and peers' | 262 144 | the claim's end | 737 B (4-byte reason) to 1 245 B (512-byte) | 119–627 B, own only | up to 326 MB / 164 MB |
 | Retraction records | 262 144 | claim's end + 600 s | 218 B | 80 B, own only | 57 MB / 21 MB |
@@ -193,9 +193,9 @@ What to plan with:
   60 s it brought 3.2 GB to 1.3 GB, the longest tick as before. `MALLOC_ARENA_MAX=2` gave 1.1 GB, but a
   longest tick of 0.46 s against 0.26 s; the unit leaves the allocator at its default, because the tick's margin to
   S7 is the RC-2 condition.
-- **State file** ≤ **228 MiB** with reasons of plain text (all own claims with 512-byte reasons,
+- **State file** ≤ **234 MiB** (measured 2026-12-23) with reasons of plain text (all own claims with 512-byte reasons,
   every record kept), plus 44 B per mesh sender (at most 4 096). A reason the writer must escape
-  can make it longer, up to the reader's limit `MAX_STATE_BYTES` (981 MiB).
+  can make it longer, up to the reader's limit `MAX_STATE_BYTES` (986 MiB).
 - **State write per tick:** inside the maintenance tick, `take_persisted_unsorted` copies the
   durable part under the table lock, so for that long the tick, IPC answers and mesh adoption
   wait; the writer thread then sorts, serializes, writes, fsyncs and renames. It happens on

@@ -222,3 +222,63 @@ in r8. One run, agreeing with the diagnostic r13. S7 is not shown by it: B's lon
 - r15 ran before the mark. r16, with it, sent its last whole table at 126 s and none in the
   260 s after; B's longest tick was 0.498 s. One run: the mark does not starve the digest under
   this churn.
+
+## Amendment 2026-12-23: a digest says when it was taken, and leaves out what is about to end
+
+**The defect.** Sender and peer each counted the claims live on their own clock. A claim that ended
+between the two readings was in one hash and not in the other, so the peer asked for the whole
+table, and the snapshot could not repair it: the claim had ended for one of them and not for the
+other. The mesh admits clocks up to 30 s apart (NC-CLOCK-SKEW). Two tables that agree in every
+claim, claims ending steadily, 400 digests each (a run of the block table, not of a mesh):
+
+| reader ahead by | 1 end/s | 10 ends/s |
+|---|---|---|
+| 0 | 0 | 0 |
+| 20 ms | 16 | 78 |
+| 100 ms | 48 | 326 |
+| 500 ms | 204 | 396 |
+| 2 s | 396 | 396 |
+
+So nodes half a second apart resent whole tables at every second digest, at the bounds tens of MiB.
+
+**Decision.** `SettledDigest` carries the sender's clock and names only the claims whose signed end
+is more than NC-DIGEST-MARGIN (60 s) later. The peer picks the same claims by those signed ends
+against the time carried, never against its own clock. It goes to peers that announced
+`settled-digest` in the handshake; the others get `Digest` as before, so a mesh is upgraded node by
+node. Each is hashed only if a connected peer reads it.
+
+**The cost.** A lost claim or retraction with 60 s or less left is not shown by the digest. It could
+have been repaired for its last seconds only: a digest comes every 15 s. A mesh whose every block
+is that short is repaired at reconnection alone. The peer ends a held claim on its own clock, which
+no step moves (ADR-0017). If clocks are set back while it is held, each step within the skew but the
+whole way past it, the peer may end it early and ask for a snapshot; that one gives it back
+(`a_clock_set_back_while_a_claim_is_held_costs_one_snapshot`). Remembering ended claims so as to
+save that one snapshot was not worth its memory at the bounds. While both kinds of peers are connected, the tick
+hashes twice.
+
+**Rejected.**
+- **Comparing as of the envelope's timestamp, without a margin.** A peer whose clock is ahead has
+  already forgotten the claims that ended for it, and the sender still names them.
+- **Trying the plain digest against several moments.** One hash of the table for every claim that
+  ended in the window, and the same forgotten claims.
+- **A new field in `Digest`.** An older peer would compare the hash it knows with the new one.
+
+**Checked.** `a_settled_digest_differs_for_no_clock_and_no_delay_the_mesh_admits` (three nodes,
+random histories and clocks), `a_settled_digest_shows_a_lost_claim_and_a_lost_retraction_until_they_nearly_end`,
+`a_full_share_of_a_peer_matches_its_settled_digest_until_room_frees`,
+`a_settled_digest_is_compared_as_of_the_time_it_carries`, `each_peer_gets_the_one_digest_it_understands`.
+
+**Effect.** `bench/mesh.sh clock`, C10, three real nodes in one VM (aarch64, kernel 6.8), node 3 at
++20 s, node 1 taking a 90 s block a second; one run of each binary, 2026-12-23:
+
+| binary | digests node 3 read | differed |
+|---|---|---|
+| c85e97e (before) | 11 | 6 (C10 fails) |
+| 56e407c (after) | 11 | 0 |
+
+The five that agreed before the change are what node 2's would be, which issued nothing.
+A later run asks for more than the count, since an idle peer's digests always agree: node 1 took 188
+of 188 blocks, node 3 held 69 at the end and saw both peers before and after; 0 of 11 differed.
+With the old binary on node 3 alone the mesh forms and passes every other limit of the mode; node 3
+still gets the plain digest, and 5 of the 10 it read differed. The change helps between nodes that
+both have it.
