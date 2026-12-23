@@ -2084,6 +2084,31 @@ mod tests {
         }
     }
 
+    /// A digest is hashed under the table lock, so each of the two is computed only when some
+    /// connected peer reads it: nobody connected needs neither, a mixed mesh both.
+    #[tokio::test]
+    async fn the_mesh_says_whether_some_peer_has_a_feature_and_whether_some_lacks_it() {
+        for (peers, want) in [
+            (vec![], (false, false)),
+            (vec![true], (true, false)),
+            (vec![false, false], (false, true)),
+            (vec![true, false], (true, true)),
+        ] {
+            let registry = PeerRegistry::new(TrustStore::default());
+            for (node, has) in (2u64..).zip(peers.iter()) {
+                let other = if *has { "f" } else { "g" };
+                let link = PeerLink {
+                    urgent: mpsc::channel(1).0,
+                    bulk: mpsc::channel(1).0,
+                    features: vec![other.to_string()].into(),
+                };
+                let addr = format!("127.0.0.1:{node}").parse().unwrap();
+                registry.add_peer(addr, link, node, node).await;
+            }
+            assert_eq!(registry.announced("f").await, want, "{peers:?}");
+        }
+    }
+
     /// ADR-0021: a command that needs a handshake feature goes only to peers that announced it;
     /// an older peer would refuse the frame and drop the connection. Others still go to all.
     #[tokio::test]
@@ -2778,6 +2803,11 @@ mod tests {
         tokio::spawn(async move { connect_to_peer(addr, 2, n2c, reg2c, tx2).await });
         tokio::time::sleep(Duration::from_millis(500)).await;
 
+        // Each side keeps what the other announced: without it a command that needs a feature
+        // would never be sent, and nothing would say so.
+        for reg in [&reg1, &reg2] {
+            assert_eq!(reg.announced(FEATURE_SETTLED_DIGEST).await, (true, false));
+        }
         let cmd = alert;
         reg1.broadcast(&cmd("10.0.0.21"), 1, &n1).await.unwrap();
         reg2.broadcast(&cmd("10.0.0.12"), 2, &n2).await.unwrap();
