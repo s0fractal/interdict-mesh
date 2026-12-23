@@ -539,7 +539,8 @@ waits for the audit. The node reports itself degraded instead: `interdict_audit_
 `MODE=DEGRADED` in its heartbeat to the dashboard, `interdict_audit_write_errors_total`,
 `interdict_audit_lost_total` and `interdict_audit_last_sync_age_seconds`. It keeps reopening the log (which
 drops a torn record) and, once it can write again, records how many records were lost
-(`AUDIT_LOST|Records:<n>`), so the gap is visible in the chain itself.
+(`AUDIT_LOST|Records:<n>`), so the gap is visible in the chain itself. The count waits in memory until then: if the
+process ends before the log can be written, the gap has no mark, and only the metrics scraped before that show it.
 
 ## BGP Flowspec (upstream drops)
 

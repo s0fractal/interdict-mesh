@@ -26,6 +26,9 @@ use crate::SentinelDb;
 /// (2 + 64 + 2×64 + 2) × 5 s, including fixed-target cleanup failures. The worker
 /// runs apart from the main tick and shutdown preempts it (numerical review N06).
 pub const MAX_OPS_PER_ROUND: usize = 64;
+/// Of these, the announcements that wait keep this many: withdrawals gobgpd does not carry
+/// out would else take every round whole, and a new block would never go upstream.
+pub const ANNOUNCES_PER_ROUND: usize = MAX_OPS_PER_ROUND / 4;
 /// One gobgp call; a call that takes longer is killed. Read both RIB families
 /// before continuing its plan or planning a later round; kill is not remote rollback.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(5);
@@ -526,7 +529,8 @@ fn has_canonical_discard(path: &serde_json::Value) -> bool {
 }
 
 /// Withdraw owned paths no longer wanted; announce missing or non-discard wanted paths, at most
-/// `MAX_OPS_PER_ROUND` operations, withdrawals first (they unblock traffic).
+/// `MAX_OPS_PER_ROUND` operations, withdrawals first (they unblock traffic), with
+/// `ANNOUNCES_PER_ROUND` of them left for the announcements that wait.
 #[cfg(test)]
 pub fn plan(
     wanted: &HashSet<IpNet>,
@@ -572,7 +576,7 @@ fn plan_after(
     let mut announce: Vec<IpNet> = wanted.difference(discard).copied().collect();
     rotate_after(&mut withdraw, cursor.withdraw);
     rotate_after(&mut announce, cursor.announce);
-    withdraw.truncate(MAX_OPS_PER_ROUND);
+    withdraw.truncate(MAX_OPS_PER_ROUND - announce.len().min(ANNOUNCES_PER_ROUND));
     announce.truncate(MAX_OPS_PER_ROUND - withdraw.len());
     (announce, withdraw)
 }
@@ -1857,6 +1861,93 @@ esac
         assert_eq!(actual.discard.contains(&tail), !deleting);
     }
 
+    /// Rules gobgpd does not withdraw stay in every plan. However many there are, each new
+    /// block gets its command, and what is withdrawn still goes first.
+    #[test]
+    fn withdrawals_that_never_succeed_leave_room_for_new_blocks() {
+        for stuck in [1, MAX_OPS_PER_ROUND - 1, MAX_OPS_PER_ROUND, 1000] {
+            let observed: HashSet<IpNet> = (0..stuck)
+                .map(|i| one(&format!("10.9.{}.{}", i / 250, i % 250)))
+                .collect();
+            let wanted: HashSet<IpNet> = quota_nets(false).into_iter().collect();
+            let (mut discard, mut cursor) = (observed.clone(), PlanCursor::default());
+            let mut withdrawn = HashSet::new();
+            let rounds = wanted.len().div_ceil(ANNOUNCES_PER_ROUND);
+            for _ in 0..rounds {
+                let (announce, withdraw) = plan_after(&wanted, &observed, &discard, &cursor);
+                assert!(announce.len() + withdraw.len() <= MAX_OPS_PER_ROUND);
+                assert!(withdraw.len() >= stuck.min(MAX_OPS_PER_ROUND - ANNOUNCES_PER_ROUND));
+                for net in withdraw {
+                    withdrawn.insert(net);
+                    cursor.considered(false, net);
+                }
+                for net in announce {
+                    discard.insert(net);
+                    cursor.considered(true, net);
+                }
+            }
+            assert!(
+                wanted.is_subset(&discard),
+                "{stuck} stuck withdrawals keep a new block from being announced"
+            );
+            assert!(withdrawn.len() >= stuck.min(MAX_OPS_PER_ROUND));
+        }
+        // Nothing to announce: withdrawals have the round whole.
+        let observed: HashSet<IpNet> = quota_nets(false).into_iter().collect();
+        let (_, withdraw) = plan(&HashSet::new(), &observed, &observed);
+        assert_eq!(withdraw.len(), MAX_OPS_PER_ROUND);
+    }
+
+    /// The same end to end: the worker against a gobgpd that answers every withdrawal and
+    /// carries out none (another writer's path under our community, ADR-0008).
+    #[tokio::test]
+    async fn a_new_block_is_announced_past_64_rules_that_do_not_go() {
+        let fixture = budget_fixture(false);
+        let template: serde_json::Value = serde_json::from_str(RIB).unwrap();
+        let rib = |nets: &[IpNet]| {
+            let paths = nets.iter().map(|net| {
+                let mut path = template["[source: 198.51.100.7/32]"][0].clone();
+                path["nlri"]["value"][0]["value"]["prefix"] = net.to_string().into();
+                (format!("[source: {net}]"), serde_json::json!([path]))
+            });
+            serde_json::Value::Object(paths.collect()).to_string()
+        };
+        let mut nets = quota_nets(false);
+        nets.truncate(MAX_OPS_PER_ROUND);
+        std::fs::write(fixture.dir.join("current.json"), rib(&nets)).unwrap();
+        let new = one("203.0.113.77");
+        nets.push(new);
+        std::fs::write(fixture.dir.join("effect.json"), rib(&nets)).unwrap();
+        let script = std::fs::read_to_string(fixture.dir.join("gobgp")).unwrap();
+        let changed = script.replace(
+            "*' add '*|*' del '*)\n    if [ -f effect ]",
+            "*' add '*|*' del '*)\n    if [ \"${*#* add }\" != \"$*\" ]",
+        );
+        assert_ne!(script, changed);
+        std::fs::write(fixture.dir.join("gobgp"), changed).unwrap();
+        let (_wanted_tx, wanted_rx) = watch::channel(HashSet::from([new]));
+        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
+        let worker = tokio::spawn(run_worker(
+            copy_cli(&fixture.cli),
+            wanted_rx,
+            shutdown_rx,
+            Arc::new(fixture.db()),
+            Arc::new(Readback::default()),
+        ));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut there = false;
+        while !there && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            there = fixture.cli.observed().await.unwrap().discard.contains(&new);
+        }
+        worker.abort();
+        let _ = worker.await;
+        assert!(
+            there,
+            "64 rules that do not go keep a new block from being announced"
+        );
+    }
+
     #[test]
     fn rotating_plans_preserve_quota_priority_and_wrap_stale_cursors() {
         let nets = quota_nets(false);
@@ -1866,8 +1957,8 @@ esac
         let mut served = HashSet::new();
         for _ in 0..2 {
             let (announce, withdraw) = plan_after(&wanted, &observed, &observed, &cursor);
-            assert!(announce.is_empty(), "withdrawals retain strict priority");
-            assert_eq!(withdraw.len(), MAX_OPS_PER_ROUND);
+            assert_eq!(announce.len(), ANNOUNCES_PER_ROUND);
+            assert_eq!(withdraw.len(), MAX_OPS_PER_ROUND - ANNOUNCES_PER_ROUND);
             for net in withdraw {
                 served.insert(net);
                 cursor.considered(false, net);
@@ -1886,16 +1977,19 @@ esac
             }
         }
         assert_eq!(served, wanted);
-        // When only one announce slot remains, the withdrawal cursor must not
+        // One announcement more than its share: the withdrawal cursor must not
         // repeatedly select the first announce of a different address family.
         let observed: HashSet<_> = nets.iter().copied().take(MAX_OPS_PER_ROUND - 1).collect();
-        let wanted: HashSet<_> = quota_nets(true).into_iter().take(2).collect();
+        let wanted: HashSet<_> = quota_nets(true)
+            .into_iter()
+            .take(ANNOUNCES_PER_ROUND + 1)
+            .collect();
         cursor = PlanCursor::default();
         served.clear();
         for _ in 0..2 {
             let (announce, withdraw) = plan_after(&wanted, &observed, &observed, &cursor);
-            assert_eq!(withdraw.len(), MAX_OPS_PER_ROUND - 1);
-            assert_eq!(announce.len(), 1);
+            assert_eq!(withdraw.len(), MAX_OPS_PER_ROUND - ANNOUNCES_PER_ROUND);
+            assert_eq!(announce.len(), ANNOUNCES_PER_ROUND);
             for net in withdraw {
                 cursor.considered(false, net);
             }

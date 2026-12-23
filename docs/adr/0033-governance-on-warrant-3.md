@@ -23,7 +23,8 @@ decisions were migrated from Git at `0fec343a` (the commit that added the store 
 migration script; its `verify` replays it IDENTICAL; the script is then deleted). Tiers are roles in
 `.warrant/v3.json`: `contract/owner` (`s0fractal`) accepts `active` and `retired` versions,
 `contract/agent` (`agent`) accepts `provisional` ones, `contract/author` (`claude`, `codex`) files
-versions.
+versions. The schema closes `active` and `provisional` (`closed`, since 2026-12-22): a reader who has only the address
+(`warrant-agent rely`) is told `RELY` of a contract in force and `NOT DONE` of a retired one, which read `RELY` before.
 
 **Acceptance stays the SSH signature.** The owner's manifest (`docs/witness-manifest.json`, ADR-0023)
 pins, besides the witness bodies, closures, build and trust root, each owner-tier contract's leaf

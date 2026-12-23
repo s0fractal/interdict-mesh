@@ -1810,6 +1810,19 @@
           ]
         },
         {
+          "id": "NC-FLOWSPEC-ANNOUNCES",
+          "unit": "operations",
+          "scope": "of NC-FLOWSPEC-OPS-PER-ROUND, those kept for the announcements that wait",
+          "source": "compile-time constant",
+          "promises": "rules gobgpd does not withdraw, however many, do not keep a new block from its command",
+          "not": "that gobgpd carries the announcement out, or how soon a long queue of them ends",
+          "refs": [
+            "ADR-0020",
+            "withdrawals_that_never_succeed_leave_room_for_new_blocks",
+            "a_new_block_is_announced_past_64_rules_that_do_not_go"
+          ]
+        },
+        {
           "id": "NC-FLOWSPEC-CALL-TIMEOUT",
           "unit": "s",
           "scope": "one gobgp call",

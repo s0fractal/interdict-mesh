@@ -499,6 +499,36 @@ mod tests {
         }
     }
 
+    /// The telemetry processor decides as the source `telemetry`: held by that source's mode
+    /// (ADR-0035), whose name is also its row of `interdict_detections_total`.
+    #[tokio::test]
+    async fn telemetry_decides_as_the_source_telemetry() {
+        use crate::block_table::SourceMode;
+        let mut n = node("telemetry-source", None);
+        n.dispatch
+            .blocks
+            .lock()
+            .await
+            .set_source_modes(
+                &[(crate::detections::TELEMETRY.into(), SourceMode::Observe)],
+                SourceMode::Drop,
+            )
+            .unwrap();
+        n.dispatch
+            .local(LocalCommand::Detection {
+                ip: "198.51.100.67".into(),
+                reason: "probe".into(),
+            })
+            .await;
+        let target = parse_target("198.51.100.67").unwrap();
+        let t = n.dispatch.blocks.lock().await;
+        assert!(
+            t.observes_target(target, block_table::local_ms()),
+            "`telemetry` is set to observe, and its entry drops"
+        );
+        assert!(t.withholds(target), "and its block is offered to peers");
+    }
+
     /// A peer's claim, alone or in a sync, that was checked against the policy before a
     /// protection change took the table lock is not enforced once the address is protected.
     #[tokio::test]

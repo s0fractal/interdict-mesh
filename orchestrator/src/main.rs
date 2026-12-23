@@ -1106,6 +1106,52 @@ fn log_inbound_budget(peers: usize) {
     );
 }
 
+/// What a decoy port needs to act on a connection.
+struct TrapCtx<B: block_table::Blocklist = block_table::KernelBlocklist> {
+    blocks: SharedBlockTable<B>,
+    db: Arc<SentinelDb>,
+    registry: PeerRegistry,
+    node_id: u64,
+    crypto: Arc<NodeCrypto>,
+    policy: PolicyHandle,
+}
+
+/// A connection to a decoy port: the address is blocked under the source `trap`, and recorded.
+async fn trap_hit<B: block_table::Blocklist>(port: u16, ip: std::net::IpAddr, c: &TrapCtx<B>) {
+    log::warn!(
+        "[TRAP HIT] Unauthorized connection on port {} from {}",
+        port,
+        ip
+    );
+    let reason = format!("Decoy TCP trap hit on port {}", port);
+    let outcome = enforce_block_local(
+        host(ip),
+        &reason,
+        &c.blocks,
+        &c.db,
+        &c.registry,
+        c.node_id,
+        &c.crypto,
+        &c.policy,
+        Detection {
+            source: detections::TRAP,
+            ..Detection::default()
+        },
+    )
+    .await;
+    c.db.append(format!(
+        "TRAP_HIT|Port:{}|IP:{}|Action:{}",
+        port,
+        ip,
+        outcome.trap_action()
+    ));
+    let telemetry_msg = format!(
+        "DB_LOG:NODE={}|TIER=Tier1BotTarpit|IP={}|VEC={}\n",
+        c.node_id, ip, reason
+    );
+    push_telemetry(&telemetry_msg).await;
+}
+
 /// What a detector said about its decision, beyond the target (ADR-0009, ADR-0019).
 #[derive(Clone, Copy, Default)]
 struct Detection<'a> {
@@ -1932,13 +1978,14 @@ async fn main() -> Result<(), anyhow::Error> {
     });
 
     for &port in &args.trap_port {
-        let blocks_trap = blocks.clone();
-        let db_trap = sntl_db.clone();
-        let registry_trap = peer_registry.clone();
-
-        let crypto_trap = node_crypto.clone();
-        let node_id_trap = args.node_id;
-        let policy_trap = block_policy.clone();
+        let ctx = TrapCtx {
+            blocks: blocks.clone(),
+            db: sntl_db.clone(),
+            registry: peer_registry.clone(),
+            node_id: args.node_id,
+            crypto: node_crypto.clone(),
+            policy: block_policy.clone(),
+        };
 
         let bind_addr = format!("0.0.0.0:{}", port);
 
@@ -1949,41 +1996,7 @@ async fn main() -> Result<(), anyhow::Error> {
                     loop {
                         match listener.accept().await {
                             Ok((_stream, peer)) => {
-                                let ip = peer.ip();
-                                log::warn!(
-                                    "[TRAP HIT] Unauthorized connection on port {} from {}",
-                                    port,
-                                    ip
-                                );
-
-                                let reason = format!("Decoy TCP trap hit on port {}", port);
-                                let outcome = enforce_block_local(
-                                    host(ip),
-                                    &reason,
-                                    &blocks_trap,
-                                    &db_trap,
-                                    &registry_trap,
-                                    node_id_trap,
-                                    &crypto_trap,
-                                    &policy_trap,
-                                    Detection {
-                                        source: detections::TRAP,
-                                        ..Detection::default()
-                                    },
-                                )
-                                .await;
-                                db_trap.append(format!(
-                                    "TRAP_HIT|Port:{}|IP:{}|Action:{}",
-                                    port,
-                                    ip,
-                                    outcome.trap_action()
-                                ));
-
-                                let telemetry_msg = format!(
-                                    "DB_LOG:NODE={}|TIER=Tier1BotTarpit|IP={}|VEC={}\n",
-                                    node_id_trap, ip, reason
-                                );
-                                push_telemetry(&telemetry_msg).await;
+                                trap_hit(port, peer.ip(), &ctx).await;
                             }
                             Err(e) => {
                                 log::error!(

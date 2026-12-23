@@ -396,6 +396,10 @@ fn constants() -> Vec<(&'static str, &'static str, Value)> {
             "NC-FLOWSPEC-OPS-PER-ROUND",
             crate::flowspec::MAX_OPS_PER_ROUND
         ),
+        nc!(
+            "NC-FLOWSPEC-ANNOUNCES",
+            crate::flowspec::ANNOUNCES_PER_ROUND
+        ),
         nc!("NC-FLOWSPEC-CALL-TIMEOUT", crate::flowspec::CALL_TIMEOUT),
         nc!("NC-FLOWSPEC-RIB-BYTES", crate::flowspec::MAX_RIB_BYTES),
         nc!(
