@@ -203,6 +203,8 @@ struct State {
     strikes: Vec<SavedStrike>,
     #[serde(default)]
     saved_ms: Option<u64>,
+    #[serde(default)]
+    past_shift_ms: u64,
     #[serde(default, deserialize_with = "floors")]
     mesh_floors: Vec<(u64, u64)>,
 }
@@ -233,6 +235,7 @@ pub fn parse<R: Read>(input: R) -> Result<Persisted, String> {
         withheld: state.withheld,
         strikes: state.strikes,
         saved_ms: state.saved_ms,
+        past_shift_ms: state.past_shift_ms,
         mesh_floors: state.mesh_floors,
     })
 }

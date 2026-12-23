@@ -1617,6 +1617,7 @@ mod tests {
         fn act(
             table: &mut BlockTable<MemoryLists>,
             protected: &mut HashSet<usize>,
+            peers: &mut Vec<(usize, String)>,
             op: &Op,
             now: u64,
         ) -> Option<String> {
@@ -1707,17 +1708,15 @@ mod tests {
                         expires_ms: ttl.map(|t| now + t * 1000),
                         reason: "peer".into(),
                     };
+                    peers.push((*t, claim.id()));
                     table.adopt(claim, !protected.contains(t), now);
                     None
                 }
                 Op::PeerRetract { t } => {
-                    let ids: Vec<_> = table
-                        .snapshot(now)
-                        .0
-                        .into_iter()
-                        .filter(|c| c.issuer == 2 && c.target == show(&net(*t)))
-                        .map(|c| c.id())
-                        .collect();
+                    let (gone, left) = peers.drain(..).partition(|(of, _)| of == t);
+                    *peers = left;
+                    let gone: Vec<(usize, String)> = gone;
+                    let ids: Vec<_> = gone.into_iter().map(|(_, id)| id).collect();
                     table.retract(2, &ids, now);
                     None
                 }
@@ -1727,6 +1726,31 @@ mod tests {
                     }
                     None
                 }
+            }
+        }
+
+        /// The history's peer takes back what it sent: this node holds the claim before, not after.
+        #[test]
+        fn a_history_holds_a_peers_claim_until_the_peer_takes_it_back() {
+            let policy = TtlPolicy {
+                base: Duration::from_secs(60),
+                max: Duration::from_secs(600),
+            };
+            let lists = MemoryLists {
+                nets: HashSet::new(),
+            };
+            let mut table = BlockTable::with_lists(lists, policy, 1);
+            let (mut protected, mut peers) = (HashSet::new(), Vec::new());
+            let ttl = Some(300);
+            let ops = [
+                (Op::Peer { t: 0, ttl }, 1),
+                (Op::Peer { t: 1, ttl }, 2),
+                (Op::PeerRetract { t: 0 }, 1),
+                (Op::PeerRetract { t: 1 }, 0),
+            ];
+            for (now, (op, held)) in (1_700_000_000_000u64..).zip(ops) {
+                act(&mut table, &mut protected, &mut peers, &op, now);
+                assert_eq!(table.digest_ids_of(2, now).len(), held, "after {op:?}");
             }
         }
 
@@ -1742,12 +1766,12 @@ mod tests {
                 let policy = TtlPolicy { base: Duration::from_secs(60), max: Duration::from_secs(600) };
                 let mut table = BlockTable::with_lists(MemoryLists { nets: HashSet::new() }, policy, 1);
                 let (mut lines, mut now, mut decisions) = (vec![first], 1_700_000_000_000u64, 0);
-                let mut protected = HashSet::new();
+                let (mut protected, mut peers) = (HashSet::new(), Vec::new());
                 for op in &ops {
                     if let Op::Pass { ms, .. } = op {
                         now += ms;
                     }
-                    let line = act(&mut table, &mut protected, op, now);
+                    let line = act(&mut table, &mut protected, &mut peers, op, now);
                     let refused = line.as_ref().is_some_and(|l| l.contains("|Protected:"));
                     lines.extend(line);
                     decisions += u64::from(!refused && matches!(op, Op::Signal { .. } | Op::Retract { .. }));

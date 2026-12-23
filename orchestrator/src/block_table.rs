@@ -585,6 +585,10 @@ fn first_schema() -> u32 {
     1
 }
 
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
 impl Default for Persisted {
     fn default() -> Self {
         Self {
@@ -600,6 +604,7 @@ impl Default for Persisted {
             withheld: Vec::new(),
             strikes: Vec::new(),
             saved_ms: None,
+            past_shift_ms: 0,
             mesh_floors: Vec::new(),
         }
     }
@@ -712,6 +717,11 @@ pub struct Persisted {
     /// predates the field and is restored by its signed ends alone.
     #[serde(default)]
     pub saved_ms: Option<u64>,
+    /// How much later than they were the times of `events` and `strikes` are written: a node whose
+    /// clock starts at 1970 remembers what happened before it, and the file has no time below zero.
+    /// Zero, and left out, once the clock is past the memory's 24 h.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub past_shift_ms: u64,
     /// Per mesh sender, the newest envelope timestamp the process accepted or refused
     /// (MESH-N2): the next process refuses those again, even stamped after its start. Filled
     /// by the node, not the table; at most [`MAX_MESH_FLOORS`].
@@ -722,10 +732,23 @@ pub struct Persisted {
 /// Saved mesh replay floors a state file may hold: one per trusted sender.
 pub const MAX_MESH_FLOORS: usize = 4096;
 
+/// A time something remembered happened at, on the table's clock. Signed: after a restart by a
+/// clock that starts at 1970 it lies before zero, and cut to zero it would be younger than it is.
+type Past = i64;
+
+fn past(now_ms: u64) -> Past {
+    Past::try_from(now_ms).unwrap_or(Past::MAX)
+}
+
+/// How long ago `then` was at `now_ms`; none for a time still to come.
+fn age_ms(then: Past, now_ms: u64) -> u64 {
+    u64::try_from(i128::from(now_ms) - i128::from(then)).unwrap_or(0)
+}
+
 /// Detector blocks counted for one target (ADR-0003).
 struct Strikes {
     count: u32,
-    last: u64,
+    last: Past,
     /// When it was struck among the others: two strikes in one millisecond have an order too.
     turn: u64,
 }
@@ -765,8 +788,8 @@ pub struct BlockTable<B = KernelBlocklist> {
     strike_turn: u64,
     strikes_evicted: u64,
     /// Detector events already acted on, keyed by hash of (source, event id), oldest first.
-    events: HashMap<[u8; 16], u64>,
-    event_order: std::collections::VecDeque<([u8; 16], u64)>,
+    events: HashMap<[u8; 16], Past>,
+    event_order: std::collections::VecDeque<([u8; 16], Past)>,
     events_evicted: u64,
     /// Reasons for own detector blocks, per target (ADR-0019).
     support: HashMap<IpNet, Vec<Support>>,
@@ -1556,7 +1579,7 @@ impl<B: Blocklist> BlockTable<B> {
     /// first; records nothing.
     fn event_seen(&mut self, source: &str, event: &str, now_ms: u64) -> bool {
         while let Some(&(key, seen)) = self.event_order.front() {
-            if now_ms.saturating_sub(seen) <= ms(EVENT_MEMORY) {
+            if age_ms(seen, now_ms) <= ms(EVENT_MEMORY) {
                 break;
             }
             self.event_order.pop_front();
@@ -1579,8 +1602,8 @@ impl<B: Blocklist> BlockTable<B> {
                 self.events_evicted += 1;
             }
         }
-        self.events.insert(key, now_ms);
-        self.event_order.push_back((key, now_ms));
+        self.events.insert(key, past(now_ms));
+        self.event_order.push_back((key, past(now_ms)));
         self.dirty = true;
     }
 
@@ -1683,9 +1706,7 @@ impl<B: Blocklist> BlockTable<B> {
     /// The count `strike` would return now, without recording it.
     fn next_strike(&self, net: IpNet, now_ms: u64) -> u32 {
         match self.strikes.get(&net) {
-            Some(s) if now_ms.saturating_sub(s.last) <= ms(STRIKE_MEMORY) => {
-                s.count.saturating_add(1)
-            }
+            Some(s) if age_ms(s.last, now_ms) <= ms(STRIKE_MEMORY) => s.count.saturating_add(1),
             _ => 1,
         }
     }
@@ -1696,15 +1717,15 @@ impl<B: Blocklist> BlockTable<B> {
         let had = self
             .strikes
             .get(&net)
-            .filter(|s| now_ms.saturating_sub(s.last) <= ms(STRIKE_MEMORY))
+            .filter(|s| age_ms(s.last, now_ms) <= ms(STRIKE_MEMORY))
             .map_or(0, |s| s.count);
         let count = had.saturating_add(1);
-        self.remember_strikes(net, count, now_ms);
+        self.remember_strikes(net, count, past(now_ms));
         count
     }
 
     /// `net` as the latest struck, with `count` strikes, the last at `last`.
-    fn remember_strikes(&mut self, net: IpNet, count: u32, last: u64) {
+    fn remember_strikes(&mut self, net: IpNet, count: u32, last: Past) {
         if !self.strikes.contains_key(&net) {
             while self.strikes.len() >= MAX_STRIKES {
                 let Some((old, turn)) = self.strike_order.pop_front() else {
@@ -2247,7 +2268,7 @@ impl<B: Blocklist> BlockTable<B> {
         if self
             .events
             .get(&event_key(&retract_source, id))
-            .is_some_and(|seen| now_ms.saturating_sub(*seen) <= ms(EVENT_MEMORY))
+            .is_some_and(|seen| age_ms(*seen, now_ms) <= ms(EVENT_MEMORY))
         {
             return DetectorRetraction::Duplicate;
         }
@@ -3034,7 +3055,7 @@ impl<B: Blocklist> BlockTable<B> {
             self.dirty = true;
         }
         self.strikes
-            .retain(|_, s| now_ms.saturating_sub(s.last) <= ms(STRIKE_MEMORY));
+            .retain(|_, s| age_ms(s.last, now_ms) <= ms(STRIKE_MEMORY));
         while let Some(&(net, turn)) = self.strike_order.front() {
             if self.strikes.get(&net).map(|s| s.turn) == Some(turn) {
                 break;
@@ -3333,12 +3354,19 @@ impl<B: Blocklist> BlockTable<B> {
                 )
             })
             .collect();
+        // What is written is at most the memory's 24 h old, so the shift leaves none below zero.
+        let wall_now = self.to_wall(now_ms);
+        let past_shift_ms = ms(STRIKE_MEMORY.max(EVENT_MEMORY)).saturating_sub(wall_now);
+        let written = |then: Past| {
+            let age = age_ms(then, now_ms);
+            wall_now.saturating_add(past_shift_ms).saturating_sub(age)
+        };
         let events = self
             .event_order
             .iter()
             .filter(|(key, seen)| self.events.get(key) == Some(seen))
-            .filter(|(_, seen)| now_ms.saturating_sub(*seen) <= ms(EVENT_MEMORY))
-            .map(|(key, seen)| (crate::p2p::to_hex(key), self.to_wall(*seen)))
+            .filter(|(_, seen)| age_ms(*seen, now_ms) <= ms(EVENT_MEMORY))
+            .map(|(key, seen)| (crate::p2p::to_hex(key), written(*seen)))
             .collect();
         let mut support: Vec<(String, SavedReasons)> = Vec::new();
         let mut support_sources: Vec<(String, Vec<u8>)> = Vec::new();
@@ -3382,11 +3410,12 @@ impl<B: Blocklist> BlockTable<B> {
                 .iter()
                 .filter_map(|(net, turn)| {
                     let s = self.strikes.get(net).filter(|s| s.turn == *turn)?;
-                    (now_ms.saturating_sub(s.last) <= ms(STRIKE_MEMORY))
-                        .then(|| (SavedNet(*net), s.count, self.to_wall(s.last)))
+                    (age_ms(s.last, now_ms) <= ms(STRIKE_MEMORY))
+                        .then(|| (SavedNet(*net), s.count, written(s.last)))
                 })
                 .collect(),
-            saved_ms: Some(self.to_wall(now_ms)),
+            saved_ms: Some(wall_now),
+            past_shift_ms,
             mesh_floors: Vec::new(),
         }
     }
@@ -3413,21 +3442,24 @@ impl<B: Blocklist> BlockTable<B> {
         };
         // A past time is at least as long ago as it was at the write, for the same reason: what
         // was over of an event's or a strike's 24 h stays over.
-        let restored_past = |table: &Self, wall: u64| {
-            let age = saved.map_or(0, |at| at.saturating_sub(wall));
-            table.to_local(wall).min(now_ms.saturating_sub(age))
+        let shift = state.past_shift_ms;
+        let wall_now = self.to_wall(now_ms);
+        let restored_past = |written: u64| {
+            let age_at = |wall: u64| wall.saturating_add(shift).saturating_sub(written);
+            let age = saved.map_or(0, age_at).max(age_at(wall_now));
+            past(now_ms).saturating_sub(past(age))
         };
-        let mut events: Vec<([u8; 16], u64)> = state
+        let mut events: Vec<([u8; 16], Past)> = state
             .events
             .iter()
             .filter_map(|(hex, seen)| {
                 let bytes = crate::p2p::from_hex(hex).ok()?;
                 Some((
                     <[u8; 16]>::try_from(bytes.as_slice()).ok()?,
-                    restored_past(self, *seen),
+                    restored_past(*seen),
                 ))
             })
-            .filter(|(_, seen)| now_ms.saturating_sub(*seen) <= ms(EVENT_MEMORY))
+            .filter(|(_, seen)| age_ms(*seen, now_ms) <= ms(EVENT_MEMORY))
             .collect();
         events.sort_by_key(|(_, seen)| *seen);
         let skip = events.len().saturating_sub(MAX_EVENTS);
@@ -3444,7 +3476,7 @@ impl<B: Blocklist> BlockTable<B> {
         // In the file's order, least recently struck first, so the same target is the next to be
         // forgotten.
         for &(net, count, wall) in &state.strikes {
-            let last = restored_past(self, wall);
+            let last = restored_past(wall);
             self.remember_strikes(net.0, count, last);
         }
         // ADR-0035: a saved source index names a saved source; it takes this table's index for
@@ -8662,6 +8694,46 @@ mod tests {
         }
     }
 
+    /// The same where the clock starts at 1970, before what the file remembers, and over a second
+    /// such start: the 23 h spent stay spent (Codex on #197).
+    #[test]
+    fn a_clock_that_starts_at_1970_gives_no_strike_or_event_back_its_spent_hours() {
+        let day = ms(STRIKE_MEMORY);
+        let spent = 23 * 3600 * S;
+        let net = ip("203.0.113.9");
+        let read = |file: &[u8]| crate::state_input::parse(file).unwrap();
+        for boot in [0, 5 * S, day - spent, day, day + 1] {
+            for (more, want) in [(day - spent, 2), (day - spent + 1, 1)] {
+                let mut t = table(1, 64);
+                t.strike(net, T0);
+                assert!(t.first_sighting("ids", "1", T0));
+                let first = serde_json::to_vec(&t.take_persisted(T0 + spent)).unwrap();
+                for ran in [None, Some(0), Some(600 * S)] {
+                    let mut r = table(1, 64);
+                    r.restore(read(&first), |_| true, boot);
+                    if let Some(ran) = ran {
+                        let second = r.take_persisted(boot + ran);
+                        assert_eq!(second.past_shift_ms, day.saturating_sub(boot + ran));
+                        let second = serde_json::to_vec(&second).unwrap();
+                        let names = |b: &[u8]| String::from_utf8_lossy(b).contains("past_shift_ms");
+                        assert!(!names(&first), "left out where it is zero");
+                        assert_eq!(names(&second), boot + ran < day);
+                        r = table(1, 64);
+                        r.restore(read(&second), |_| true, boot);
+                    }
+                    let at = boot + more - ran.unwrap_or(0);
+                    r.tick(at);
+                    assert_eq!(r.strike(net, at), want, "start {boot}, {more}, {ran:?}");
+                    assert_eq!(
+                        r.first_sighting("ids", "1", at),
+                        want == 1,
+                        "the event: start {boot}, {more}, {ran:?}"
+                    );
+                }
+            }
+        }
+    }
+
     /// A board without a clock of its own starts at 1970 every time. The second start reads a file
     /// the first one wrote, by which the signed end is decades away: the block still ends within
     /// its own length.
@@ -8892,7 +8964,7 @@ mod tests {
                    #[test]
                    fn a_restart_with_an_early_clock_changes_no_later_answer(
                        ops in prop::collection::vec(op(), 1..40),
-                       early in 0..3 * 3_600_000u64,
+                       early in prop_oneof![3 => 0..3 * 3_600_000u64, 1 => Just(u64::MAX)],
                        at in 0..40usize,
                    ) {
                        let (mut steady, mut other) = (table(1, 64), table(1, 64));
@@ -8905,7 +8977,8 @@ mod tests {
                            if matches!(op, Op::Restart) && behind == 0 {
                                let file = serde_json::to_vec(&other.take_persisted(now - behind)).unwrap();
                                if n >= at {
-        behind = early;
+        // Or as a board without a clock: it starts five seconds after 1970.
+        behind = early.min(now - 5_000);
         }
                                other = table(1, 64);
                                other.restore(serde_json::from_slice(&file).unwrap(), |_| true, now - behind);

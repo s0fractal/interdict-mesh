@@ -404,6 +404,7 @@ As the code declares them (`docs/numeric-contract-exemptions.json`, held to the 
 | orchestrator/src/p2p.rs | `EnvelopeSpec.max_known` | read from the file | per-peer-override | That bound for one peer |
 | orchestrator/src/p2p.rs | `EnvelopeSpec.max_ttl_secs` | read from the file | per-peer-override | That bound for one peer |
 | orchestrator/src/p2p.rs | `PeerEntry.node_id` | read from the file | identifier | Which node the entry pins |
+| orchestrator/src/state_input.rs | `State.past_shift_ms` | read from the file | protocol-format | How much later than they were the remembered times are written, by a clock in the first day of 1970 |
 | orchestrator/src/state_input.rs | `State.saved_ms` | read from the file | protocol-format | When the node's own state file was written |
 | orchestrator/src/state_input.rs | `State.schema` | read from the file | protocol-format | Version of the node's own state file |
 | scripts/mode-compiler.py | `scripts/mode-compiler.py:--now` | `type=int` | adapter-local | The time a run takes for now, for a test or to ask what a past moment gave; the clock otherwise |
