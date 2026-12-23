@@ -485,6 +485,83 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// This node's own two ways to a trap block, a connection to a decoy port and
+    /// `DROP_IMMEDIATE`, decide as the source `trap`: counted there, and held by that source's
+    /// mode (ADR-0035). The counter is read on a protected address, whose refusals no other
+    /// test counts under `trap`; the mode on a free one, with `trap` alone set to observe.
+    #[tokio::test]
+    async fn both_trap_paths_decide_as_the_source_trap() {
+        let refused = || {
+            detections::rows()
+                .into_iter()
+                .find(|(s, _)| s == detections::TRAP)
+                .map_or(0, |(_, row)| row[2])
+        };
+        let observing = |t: &mut BlockTable<AcceptLists>| {
+            use block_table::SourceMode;
+            t.set_source_modes(
+                &[(detections::TRAP.into(), SourceMode::Observe)],
+                SourceMode::Drop,
+            )
+            .unwrap();
+        };
+        for (path, held, shielded) in [
+            ("port", "198.51.100.63", "198.51.100.64"),
+            ("ipc", "198.51.100.65", "198.51.100.66"),
+        ] {
+            let dir = std::env::temp_dir().join(format!(
+                "sokol-trap-source-{}-{}",
+                std::process::id(),
+                rand::random::<u64>()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut policy = BlockPolicy::builtin();
+            policy.protect(parse_target(shielded).unwrap(), "test");
+            let mut observed = table();
+            observing(&mut observed);
+            let c = IpcCtx {
+                blocks: Arc::new(tokio::sync::Mutex::new(observed)),
+                db: Arc::new(
+                    SentinelDb::init(dir.join("audit.log").to_str().unwrap(), None).unwrap(),
+                ),
+                registry: PeerRegistry::new(TrustStore::default()),
+                node_id: 1,
+                crypto: Arc::new(NodeCrypto::generate()),
+                policy: PolicyHandle::new(policy),
+                reports: Arc::new(std::sync::Mutex::new(attack_reports::AttackReports::new(
+                    Duration::from_secs(60),
+                ))),
+                state: None,
+            };
+            let before = refused();
+            for address in [shielded, held] {
+                if path == "ipc" {
+                    handle_ipc_line(&format!("DROP_IMMEDIATE:{address}"), &c).await;
+                } else {
+                    let port = crate::TrapCtx {
+                        blocks: c.blocks.clone(),
+                        db: c.db.clone(),
+                        registry: c.registry.clone(),
+                        node_id: c.node_id,
+                        crypto: c.crypto.clone(),
+                        policy: c.policy.clone(),
+                    };
+                    crate::trap_hit(2323, address.parse().unwrap(), &port).await;
+                }
+            }
+            assert_eq!(refused(), before + 1, "{path}: not counted as `trap`");
+            let t = c.blocks.lock().await;
+            let target = parse_target(held).unwrap();
+            assert!(
+                t.withholds(target),
+                "{path}: `trap` is set to observe, and its block is not withheld"
+            );
+            drop(t);
+            drop(c);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
     /// ADR-4: `OK lifted` is final for the outbox (it does not send the RETRACT again), so the
     /// lift must already be on disk when it is answered. Otherwise a crash before the next tick
     /// restores the detector claim and its support: the target is blocked again here (XDP and
