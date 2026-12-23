@@ -4,6 +4,9 @@
   "a_ban_racing_a_protection_change_does_not_block_the_protected_address": [
    "orchestrator/src/control_exec.rs:cf61d7310ab22eecd8650961caa6b5171ad22a403198ce5b4db25e4481ad0e7e"
   ],
+  "a_block_restored_twice_by_a_clock_far_behind_ends_within_its_length": [
+   "orchestrator/src/block_table.rs:6b353c6ac502b20405fe2e211a615612296705502117a601bd74b0cafff21cc2"
+  ],
   "a_detection_racing_a_protection_change_is_refused": [
    "orchestrator/src/main.rs:329150878411d2d0486faa4d30606abe634e620955661c8033d004423d493603"
   ],
@@ -29,6 +32,7 @@
   "a_restart_keeps_which_target_is_forgotten_next": [
    "orchestrator/src/block_table.rs:b2a86348d75027cafdbfb7b19a7e349ca28dc00adef04a87ea4bb46f48c48332"
   ],
+  "a_restart_with_an_early_clock_changes_no_later_answer": [],
   "a_retraction_is_packed_into_full_frames_within_the_budget": [
    "orchestrator/src/mesh_sync.rs:fe4b4ceeff92b165770cbdb7b280f104f3c31875f378a384f138c4679d40a889"
   ],
@@ -59,7 +63,7 @@
   "MESH-D1": "2bac3c00d35bfbb0b45e283f55efd82168ea5a929b7457283b2351d6df099d46",
   "MESH-F1": "7464e7150599affcb5b5bb6c8b7a5f9b50b7f29e3c2d52015bb55caa52cc673d",
   "MESH-N2": "bb727d7d125c90d2243d9bdeb9973531b449b8ff19220841072f260d061368ea",
-  "NODE-R6": "854df2c611421c4283ea6c05aa0c841f40eef4866421b6d6cb84c405cc5e5848",
+  "NODE-R6": "48b845b26f15a9f67b4d6d8915a71b596149a8e9f5aeaa129a92fbcda7846cf8",
   "POLICY-L1": "28516e18833fda8490848d3332fb27bc7db3d1c78529aad8da04d5a2849b36ba",
   "REPLAY-R6": "6f8e6c9326a9707a41b4489546027700fc58826fd82b3657746efea5d14baff2"
  },
@@ -99,11 +103,13 @@
    ]
   },
   "NODE-R6": {
-   "statement": "df519e68375918bc52acc0ccd216487364f234e62672705d056e9645c4f20dfd",
+   "statement": "53d45f6b26b05b92a53c6a69d43ba2daa783fc3715b9189aa3cedbfa59e57bde",
    "witnesses": [
+    "a_block_restored_twice_by_a_clock_far_behind_ends_within_its_length",
     "a_restart_at_any_moment_changes_no_later_answer",
     "a_restart_keeps_the_count_of_repeated_blocks_for_its_24_hours",
     "a_restart_keeps_which_target_is_forgotten_next",
+    "a_restart_with_an_early_clock_changes_no_later_answer",
     "an_early_clock_at_a_restart_gives_no_strike_or_event_back_its_spent_hours"
    ]
   },
@@ -129,6 +135,9 @@
   "a_ban_racing_a_protection_change_does_not_block_the_protected_address": [
    "orchestrator/src/control_exec.rs:f0d34eb7cb474fb4ef1d76e59fd0070703295c6ad71c3c6f95f26d62196d8404"
   ],
+  "a_block_restored_twice_by_a_clock_far_behind_ends_within_its_length": [
+   "orchestrator/src/block_table.rs:a7f583f9a0ad1ffe64b4ecf2fb821cf54773960c48bcf040b2d39a6fc630abaf"
+  ],
   "a_detection_racing_a_protection_change_is_refused": [
    "orchestrator/src/main.rs:c26e8d5c17e4ecd201f588144cae220c610f75aed9b3511aa5276c768a99b975"
   ],
@@ -148,13 +157,16 @@
    "orchestrator/src/replay.rs:8a6d13e121e13a27d638f3507a02e53bd6066cf3fbc7f4e746d98eda5b910ff1"
   ],
   "a_restart_at_any_moment_changes_no_later_answer": [
-   "orchestrator/src/block_table.rs:c18caa8508912bcfaa5f50e9d23e0e003533582d5d8dda96182c04db76107d11"
+   "orchestrator/src/block_table.rs:8550c983e9f649848d8b8ffe320ea20ce0e2d9668824a07669e723de66b30337"
   ],
   "a_restart_keeps_the_count_of_repeated_blocks_for_its_24_hours": [
    "orchestrator/src/block_table.rs:559f71e37fd8c1f7453bd09be0cf8cf687a56ed6785c1996183d75742fbfef0c"
   ],
   "a_restart_keeps_which_target_is_forgotten_next": [
    "orchestrator/src/block_table.rs:e77cbb32904ee3cd286c308d50284349da284263aab77aa35eb3e7605697f20f"
+  ],
+  "a_restart_with_an_early_clock_changes_no_later_answer": [
+   "orchestrator/src/block_table.rs:ec53e63bd96c49278d2eedfa53c6de7c1d890518266d308d53c7d4aa9c7785d4"
   ],
   "a_retraction_is_packed_into_full_frames_within_the_budget": [
    "orchestrator/src/mesh_sync.rs:448d38c18ead8985d30c99c6c8ef8e746083b405dc6691fccc0da374d4ceb7b6"

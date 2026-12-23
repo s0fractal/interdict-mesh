@@ -1774,6 +1774,13 @@
     },
     {
       "path": "orchestrator/src/block_table.rs",
+      "fn": "restore",
+      "value": "1_000",
+      "category": "internal-heuristic",
+      "reason": "A second over a claim's whole length: issue_own may date it some milliseconds ahead"
+    },
+    {
+      "path": "orchestrator/src/block_table.rs",
       "fn": "strike_order_due",
       "value": "2",
       "category": "internal-heuristic",

@@ -3475,7 +3475,7 @@ impl<B: Blocklist> BlockTable<B> {
                     },
                     Some(Err(_)) => continue,
                 };
-                let until = until.map(|u| self.to_local(u));
+                let until = until.map(|u| restored_end(self, u));
                 if until.is_none_or(|u| u > now_ms) {
                     let net = canonical(net);
                     // `note_support` refuses a new target past MAX_SUPPORT_TARGETS or once
@@ -3534,7 +3534,15 @@ impl<B: Blocklist> BlockTable<B> {
                 refused += 1;
                 continue;
             };
-            let end = claim.expires_ms.map(|e| restored_end(self, e));
+            // Nor longer than its whole length: a board that starts at 1970 every time writes
+            // that the claim has decades left, and would believe it at the next start. A second of
+            // allowance, since `issue_own` may date a claim some milliseconds ahead. A file
+            // without a write time is restored by its signed ends alone.
+            let end = claim.expires_ms.map(|e| {
+                let whole = e.saturating_sub(claim.issued_ms).saturating_add(1_000);
+                let most = saved.map_or(u64::MAX, |_| now_ms.saturating_add(whole));
+                restored_end(self, e).min(most)
+            });
             if claim.issuer != self.node_id
                 || claim.kind == ClaimKind::Static
                 || end.is_some_and(|e| e <= now_ms)
@@ -8654,6 +8662,30 @@ mod tests {
         }
     }
 
+    /// A board without a clock of its own starts at 1970 every time. The second start reads a file
+    /// the first one wrote, by which the signed end is decades away: the block still ends within
+    /// its own length.
+    #[test]
+    fn a_block_restored_twice_by_a_clock_far_behind_ends_within_its_length() {
+        let net = ip("203.0.113.9");
+        let mut t = table(1, 64);
+        detect(&mut t, "203.0.113.9", T0 + 1_000_000 * S);
+        let mut file = serde_json::to_vec(&t.take_persisted(T0 + 1_000_020 * S)).unwrap();
+        for start in 1..4 {
+            let boot = 5 * S;
+            let mut r = table(1, 64);
+            r.restore(serde_json::from_slice(&file).unwrap(), |_| true, boot);
+            r.tick(boot);
+            assert!(r.is_blocked(net), "start {start}");
+            file = serde_json::to_vec(&r.take_persisted(boot + S)).unwrap();
+            let left = if start == 1 { 40 } else { 61 };
+            r.tick(boot + left * S - 1);
+            assert!(r.is_blocked(net), "start {start}");
+            r.tick(boot + left * S);
+            assert!(!r.is_blocked(net), "start {start}: {left} s after it");
+        }
+    }
+
     /// At the bound a restarted node forgets the target the other would forget, also among
     /// strikes of one millisecond (Codex on #197).
     #[test]
@@ -8746,7 +8778,9 @@ mod tests {
             }
         }
 
-        fn step(t: &mut BlockTable<FakeLists>, op: &Op, now: u64) -> String {
+        /// What the node answers; without `ids`, which name the time a claim was issued at, what
+        /// two nodes with different clocks answer alike.
+        fn step(t: &mut BlockTable<FakeLists>, op: &Op, now: u64, ids: bool) -> String {
             match op {
                 Op::Signal {
                     source,
@@ -8764,6 +8798,7 @@ mod tests {
                         ttl.map(Duration::from_secs),
                     ) {
                         Detected::Duplicate => "duplicate".into(),
+                        Detected::Added(a) if !ids => format!("added {:?} new {}", a.ttl, a.new),
                         Detected::Added(a) => {
                             format!("added {} {:?} new {}", a.claim.id(), a.ttl, a.new)
                         }
@@ -8775,23 +8810,28 @@ mod tests {
                     event,
                     t: i,
                 } => {
-                    format!(
-                        "{:?}",
-                        t.retract_detection(
-                            name(*source),
-                            &event.to_string(),
-                            ip(TARGETS[*i]),
-                            now
-                        )
-                    )
+                    let event = event.to_string();
+                    let r = t.retract_detection(name(*source), &event, ip(TARGETS[*i]), now);
+                    if ids {
+                        format!("{r:?}")
+                    } else {
+                        r.label().into()
+                    }
                 }
                 Op::Ban { t: i } => {
                     match t.add_local(ip(TARGETS[*i]), ClaimKind::Operator, "op", now) {
-                        Ok(a) => a.claim.id(),
+                        Ok(a) => {
+                            if ids {
+                                a.claim.id()
+                            } else {
+                                String::new()
+                            }
+                        }
                         Err(why) => format!("{why:?}"),
                     }
                 }
                 Op::Lift { t: i } => match t.lift(ip(TARGETS[*i]), now) {
+                    Ok(l) if !ids => format!("{} taken back", l.retracted.len()),
                     Ok(mut l) => {
                         l.retracted.sort();
                         format!("{l:?}")
@@ -8811,38 +8851,75 @@ mod tests {
         }
 
         proptest! {
-            #![proptest_config(ProptestConfig {
-                cases: std::env::var("SOKOL_FUZZ_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(2048),
-                max_shrink_iters: 8192,
-                ..ProptestConfig::default()
-            })]
-            #[test]
-            fn a_restart_at_any_moment_changes_no_later_answer(ops in prop::collection::vec(op(), 1..40)) {
-                let (mut steady, mut other) = (table(1, 64), table(1, 64));
-                let mut file = serde_json::to_vec(&other.take_persisted(T0)).unwrap();
-                let mut now = T0;
-                for (n, op) in ops.iter().enumerate() {
-                    if let Op::Pass { ms } = op {
-                        now += ms;
-                    }
-                    if let Op::Restart = op {
-                        // As the node: a copy is written only when the durable part changed.
-                        if other.dirty() {
-                            file = serde_json::to_vec(&other.take_persisted(now)).unwrap();
-                        }
-                        other = table(1, 64);
-                        other.restore(serde_json::from_slice(&file).unwrap(), |_| true, now);
-                        steady.tick(now);
-                        other.tick(now);
-                    } else {
-                        let (a, b) = (step(&mut steady, op, now), step(&mut other, op, now));
-                        prop_assert_eq!(a, b, "step {} {:?}: steady, restarted", n, op);
-                    }
-                    prop_assert_eq!(&steady.applied, &other.applied, "after step {} {:?}", n, op);
-                    prop_assert_eq!(steady.digest(now), other.digest(now), "own claims after step {} {:?}", n, op);
-                }
-            }
+                   #![proptest_config(ProptestConfig {
+                       cases: std::env::var("SOKOL_FUZZ_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(2048),
+                       max_shrink_iters: 8192,
+                       ..ProptestConfig::default()
+                   })]
+                   #[test]
+                   fn a_restart_at_any_moment_changes_no_later_answer(ops in prop::collection::vec(op(), 1..40)) {
+                       let (mut steady, mut other) = (table(1, 64), table(1, 64));
+                       let mut file = serde_json::to_vec(&other.take_persisted(T0)).unwrap();
+                       let mut now = T0;
+                       for (n, op) in ops.iter().enumerate() {
+                           if let Op::Pass { ms } = op {
+                               now += ms;
+                           }
+                           if let Op::Restart = op {
+                               // As the node: a copy is written only when the durable part changed.
+                               if other.dirty() {
+                                   file = serde_json::to_vec(&other.take_persisted(now)).unwrap();
+                               }
+                               other = table(1, 64);
+                               other.restore(serde_json::from_slice(&file).unwrap(), |_| true, now);
+                               steady.tick(now);
+                               other.tick(now);
+                           } else {
+                               let (a, b) = (step(&mut steady, op, now, true), step(&mut other, op, now, true));
+                               prop_assert_eq!(a, b, "step {} {:?}: steady, restarted", n, op);
+                           }
+                           prop_assert_eq!(&steady.applied, &other.applied, "after step {} {:?}", n, op);
+                           prop_assert_eq!(steady.digest(now), other.digest(now), "own claims after step {} {:?}", n, op);
+                       }
+                   }
+
+                   /// A clock that reads early at a restart changes nothing either (ADR-0017): the time
+                   /// a block, a reason, an event or a strike had left when the file was written is the
+                   /// time it has left. The file is written at the restart, so no downtime is lost. One
+                   /// such restart in a history: a claim is saved with its signed end alone, so a second
+                   /// one while the clock is still behind adds the error, up to the claim's length
+            /// (ADR-0004).
+                   #[test]
+                   fn a_restart_with_an_early_clock_changes_no_later_answer(
+                       ops in prop::collection::vec(op(), 1..40),
+                       early in 0..3 * 3_600_000u64,
+                       at in 0..40usize,
+                   ) {
+                       let (mut steady, mut other) = (table(1, 64), table(1, 64));
+                       let mut now = T0 + 1_000_000 * S;
+                       let mut behind = 0;
+                       for (n, op) in ops.iter().enumerate() {
+                           if let Op::Pass { ms } = op {
+                               now += ms;
+                           }
+                           if matches!(op, Op::Restart) && behind == 0 {
+                               let file = serde_json::to_vec(&other.take_persisted(now - behind)).unwrap();
+                               if n >= at {
+        behind = early;
         }
+                               other = table(1, 64);
+                               other.restore(serde_json::from_slice(&file).unwrap(), |_| true, now - behind);
+                               steady.tick(now);
+                               other.tick(now - behind);
+                           } else {
+                               let a = step(&mut steady, op, now, false);
+                               let b = step(&mut other, op, now - behind, false);
+                               prop_assert_eq!(a, b, "step {} {:?}: steady, restarted {} ms behind", n, op, behind);
+                           }
+                           prop_assert_eq!(&steady.applied, &other.applied, "after step {} {:?}", n, op);
+                       }
+                   }
+               }
     }
 
     /// The settled digest still shows what was lost: a claim the peer never got, and one its
