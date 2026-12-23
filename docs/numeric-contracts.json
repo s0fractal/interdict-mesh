@@ -300,12 +300,13 @@
           "unit": "ms",
           "scope": "a claim's signed end after the moment its issuer took a settled digest",
           "source": "derived: 2 x NC-CLOCK-SKEW",
-          "promises": "a claim that ends no later than this after the digest is left out of it on both sides, so a peer that reads the digest within this of the sender's clock, NC-CLOCK-SKEW for the envelope and as long again for its turn, finds no difference that is only a claim having ended",
-          "not": "repair of a block that ends within it: a lost claim or retraction with less than this left is not shown by the digest, and is over by itself",
+          "promises": "a claim that ends no later than this after the digest is left out of it on both sides, so a peer that reads the digest within this of the sender's clock, NC-CLOCK-SKEW for the envelope and as long again for its turn, finds no difference that is only a claim having ended, while the clocks keep within one span of NC-CLOCK-SKEW for as long as the peer holds the claim",
+          "not": "repair of a block that ends within it: a lost claim or retraction with less than this left is not shown by the digest, and is over by itself. Nor agreement after clocks were set back past that span: the peer may have ended the claim early, and asks for one snapshot, which gives it back",
           "refs": [
             "ADR-0013",
             "a_settled_digest_differs_for_no_clock_and_no_delay_the_mesh_admits",
-            "a_settled_digest_shows_a_lost_claim_and_a_lost_retraction_until_they_nearly_end"
+            "a_settled_digest_shows_a_lost_claim_and_a_lost_retraction_until_they_nearly_end",
+            "a_clock_set_back_while_a_claim_is_held_costs_one_snapshot"
           ]
         },
         {

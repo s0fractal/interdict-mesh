@@ -7,6 +7,9 @@
   "a_block_restored_twice_by_a_clock_far_behind_ends_within_its_length": [
    "orchestrator/src/block_table.rs:6b353c6ac502b20405fe2e211a615612296705502117a601bd74b0cafff21cc2"
   ],
+  "a_clock_set_back_while_a_claim_is_held_costs_one_snapshot": [
+   "orchestrator/src/block_table.rs:4ab8cb7012eef304fdd5659b0f0ec30866e066d30a5e1b61594f5626bacecb7d"
+  ],
   "a_clock_that_starts_at_1970_gives_no_strike_or_event_back_its_spent_hours": [
    "orchestrator/src/block_table.rs:0d2fc2fb62b51780e10eb9258ed457fd8b2ebfb4f9db14beb8ca16cbe3f55a69"
   ],
@@ -63,7 +66,7 @@
  "contracts_v2": {
   "CONTROL-R1": "4741bcde6e034df3336b9b139a3bd30cad8face683dcd05d8846e139e47d7a6b",
   "IPC-D1": "4480afad8e6f2505f3d41a5aed24ceed8a925f9f1e2c9ce8cb9e6b1469e13f54",
-  "MESH-D1": "2bac3c00d35bfbb0b45e283f55efd82168ea5a929b7457283b2351d6df099d46",
+  "MESH-D1": "4007e3b3ead4a12043ee9b9ea93be285a308a7084762d7d220f3ce844ae0b08e",
   "MESH-F1": "7464e7150599affcb5b5bb6c8b7a5f9b50b7f29e3c2d52015bb55caa52cc673d",
   "MESH-N2": "bb727d7d125c90d2243d9bdeb9973531b449b8ff19220841072f260d061368ea",
   "NODE-R6": "71e7dfe1e995dc8cb7adcd01c73894b20cd31005c18423e77265fd405933fee8",
@@ -84,8 +87,9 @@
    ]
   },
   "MESH-D1": {
-   "statement": "bd16465c4f6a49030913edfeeddc7394a1a923863934e85a899e2a1b3bd556ab",
+   "statement": "d56590424005397763664181d95031c073e0451c09edb4d0e6539a51bb35d8b1",
    "witnesses": [
+    "a_clock_set_back_while_a_claim_is_held_costs_one_snapshot",
     "a_settled_digest_differs_for_no_clock_and_no_delay_the_mesh_admits",
     "a_settled_digest_shows_a_lost_claim_and_a_lost_retraction_until_they_nearly_end",
     "each_peer_gets_the_one_digest_it_understands"
@@ -141,6 +145,9 @@
   ],
   "a_block_restored_twice_by_a_clock_far_behind_ends_within_its_length": [
    "orchestrator/src/block_table.rs:a7f583f9a0ad1ffe64b4ecf2fb821cf54773960c48bcf040b2d39a6fc630abaf"
+  ],
+  "a_clock_set_back_while_a_claim_is_held_costs_one_snapshot": [
+   "orchestrator/src/block_table.rs:4158cfe781370269d945284b1a24b60db3e5bc41d8c734e2f341abf238d9f1f3"
   ],
   "a_clock_that_starts_at_1970_gives_no_strike_or_event_back_its_spent_hours": [
    "orchestrator/src/block_table.rs:87e7f408c4fefcb47c6e150eb6211e3ee916652432250049d0fa9b2ebdb768a7"

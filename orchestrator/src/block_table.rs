@@ -8480,7 +8480,7 @@ mod tests {
     }
 
     /// Three nodes whose clocks differ by up to what the mesh admits (NC-CLOCK-SKEW) and are set
-    /// anew within it, one of them with little room for the others' claims, after any
+    /// anew within one span of it (past that: `a_clock_set_back_while_a_claim_is_held_costs_one_snapshot`), one of them with little room for the others' claims, after any
     /// history of detections, retractions, lost messages and time passing: once each has every
     /// other's snapshot, no settled digest differs, whichever clock reads it and however late
     /// within NC-DIGEST-MARGIN. With the plain digest one claim ending in between is enough to
@@ -9047,6 +9047,45 @@ mod tests {
         a.retract_detection("ids", "1", ip("203.0.113.1"), T0 + S);
         assert!(!same(&a, &b, T0 + S), "a retraction the peer never got");
         assert!(same(&a, &b, end - DIGEST_MARGIN_MS));
+    }
+
+    /// Where NC-DIGEST-MARGIN stops: both clocks are set back 29 s, one after the other, while the
+    /// claim is held. At each moment they are within NC-CLOCK-SKEW, but the reader gave the claim
+    /// its end by a clock that is now 29 s behind, and has ended it. It asks for one snapshot, takes
+    /// the claim again to its signed end, and differs no more (Codex on #197).
+    #[test]
+    fn a_clock_set_back_while_a_claim_is_held_costs_one_snapshot() {
+        let (mut a, mut b) = (table(1, 64), table(2, 64));
+        b.set_clock_offset(29_000);
+        let claim = signal(&mut a, "ids", "1", "203.0.113.1", T0, Some(100))
+            .unwrap()
+            .claim;
+        b.adopt(claim.clone(), true, T0);
+        b.set_clock_offset(0);
+        a.set_clock_offset(-29_000);
+        let taken = T0 + 68 * S;
+        let (at_ms, digest) = a.settled_digest(taken);
+        let same =
+            |b: &BlockTable<FakeLists>, now| digest_from(b.settled_ids_of(1, at_ms, now)) == digest;
+        assert!(same(&b, taken));
+        let read = taken + 4 * S;
+        b.tick(read);
+        assert!(
+            !b.is_blocked(ip("203.0.113.1")),
+            "its hundred seconds from then are over"
+        );
+        assert!(!same(&b, read));
+        let (claims, _) = a.snapshot(read);
+        assert_eq!(claims, vec![claim]);
+        for c in claims {
+            b.adopt(c, true, read);
+        }
+        for now in [read, T0 + 100 * S - 1] {
+            b.tick(now);
+            assert!(same(&b, now), "one snapshot was enough");
+        }
+        b.tick(T0 + 100 * S);
+        assert!(!b.is_blocked(ip("203.0.113.1")));
     }
 
     /// As `a_full_share_of_a_peer_matches_its_digest_until_room_frees`, for the settled digest:

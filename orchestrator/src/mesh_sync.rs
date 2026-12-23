@@ -177,7 +177,9 @@ pub const DIGEST_INTERVAL: std::time::Duration = std::time::Duration::from_secs(
 /// A settled digest leaves out the claims that end this soon after it was taken. A peer reads it
 /// with its clock up to MAX_CLOCK_SKEW_MS from the sender's (transit included, or the envelope is
 /// refused), and it may wait as long again for its turn: up to that sum later the peer still
-/// holds every claim the digest names.
+/// holds every claim the digest names. A held claim ends on this node's own clock, which no step
+/// moves (ADR-0017), so this is for clocks that keep within one span of MAX_CLOCK_SKEW_MS while
+/// the claim is held. Past that a peer may have ended it early, and one snapshot gives it back.
 pub const DIGEST_MARGIN_MS: u64 = 2 * common::replay::MAX_CLOCK_SKEW_MS;
 
 /// Whether a claim with the signed end `expires_ms` counts in a digest taken at `at_ms` (both on

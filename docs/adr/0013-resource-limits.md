@@ -249,7 +249,11 @@ node. Each is hashed only if a connected peer reads it.
 
 **The cost.** A lost claim or retraction with 60 s or less left is not shown by the digest. It could
 have been repaired for its last seconds only: a digest comes every 15 s. A mesh whose every block
-is that short is repaired at reconnection alone. While both kinds of peers are connected, the tick
+is that short is repaired at reconnection alone. The peer ends a held claim on its own clock, which
+no step moves (ADR-0017). If clocks are set back while it is held, each step within the skew but the
+whole way past it, the peer may end it early and ask for a snapshot; that one gives it back
+(`a_clock_set_back_while_a_claim_is_held_costs_one_snapshot`). Remembering ended claims so as to
+save that one snapshot was not worth its memory at the bounds. While both kinds of peers are connected, the tick
 hashes twice.
 
 **Rejected.**
