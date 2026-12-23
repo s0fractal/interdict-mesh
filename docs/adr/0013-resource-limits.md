@@ -273,3 +273,6 @@ random histories and clocks), `a_settled_digest_shows_a_lost_claim_and_a_lost_re
 | 56e407c (after) | 11 | 0 |
 
 The five that agreed before the change are what node 2's would be, which issued nothing.
+With the old binary on node 3 alone the mesh forms and passes every other limit of the mode; node 3
+still gets the plain digest, and 5 of the 10 it read differed. The change helps between nodes that
+both have it.
