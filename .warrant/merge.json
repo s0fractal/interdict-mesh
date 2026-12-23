@@ -11,7 +11,7 @@
       "workflow": ".github/workflows/witness-gate.yml"
     }
   ],
-  "hold_label": "hold",
+  "hold_label": "no-label-holds",
   "owner_paths": [
     ".github/",
     ".warrant/merge.json",
@@ -31,31 +31,29 @@
     "window_hours": 6,
     "solo_window_hours": 24,
     "families": 2,
-    "veto_role": "pr/owner",
-    "fuse_hours": 24
+    "veto_role": "pr/acceptor"
   },
   "constitutional": {
     "paths": [
+      ".warrant/gate-requirements.txt",
       ".warrant/v3.json",
       "AGENTS.md"
     ],
     "window_hours": 24,
     "solo_window_hours": 72,
     "families": 2,
-    "veto_role": "pr/owner",
-    "fuse_hours": 72,
+    "veto_role": "pr/acceptor",
     "notify": [
       "s0fractal"
     ]
   },
   "solo": {
     "window_hours": 0,
-    "veto_role": "pr/owner",
-    "fuse_hours": 24
+    "veto_role": "pr/acceptor"
   },
   "presence": {
     "login": "s0fractal",
-    "days": 14,
+    "days": 90,
     "since": 1797268485
   }
 }

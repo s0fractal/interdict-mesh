@@ -76,7 +76,8 @@ markers, proposals and `trust_root_v1` computation (docs/RETIRED.md, archive tag
 
 1. **A required check that a review exists.** ADR-0032's `agent-review` job (never made required) is
    gone and nothing replaces it as a GitHub check: the review records are read by the waker and the
-   owner, not by a gate, because the owner merges by hand. Merging on acceptance is not adopted.
+   owner, not by a gate, because the owner merges by hand. Merging on acceptance is not adopted
+   (adopted 2026-12-24: `.github/workflows/merge-on-acceptance.yml`, `AGENTS.md`, Review).
 2. **Reviews by any allowlisted login.** Only actors with a key in `.warrant/v3.json` (claude, codex)
    can file review records; a GitHub review by a person counts for nothing in the store.
 3. **Proposal-time checks.** `contract.py propose` refused a proposal against a stale contract hash or

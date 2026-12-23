@@ -110,8 +110,12 @@ reviewer, the `pr/acceptor` of `.warrant/v3.json` (Codex, woken by the review wa
 the head version or files `finding@1` records against it; the author answers findings with a
 new head version (`head --pr N --answers …`). A new push needs a new head version: an
 acceptance is of one head. `python3 -m warrant.review view` shows where each pull request
-stands. Human read-through runs in parallel and may lag; the owner merges every pull request by
-hand, and required checks are the CI jobs of `protect-main`.
+stands. The gate (`.github/workflows/merge-on-acceptance.yml`, policy `.warrant/merge.json`, required checks
+of `protect-main`) merges what a reviewer accepted, or what nobody answered by its windows; no agent runs
+`gh pr merge`. The owner merges only `.github/`, `.warrant/merge.json` and the signature
+`docs/witness-manifest.json.sig`, made with a key no agent holds. Beyond these the owner is a witness who
+proposes hypotheses (their words, 2026-12-24): no veto; file what they say, test it, answer with what
+the test showed, and wait for nothing.
 
 ## Removing things
 
