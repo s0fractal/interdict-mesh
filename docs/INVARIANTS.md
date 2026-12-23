@@ -1154,7 +1154,8 @@ The worker retains two `Option<IpNet>` ordering boundaries, one per operation
 class. Every new plan still derives from fresh two-family RIB reads and sampled
 intent, excluding known foreign-local collisions before quota. Sort each class,
 rotate to the first prefix greater than its cursor (wrapping at the end), and
-apply the same combined quota of 64 with strict withdrawal priority. Advance the
+apply the same combined quota of 64, withdrawals first, with 16 of the 64 kept for
+the announcements that wait (since 2026-12-23, below). Advance the
 relevant cursor only when a specific queued candidate is considered, before any
 cancellable work or skip predicate. Failed recovery, final reads and cancelled
 calls do not reset it or skip an unvisited suffix. Invalid initial reads advance
@@ -1169,14 +1170,22 @@ For an unchanged finite eligible class with positive available quota and rounds
 that reach its candidates, circular ordering gives each prefix an opportunity.
 The 65-prefix complete-plan case reaches its tail first in round two. This is
 conditional service, not unconditional fairness, success or a wall-clock bound:
-announcements get no slots while at least 64 eligible withdrawals persist;
 invalid reads, churn, restart, no-effect/slow calls and competing writers retain
 their limits. State resets on worker restart. Fixed-target cleanup retains its
 10-second budget, which may expire before useful progress. R10's failed-normal-
 round pause and all readback/ACK/ownership limits remain unchanged.
 
+Until 2026-12-23 withdrawals had strict priority, and 64 rules that gobgpd did not
+withdraw (refused, or another writer's hidden path under our community, ADR-0008)
+kept every new block from going upstream for as long as they stayed: with 63 of
+them a new block was announced, with 64 not once in an hour of a model router.
+`withdrawals_that_never_succeed_leave_room_for_new_blocks` (plans) and
+`a_new_block_is_announced_past_64_rules_that_do_not_go` (the worker and child
+processes) fail on the plan before. The cost: while announcements wait, a backlog
+of withdrawals over 48 goes at 48 a round, not 64.
+
 `rotating_plans_preserve_quota_priority_and_wrap_stale_cursors` checks both
-classes over quota, strict withdrawal priority, removed-cursor wrapping and
+classes over quota, the share of announcements, removed-cursor wrapping and
 one-shot compatibility. `a_failed_recovery_advances_only_the_considered_prefix`
 uses actual child processes to reject jumping over an unvisited plan after a
 malformed recovery and to require no movement after invalid initial reads.
