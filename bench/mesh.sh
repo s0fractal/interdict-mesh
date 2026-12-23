@@ -708,7 +708,7 @@ clock)
     while [ $((SECONDS - t0)) -lt 190 ]; do
         [ $((SECONDS - t0)) -ge $k ] || { sleep 0.1; continue; }
         k=$((k + 1))
-        printf 'SIGNAL:clock#s5-%s;ttl=90|198.18.9.%s|-|clock test\n' "$k" "$k" | in_ns 1 nc -U -q1 "$WORK/n1/ipc.sock" >/dev/null
+        printf 'SIGNAL#s5-%s;ttl=90:clock|198.18.9.%s|-|clock test\n' "$k" "$k" | in_ns 1 nc -U -q1 "$WORK/n1/ipc.sock" >/dev/null
         [ "$differ$same" = 00 ] && [ $((SECONDS - t0)) -ge 100 ] && { same=$(digests matches); differ=$(digests mismatches); }
     done
     same=$(($(digests matches) - same)); differ=$(($(digests mismatches) - differ))
