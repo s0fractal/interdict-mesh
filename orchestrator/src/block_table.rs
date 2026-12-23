@@ -619,8 +619,6 @@ impl Persisted {
         self.support.sort_unstable();
         self.support_sources.sort_unstable();
         self.withheld.sort_unstable();
-        self.strikes
-            .sort_unstable_by_key(|&(net, _, last)| (last, net));
     }
 }
 
@@ -704,8 +702,8 @@ pub struct Persisted {
     /// what a peer may hold. A file without it predates the field: every claim counts as offered.
     #[serde(default)]
     pub withheld: Vec<String>,
-    /// Detector blocks counted per target (ADR-0003): (target, count, time of the last), at most
-    /// MAX_STRIKES, so a restart does not start a repeated attacker over at the base term. A file
+    /// Detector blocks counted per target (ADR-0003): (target, count, time of the last), least
+    /// recently struck first, at most MAX_STRIKES, so a restart does not start a repeated attacker over at the base term. A file
     /// without it predates the field and counts none.
     #[serde(default)]
     pub strikes: Vec<(SavedNet, u32, u64)>,
@@ -723,6 +721,14 @@ pub struct Persisted {
 
 /// Saved mesh replay floors a state file may hold: one per trusted sender.
 pub const MAX_MESH_FLOORS: usize = 4096;
+
+/// Detector blocks counted for one target (ADR-0003).
+struct Strikes {
+    count: u32,
+    last: u64,
+    /// When it was struck among the others: two strikes in one millisecond have an order too.
+    turn: u64,
+}
 
 /// Block decisions (claims) with owners, and the kernel maps kept in line with them.
 ///
@@ -752,10 +758,11 @@ pub struct BlockTable<B = KernelBlocklist> {
     /// target that keeps failing goes to the back, so it cannot starve the others.
     retry: std::collections::VecDeque<IpNet>,
     queued: HashSet<IpNet>,
-    strikes: HashMap<IpNet, (u32, u64)>,
-    /// (target, last strike) in the order strikes were taken; an entry whose time no longer
-    /// matches the map is stale and skipped. Compacted when it holds twice MAX_STRIKES.
+    strikes: HashMap<IpNet, Strikes>,
+    /// (target, turn of its last strike), oldest first; an entry whose turn no longer matches
+    /// the map is stale and skipped. Compacted when it holds twice MAX_STRIKES.
     strike_order: std::collections::VecDeque<(IpNet, u64)>,
+    strike_turn: u64,
     strikes_evicted: u64,
     /// Detector events already acted on, keyed by hash of (source, event id), oldest first.
     events: HashMap<[u8; 16], u64>,
@@ -907,6 +914,7 @@ impl<B: Blocklist> BlockTable<B> {
             queued: HashSet::new(),
             strikes: HashMap::new(),
             strike_order: std::collections::VecDeque::new(),
+            strike_turn: 0,
             strikes_evicted: 0,
             events: HashMap::new(),
             event_order: std::collections::VecDeque::new(),
@@ -1675,8 +1683,8 @@ impl<B: Blocklist> BlockTable<B> {
     /// The count `strike` would return now, without recording it.
     fn next_strike(&self, net: IpNet, now_ms: u64) -> u32 {
         match self.strikes.get(&net) {
-            Some(&(count, last)) if now_ms.saturating_sub(last) <= ms(STRIKE_MEMORY) => {
-                count.saturating_add(1)
+            Some(s) if now_ms.saturating_sub(s.last) <= ms(STRIKE_MEMORY) => {
+                s.count.saturating_add(1)
             }
             _ => 1,
         }
@@ -1685,31 +1693,38 @@ impl<B: Blocklist> BlockTable<B> {
     /// Records a strike on `net` and returns its count (at least 1). A new target over
     /// MAX_STRIKES makes room by forgetting the least recently struck ones.
     fn strike(&mut self, net: IpNet, now_ms: u64) -> u32 {
+        let had = self
+            .strikes
+            .get(&net)
+            .filter(|s| now_ms.saturating_sub(s.last) <= ms(STRIKE_MEMORY))
+            .map_or(0, |s| s.count);
+        let count = had.saturating_add(1);
+        self.remember_strikes(net, count, now_ms);
+        count
+    }
+
+    /// `net` as the latest struck, with `count` strikes, the last at `last`.
+    fn remember_strikes(&mut self, net: IpNet, count: u32, last: u64) {
         if !self.strikes.contains_key(&net) {
             while self.strikes.len() >= MAX_STRIKES {
-                let Some((old, seen)) = self.strike_order.pop_front() else {
+                let Some((old, turn)) = self.strike_order.pop_front() else {
                     break;
                 };
-                if self.strikes.get(&old).map(|&(_, last)| last) == Some(seen) {
+                if self.strikes.get(&old).map(|s| s.turn) == Some(turn) {
                     self.strikes.remove(&old);
                     self.strikes_evicted += 1;
                 }
             }
         }
-        let entry = self.strikes.entry(net).or_insert((0, now_ms));
-        if now_ms.saturating_sub(entry.1) > ms(STRIKE_MEMORY) {
-            entry.0 = 0;
-        }
-        entry.0 = entry.0.saturating_add(1);
-        entry.1 = now_ms;
-        let count = entry.0;
-        self.strike_order.push_back((net, now_ms));
+        self.strike_turn += 1;
+        let turn = self.strike_turn;
+        self.strikes.insert(net, Strikes { count, last, turn });
+        self.strike_order.push_back((net, turn));
         if self.strike_order_due() {
             let strikes = &self.strikes;
             self.strike_order
-                .retain(|(n, seen)| strikes.get(n).map(|&(_, last)| last) == Some(*seen));
+                .retain(|(n, turn)| strikes.get(n).map(|s| s.turn) == Some(*turn));
         }
-        count
     }
 
     /// Whether `strike_order` holds enough stale entries to compact (amortized: at most one
@@ -3019,9 +3034,9 @@ impl<B: Blocklist> BlockTable<B> {
             self.dirty = true;
         }
         self.strikes
-            .retain(|_, (_, last)| now_ms.saturating_sub(*last) <= ms(STRIKE_MEMORY));
-        while let Some(&(net, seen)) = self.strike_order.front() {
-            if self.strikes.get(&net).map(|&(_, last)| last) == Some(seen) {
+            .retain(|_, s| now_ms.saturating_sub(s.last) <= ms(STRIKE_MEMORY));
+        while let Some(&(net, turn)) = self.strike_order.front() {
+            if self.strikes.get(&net).map(|s| s.turn) == Some(turn) {
                 break;
             }
             self.strike_order.pop_front();
@@ -3363,10 +3378,13 @@ impl<B: Blocklist> BlockTable<B> {
             support_sources,
             withheld: self.withheld.iter().map(show).collect(),
             strikes: self
-                .strikes
+                .strike_order
                 .iter()
-                .filter(|(_, (_, last))| now_ms.saturating_sub(*last) <= ms(STRIKE_MEMORY))
-                .map(|(net, (count, last))| (SavedNet(*net), *count, self.to_wall(*last)))
+                .filter_map(|(net, turn)| {
+                    let s = self.strikes.get(net).filter(|s| s.turn == *turn)?;
+                    (now_ms.saturating_sub(s.last) <= ms(STRIKE_MEMORY))
+                        .then(|| (SavedNet(*net), s.count, self.to_wall(s.last)))
+                })
                 .collect(),
             saved_ms: Some(self.to_wall(now_ms)),
             mesh_floors: Vec::new(),
@@ -3393,17 +3411,23 @@ impl<B: Blocklist> BlockTable<B> {
                 None => local,
             }
         };
+        // A past time is at least as long ago as it was at the write, for the same reason: what
+        // was over of an event's or a strike's 24 h stays over.
+        let restored_past = |table: &Self, wall: u64| {
+            let age = saved.map_or(0, |at| at.saturating_sub(wall));
+            table.to_local(wall).min(now_ms.saturating_sub(age))
+        };
         let mut events: Vec<([u8; 16], u64)> = state
             .events
             .iter()
-            .filter(|(_, seen)| now_ms.saturating_sub(self.to_local(*seen)) <= ms(EVENT_MEMORY))
             .filter_map(|(hex, seen)| {
                 let bytes = crate::p2p::from_hex(hex).ok()?;
                 Some((
                     <[u8; 16]>::try_from(bytes.as_slice()).ok()?,
-                    self.to_local(*seen),
+                    restored_past(self, *seen),
                 ))
             })
+            .filter(|(_, seen)| now_ms.saturating_sub(*seen) <= ms(EVENT_MEMORY))
             .collect();
         events.sort_by_key(|(_, seen)| *seen);
         let skip = events.len().saturating_sub(MAX_EVENTS);
@@ -3417,17 +3441,11 @@ impl<B: Blocklist> BlockTable<B> {
             self.events.insert(key, seen);
             self.event_order.push_back((key, seen));
         }
-        // The last is never later than now, so a wrong clock cannot keep a count past
-        // STRIKE_MEMORY from here. `strike_order` is by time, oldest first.
-        let mut strikes: Vec<(IpNet, u32, u64)> = state
-            .strikes
-            .iter()
-            .map(|(net, count, last)| (net.0, *count, self.to_local(*last).min(now_ms)))
-            .collect();
-        strikes.sort_unstable_by_key(|&(net, _, last)| (last, net));
-        for (net, count, last) in strikes {
-            self.strikes.insert(net, (count, last));
-            self.strike_order.push_back((net, last));
+        // In the file's order, least recently struck first, so the same target is the next to be
+        // forgotten.
+        for &(net, count, wall) in &state.strikes {
+            let last = restored_past(self, wall);
+            self.remember_strikes(net.0, count, last);
         }
         // ADR-0035: a saved source index names a saved source; it takes this table's index for
         // that name (DEFAULT_SOURCE past MAX_SOURCE_NAMES, or for an index naming nothing).
@@ -8598,25 +8616,71 @@ mod tests {
             "a count past its day is not written"
         );
         assert_eq!(t.take_persisted(last + day).strikes.len(), 1);
-        for (i, at) in [(1, 30), (3, 10), (2, 20), (0, 20)] {
-            t.strike(net_of(i), last + at * S);
-        }
-        let mut saved = t.take_persisted_unsorted(last + 40 * S);
-        saved.sort();
-        let order: Vec<IpNet> = saved.strikes.iter().map(|(net, _, _)| net.0).collect();
-        let by_time = [
-            ip("203.0.113.9"),
-            net_of(3),
-            net_of(0),
-            net_of(2),
-            net_of(1),
-        ];
-        assert_eq!(order, by_time, "written oldest first");
         let mut old: serde_json::Value = serde_json::from_slice(&file).unwrap();
         old.as_object_mut().unwrap().remove("strikes");
         let mut r = table(1, 64);
         r.restore(serde_json::from_value(old).unwrap(), |_| true, last + S);
         assert_eq!(ttl(&mut r, last + 300 * S), 60 * S);
+    }
+
+    /// A file written long after the last strike: what was over of its 24 h then is over, also
+    /// when the clock at the restart reads earlier than the write (Codex on #197).
+    #[test]
+    fn an_early_clock_at_a_restart_gives_no_strike_or_event_back_its_spent_hours() {
+        let day = ms(STRIKE_MEMORY);
+        let hour = 3600 * S;
+        let net = ip("203.0.113.9");
+        for (spent, back) in [(23 * hour, 2 * hour), (hour, 0), (day, 5 * hour), (0, hour)] {
+            for (more, want) in [(day - spent, 2), (day - spent + 1, 1)] {
+                let mut t = table(1, 64);
+                t.strike(net, T0);
+                assert!(t.first_sighting("ids", "1", T0));
+                let file = serde_json::to_vec(&t.take_persisted(T0 + spent)).unwrap();
+                let read = T0 + spent - back;
+                let mut r = table(1, 64);
+                r.restore(serde_json::from_slice(&file).unwrap(), |_| true, read);
+                r.tick(read + more);
+                assert_eq!(
+                    r.strike(net, read + more),
+                    want,
+                    "written {spent} ms after the strike, read {back} ms early, {more} ms later"
+                );
+                assert_eq!(
+                    r.first_sighting("ids", "1", read + more),
+                    want == 1,
+                    "the event: {spent}, {back}, {more}"
+                );
+            }
+        }
+    }
+
+    /// At the bound a restarted node forgets the target the other would forget, also among
+    /// strikes of one millisecond (Codex on #197).
+    #[test]
+    fn a_restart_keeps_which_target_is_forgotten_next() {
+        let mut t = table(1, 64);
+        let n = MAX_STRIKES;
+        for i in [1, 0].into_iter().chain(2..n) {
+            t.strike(net_of(i), T0 + (i / 4) as u64);
+        }
+        t.strike(net_of(2), T0 + n as u64);
+        let now = T0 + 200 * S;
+        let mut saved = t.take_persisted_unsorted(now);
+        saved.sort();
+        assert_eq!(saved.strikes.len(), MAX_STRIKES, "one entry a target");
+        let file = serde_json::to_vec(&saved).unwrap();
+        let mut r = table(1, 64);
+        r.restore(serde_json::from_slice(&file).unwrap(), |_| true, now);
+        for (step, i) in (n..n + 6).enumerate() {
+            let left = |t: &mut BlockTable<FakeLists>| {
+                t.strike(net_of(i), now);
+                [1, 0, 3, 4, 5, 6, 2].map(|i| t.strikes.contains_key(&net_of(i)))
+            };
+            let live = left(&mut t);
+            assert_eq!(live, left(&mut r), "after {} more", step + 1);
+            assert_eq!(live, [0, 1, 2, 3, 4, 5, 6].map(|k| k > step || k == 6));
+        }
+        assert_eq!(t.strike_memory(), (MAX_STRIKES, 6));
     }
 
     /// A restart changes no later answer (ADR-0004, ADR-0019): of two nodes with one history of

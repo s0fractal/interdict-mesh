@@ -83,6 +83,8 @@
 #                S5 node 3 at +20 s again, node 1 taking one 90 s block a second: C10 in the 90 s
 #                   after the first of them ended, node 3 reads at least 5 digests of the others
 #                   and at most one differs (every one that differs resends a whole table).
+#                   Node 1 must have answered OK applied to every one, node 3 must hold at least
+#                   60 of them at the end and see both peers before and after.
 #              C8 no node exits; C9 no tick over 500 ms.
 #
 # observe:     a mixed mesh (ADR-0018): node 1 runs --enforce observe, nodes 2 and 3 drop.
@@ -702,18 +704,26 @@ clock)
     echo "+0" >"$WORK/n2/clock"
     # S5
     echo "+20" >"$WORK/n3/clock"
-    wait_for 60 'test "$(metric 3 interdict_p2p_active_peers)" = 2' >/dev/null || echo "OBS  S5 node 3 sees $(metric 3 interdict_p2p_active_peers) peers"
+    peers3() { metric 3 interdict_p2p_active_peers; }
+    wait_for 60 'test "$(peers3)" = 2' >/dev/null || true
+    before=$(peers3)
     digests() { metric 3 "interdict_mesh_digest_$1_total"; }
-    k=0; same=0; differ=0; t0=$SECONDS
+    k=0; taken=0; held=0; same=0; differ=0; t0=$SECONDS
     while [ $((SECONDS - t0)) -lt 190 ]; do
         [ $((SECONDS - t0)) -ge $k ] || { sleep 0.1; continue; }
         k=$((k + 1))
-        printf 'SIGNAL#s5-%s;ttl=90:clock|198.18.9.%s|-|clock test\n' "$k" "$k" | in_ns 1 nc -U -q1 "$WORK/n1/ipc.sock" >/dev/null
+        printf 'ACK\nSIGNAL#s5-%s;ttl=90:clock|198.18.9.%s|-|clock test\n' "$k" "$k" | in_ns 1 nc -U -q1 "$WORK/n1/ipc.sock" >"$WORK/answer" || true
+        grep -q '^OK applied' "$WORK/answer" && taken=$((taken + 1))
         [ "$differ$same" = 00 ] && [ $((SECONDS - t0)) -ge 100 ] && { same=$(digests matches); differ=$(digests mismatches); }
     done
     same=$(($(digests matches) - same)); differ=$(($(digests mismatches) - differ))
-    if [ $((same + differ)) -ge 5 ] && [ $differ -le 1 ]; then pass "C10 node 3 at +20 s: $differ of $((same + differ)) digests differed while $k blocks came and ended"
-    else flunk "C10 node 3 at +20 s: $differ of $((same + differ)) digests differed while $k blocks came and ended"; fi
+    # The count says something only where node 1 took the blocks, node 3 held them and both peers
+    # were there: digests of an idle peer alone always agree (Codex on #197).
+    held=$(active 3); after=$(peers3)
+    what="node 3 at +20 s: $differ of $((same + differ)) digests differed; node 1 took $taken of $k blocks, node 3 holds $held, peers $before then $after"
+    if [ "$before" = 2 ] && [ "$after" = 2 ] && [ "$taken" = "$k" ] && [ "$held" != down ] && [ "$held" -ge 60 ] \
+        && [ $((same + differ)) -ge 5 ] && [ $differ -le 1 ]; then pass "C10 $what"
+    else flunk "C10 $what"; fi
     for i in $(seq 1 "$N"); do grep -h 'Rejected envelope\|StaleTimestamp' "$WORK/n$i/node.log" | head -1 | sed "s/^/OBS  node $i log: /" | cut -c1-200; done
     dead=0
     for i in $(seq 1 "$N"); do pid=${NODE_PID[$i]}; { [ -e "/proc/$pid" ] && [ "$(awk '{print $3}' "/proc/$pid/stat")" != Z ]; } || dead=1; done

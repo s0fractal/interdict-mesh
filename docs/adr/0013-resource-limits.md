@@ -273,6 +273,8 @@ random histories and clocks), `a_settled_digest_shows_a_lost_claim_and_a_lost_re
 | 56e407c (after) | 11 | 0 |
 
 The five that agreed before the change are what node 2's would be, which issued nothing.
+A later run asks for more than the count, since an idle peer's digests always agree: node 1 took 188
+of 188 blocks, node 3 held 69 at the end and saw both peers before and after; 0 of 11 differed.
 With the old binary on node 3 alone the mesh forms and passes every other limit of the mode; node 3
 still gets the plain digest, and 5 of the 10 it read differed. The change helps between nodes that
 both have it.
