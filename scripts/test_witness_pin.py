@@ -478,6 +478,25 @@ class WitnessPin(unittest.TestCase):
         r = run(self.dir, "python3", "scripts/witness-pin.py", "check", "--signers", str(self.signers), "--every-pin")
         self.assertEqual(r.returncode, 1, r.stdout)
 
+    def test_a_manifest_that_leaves_one_pin_out_is_refused_where_every_pin_is_required(self):
+        # Whatever one witness's entry is taken out of, its helper could then be weakened with nothing to compare it to.
+        import json
+        manifest = self.dir / "docs/witness-manifest.json"
+        whole = manifest.read_text()
+        fields = [f for f in json.loads(whole) if f == "witnesses" or f.startswith("closures")]
+        self.assertEqual(len(fields), 2)
+        for field in fields:
+            for w in json.loads(whole)[field]:
+                pinned = json.loads(whole)
+                del pinned[field][w]
+                manifest.write_text(json.dumps(pinned, indent=1, sort_keys=True) + "\n")
+                (self.dir / "docs/witness-manifest.json.sig").unlink()
+                subprocess.run(["ssh-keygen", "-q", "-Y", "sign", "-f", self.key, "-n", "sokol-witness", str(manifest)],
+                               stdin=subprocess.DEVNULL, check=True, capture_output=True)
+                r = run(self.dir, "python3", "scripts/witness-pin.py", "check", "--signers", str(self.signers), "--every-pin")
+                self.assertEqual(r.returncode, 1, (field, w, r.stdout))
+                self.assertIn(f"FAIL witness {w}: its ", r.stdout)
+
     # A pinned witness must also run and pass: an attribute outside any hash, or a test runner
     # that skips it, would otherwise leave a signed row with no evidence behind it.
 

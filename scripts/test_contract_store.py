@@ -165,6 +165,23 @@ class TakenBack(unittest.TestCase):
                        lambda h: h[pin.BUILD].pop('Cargo.toml')):
             self.assertNotEqual(after(change), [])
 
+    def test_no_pin_of_the_manifest_can_be_dropped_or_changed_unseen(self):
+        # Every member of every field, taken out and given another value: a list of the losses thought of missed the
+        # closures (2026-12-24: a dropped closure, and the weakened helper behind it, went by as nothing taken back).
+        def seen(field, key, value):
+            head = {**self.base, field: {k: v for k, v in self.base[field].items() if k != key}}
+            if value is not None:
+                head[field][key] = value
+            return self.store.taken_back(self.base, head)
+        for field, pins in self.base.items():
+            self.assertTrue(pins, field)
+            self.assertNotEqual(self.store.taken_back(self.base, {k: v for k, v in self.base.items() if k != field}), [], field)
+            self.assertNotEqual(self.store.taken_back(self.base, {**self.base, field: {}}), [], field)
+            for key in pins:
+                self.assertNotEqual(seen(field, key, None), [], (field, key))
+                other = {'statement': 'x', 'witnesses': []} if field == self.store.pin.ROWS else ['x']
+                self.assertNotEqual(seen(field, key, other), [], (field, key))
+
     def test_only_another_family_that_read_these_pins_counts(self):
         recs = {'root': {'actor': 'claude', 'body': {'pr': 7}},
                 'one': {'actor': 'claude', 'body': {'commit': 'c1'}}, 'two': {'actor': 'claude', 'body': {'commit': 'c2'}}}
