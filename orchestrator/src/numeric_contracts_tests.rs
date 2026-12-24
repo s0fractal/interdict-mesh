@@ -343,6 +343,7 @@ fn constants() -> Vec<(&'static str, &'static str, Value)> {
         nc!("NC-EVENT-IDS", crate::block_table::MAX_EVENTS),
         nc!("NC-EVENT-MEMORY", crate::block_table::EVENT_MEMORY),
         nc!("NC-REASON-BYTES", crate::block_table::MAX_REASON_BYTES),
+        nc!("NC-CLAIM-ID-BYTES", crate::block_table::CLAIM_ID_BYTES),
         nc!(
             "NC-SUPPORT-PER-TARGET",
             crate::block_table::MAX_SUPPORT_PER_TARGET
