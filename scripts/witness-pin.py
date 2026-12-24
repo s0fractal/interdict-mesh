@@ -4,7 +4,8 @@
 scripts/check-claims.sh shows that a cited test exists. It cannot show that the test still
 tests what the row claims: a witness can be weakened under its old name and still pass.
 This pins, for every invariant row, its statement, its list of witnesses and the normalized
-body of each witness, in docs/witness-manifest.json signed by the owner (ssh-keygen -Y). A row
+body of each witness, in docs/witness-manifest.json, signed (ssh-keygen -Y) by the owner until
+2026-12-24 and by the agents since (ADR-0041: principal `owner`, whose line names their key too). A row
 is rendered from its contract: a sokol-contract@1 lineage in .warrant/records.jsonl, whose leaf
 version the tier's manifest pins by record id (provisional rows: the agent's, ADR-0028);
 scripts/contract-store.py keeps the store's own assessment in step with those signatures.
@@ -13,7 +14,7 @@ scripts/contract-store.py keeps the store's own assessment in step with those si
         # CI: exit 1 on an unsigned change; with --every-pin (a push to main) also on anything
         # new that is not pinned or accepted yet; with --executed also when a pinned witness did
         # not run and pass (the Rust ones in that `cargo test` log; the Python ones are run here)
-    witness-pin.py sign --key PRIVATE_KEY   # owner: re-pin the current tree and sign it
+    witness-pin.py sign --key PRIVATE_KEY   # re-pin the active tier of the current tree and sign it
     witness-pin.py sign-provisional --key AGENT_KEY
                                             # agent: pin the provisional rows (ADR-0028)
     witness-pin.py regenerate               # render docs/INVARIANTS.md rows from the store
@@ -1139,7 +1140,7 @@ def check(signers: pathlib.Path, every_pin: bool = False, executed_log: pathlib.
     for x in problems:
         print("FAIL", x)
     if problems:
-        print("A pinned witness or invariant changes only with a new owner signature: scripts/witness-pin.py sign")
+        print("A pinned witness or invariant changes only with a new signature: scripts/witness-pin.py sign (ADR-0041)")
         return 1
     extra = f"; {len(agent_pinned[ROWS])} provisional rows match the agent's" if agent_pinned[ROWS] else ""
     print(f"ok   {len(pinned[ROWS])} invariant rows and {len(pinned['witnesses'])} witnesses match the owner's pins{extra}")

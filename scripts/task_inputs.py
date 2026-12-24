@@ -234,7 +234,7 @@ def prepare(root, rid, signers=None):
             'configuration': config, 'recipe': recipe, 'command': RECIPES.get(recipe),
             'execution': 'UNKNOWN', 'semantic_adequacy': 'NOT_ESTABLISHED',
             'execution_policy': 'REVALIDATE_AND_RUN_HASH_CHECKED_PRIVATE_TRACKED_COPY',
-            'edit_rule': 'Fixes start with an assertion-red counterexample. Preserve pinned witnesses; changing a boundary requires an owner proposal and signature.',
+            'edit_rule': 'Fixes start with an assertion-red counterexample. Preserve pinned witnesses; changing a boundary requires a new contract version and an accept by another model family (ADR-0041).',
             'unknowns': ['Helper completeness and untracked/generated/external inputs are not established.',
                          'A matching signed body does not prove its statement or a kernel/remote effect.',
                          'Recorded reports are unsigned and untrusted; offline verification does not establish execution.',

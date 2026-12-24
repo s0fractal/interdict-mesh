@@ -19,7 +19,7 @@ holds tokio's test clock (`tokio/test-util`), which nothing in the node calls.
 commit in a mount namespace with CI's paths and compares every program byte for byte. The paths matter
 because the programs hold those of the machine that built them (the Cargo registry and the toolchain,
 under the home directory); a plain build elsewhere gives other bytes. `trim-paths` in the release profile
-would end that, but the workspace manifest is pinned, so it waits for the owner's signature.
+would end that, but the workspace manifest is pinned, so it waits for a second model family (ADR-0041).
 What was tried: [measurement](measurements/2026-12-16-reproducible-build/README.md).
 The `interdict-mesh-<sha>` diagnostic artifact is still copied after the tests; it is not the candidate.
 

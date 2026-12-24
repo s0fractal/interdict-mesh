@@ -118,6 +118,73 @@ class ContractStore(unittest.TestCase):
         self.assertEqual(self.refusals(named), [])
         self.assertEqual(self.refusals(other), self.refused(other))
 
+    def test_an_acceptance_is_filed_by_whoever_signed(self):
+        # The agents' key signs the active tier too (ADR-0041): what it signed is never the owner's word.
+        store = self.store()
+        leaf = store.pin.load_contracts(self.root)['IPC-A1']['version']
+        manifest = json.dumps({'contracts_v2': {'IPC-A1': leaf}}).encode()
+        by_s0fractal = self.carry(leaf, manifest, self.sign(manifest))
+        key = (self.key.with_name('owner.pub')).read_text()
+        self.assertEqual(self.refusals(by_s0fractal), [])
+        self.signers.write_text('agent,owner namespaces="sokol-witness" ' + key)
+        self.assertEqual(self.refusals(by_s0fractal), self.refused(by_s0fractal))
+        manifest_file, signature_file = self.key.with_name('m'), self.key.with_name('s')
+        manifest_file.write_bytes(manifest)
+        signature_file.write_bytes(self.sign(manifest))
+        self.assertEqual(store.signer(manifest_file, signature_file, self.signers, 'owner'), 'agent')
+        self.signers.write_text('agent namespaces="sokol-witness" ' + key)
+        self.assertIsNone(store.signer(manifest_file, signature_file, self.signers, 'owner'))
+
+
+class TakenBack(unittest.TestCase):
+    """What a pull request takes back of the active pins waits for another model family (ADR-0041)."""
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location('contract_store', ROOT / 'scripts/contract-store.py')
+        self.store = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.store)
+        self.base = json.loads((ROOT / 'docs/witness-manifest.json').read_text())
+
+    def test_every_kind_of_loss_is_seen_and_an_addition_is_none(self):
+        pin = self.store.pin
+        rid = sorted(self.base[pin.ROWS])[0]
+        w = self.base[pin.ROWS][rid]['witnesses'][0]
+
+        def after(change):
+            head = json.loads(json.dumps(self.base))
+            change(head)
+            return self.store.taken_back(self.base, head)
+        self.assertEqual(after(lambda h: None), [])
+        self.assertEqual(after(lambda h: (h[pin.ROWS].update({'NEW-1': {'statement': 'x', 'witnesses': ['Some.test_new']}}),
+                                          h['witnesses'].update({'Some.test_new': ['x']}),
+                                          h[pin.CONTRACTS].update({'NEW-1': 'x'}))), [])
+        for change in (lambda h: h[pin.ROWS].pop(rid), lambda h: h[pin.ROWS][rid].update(statement='x'),
+                       lambda h: h[pin.ROWS][rid].update(witnesses=[]), lambda h: h['witnesses'].update({w: ['x']}),
+                       lambda h: h['witnesses'].pop(w), lambda h: h[pin.CLOSURES].update({w: ['x']}),
+                       lambda h: h[pin.CONTRACTS].update({rid: 'x'}), lambda h: h[pin.TRUST].update({'scripts/witness-pin.py': None}),
+                       lambda h: h[pin.BUILD].pop('Cargo.toml')):
+            self.assertNotEqual(after(change), [])
+
+    def test_only_another_family_that_read_these_pins_counts(self):
+        recs = {'root': {'actor': 'claude', 'body': {'pr': 7}},
+                'one': {'actor': 'claude', 'body': {'commit': 'c1'}}, 'two': {'actor': 'claude', 'body': {'commit': 'c2'}}}
+        families = {'claude': 'anthropic', 'claude-2': 'anthropic', 'codex': 'openai'}
+        self.store.at_commit = lambda commit, path: {'c1': b'old pins', 'c2': b'pins'}[commit]
+
+        def count(pr=7, **accepted):
+            rep = {'lineages': {'root': {'schema': 'pr-head@1', 'path': ['root', 'one', 'two']}},
+                   'versions': {v: {'accepted_by': a} for v, a in accepted.items()}}
+            return self.store.second_family(rep, recs, families, pr, b'pins')
+        self.assertEqual(count(two=['codex']), ['codex'])
+        self.assertEqual(count(one=['codex']), [])
+        self.assertEqual(count(two=['claude-2', 'stranger']), [])
+        self.assertEqual(count(two=[]), [])
+        self.assertEqual(count(pr=8, two=['codex']), [])
+
+    def test_the_owner_alone_is_told_from_the_agents(self):
+        self.assertTrue(self.store.owner_only('# x\nowner a b\nagent a b\n'))
+        self.assertFalse(self.store.owner_only('owner a b\nagent,owner a b\n'))
+
 
 if __name__ == '__main__':
     unittest.main()
