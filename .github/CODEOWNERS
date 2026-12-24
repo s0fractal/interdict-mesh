@@ -4,12 +4,6 @@
 # touches a path below needs @s0fractal's approval, which GitHub never takes from the pull
 # request's own author. The last matching line wins.
 .github/witness-signers             @s0fractal
-scripts/witness-pin.py              @s0fractal
 .github/workflows/witness-gate.yml  @s0fractal
-docs/witness-manifest.json          @s0fractal
-docs/witness-manifest.json.sig      @s0fractal
-docs/adr/                           @s0fractal
 .github/CODEOWNERS                  @s0fractal
-# Who may accept contracts and pull requests (roles) and whose keys count (trust), ADR-0033.
-.warrant/v3.json                    @s0fractal
 .warrant/merge.json                 @s0fractal

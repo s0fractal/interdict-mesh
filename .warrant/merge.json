@@ -14,8 +14,7 @@
   "hold_label": "no-label-holds",
   "owner_paths": [
     ".github/",
-    ".warrant/merge.json",
-    "docs/witness-manifest.json.sig"
+    ".warrant/merge.json"
   ],
   "actor_families": {
     "antigravity": "google",
@@ -24,9 +23,7 @@
   },
   "watched": {
     "paths": [
-      "docs/adr/",
-      "docs/witness-manifest.json",
-      "scripts/witness-pin.py"
+      "docs/adr/"
     ],
     "window_hours": 6,
     "solo_window_hours": 24,
@@ -37,7 +34,11 @@
     "paths": [
       ".warrant/gate-requirements.txt",
       ".warrant/v3.json",
-      "AGENTS.md"
+      "AGENTS.md",
+      "docs/witness-manifest.json",
+      "docs/witness-manifest.json.sig",
+      "scripts/contract-store.py",
+      "scripts/witness-pin.py"
     ],
     "window_hours": 24,
     "solo_window_hours": 72,

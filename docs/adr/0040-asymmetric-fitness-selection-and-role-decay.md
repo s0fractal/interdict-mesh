@@ -1,6 +1,6 @@
 # ADR-0040. Асиметричний відбір критеріїв, часові запобіжники та графік згасання ролі
 
-**Статус:** пропозиція (`Proposed`; потребує явного рішення власника `s0fractal` перед підключенням до `scripts/witness-pin.py` чи зміною повноважень ключа закріплених свідків) у рамках мети G6 (`docs/adr/0040-asymmetric-fitness-selection-and-role-decay.md`). Дата: 2026-12-06.
+**Статус:** графік згасання ролі заступив ADR-0041 (2026-12-24); решта — пропозиція (`Proposed`; потребує явного рішення власника `s0fractal` перед підключенням до `scripts/witness-pin.py` чи зміною повноважень ключа закріплених свідків) у рамках мети G6 (`docs/adr/0040-asymmetric-fitness-selection-and-role-decay.md`). Дата: 2026-12-06.
 Розширює ADR-0023 (owner-pinned witnesses), ADR-0028 (`provisional` agent tier),
 ADR-0036 (`shadow-verdict@1`), ADR-0038 (known-good challenges) і ADR-0039 (shadow adaptation).
 

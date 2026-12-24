@@ -264,7 +264,7 @@ jobs:
             grep -Fq "PASS live startup intent ${family}:" /tmp/sokol-cargo-test.log
           done
 
-      - name: Pinned witnesses unchanged without the owner's signature (ADR-0023)
+      - name: Pinned witnesses unchanged without a signature (ADR-0023, ADR-0041)
         if: matrix.policy_checks && matrix.part == 'test'
         # The checker and the signers come from the base commit: a pull request that weakened
         # a witness could otherwise also weaken the check or add its own key. The checkout is
@@ -312,6 +312,15 @@ jobs:
         run: |
           # shellcheck disable=SC2086  # empty or one flag
           python3 scripts/contract-store.py check $EVERY_PIN
+
+      # The agents' key signs the active pins, so a loss needs what no key shows: that another model family
+      # accepted it (ADR-0041). Red until that accept is pushed; an addition never waits here.
+      - name: What the change takes back of the pinned witnesses has a second family's accept
+        if: matrix.policy_checks && matrix.part == 'test' && github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          PR: ${{ github.event.pull_request.number }}
+        run: python3 scripts/contract-store.py weakened --base "$BASE" --pr "$PR"
 
       - name: Cited evidence exists (tests in the compiler's list, metrics, flags, ADRs, paths)
         if: matrix.policy_checks && matrix.part == 'test'

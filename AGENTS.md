@@ -90,12 +90,14 @@ on a rule here that does neither, and on a cited test, path or flag that does no
   a boundary, file a new version of its lineage through the Warrant agent interface
   (`warrant_prepare`, then `warrant_commit`, as `claude` or `codex`) whose `decision` names the
   reason (a counterexample, a measurement, a requirement), run `scripts/witness-pin.py
-  regenerate`, and stop: accepting it is the tier's signature over the manifest that pins the
-  new leaf (the owner's `witness-pin.py sign`, ADR-0023; a provisional row's `sign-provisional`,
-  ADR-0028), after which `scripts/contract-store.py carry` files that acceptance in the store (ADR-0033).
-  A pinned witness is not weakened, renamed or dropped either; if one is in the way, file a
-  version and stop. *Checked by:* `scripts/witness-pin.py check`, run from the base branch in CI,
-  and `scripts/contract-store.py check` (`scripts/test_witness_pin.py` for the checker).
+  regenerate`, then pin the new leaf with the agents' key (`witness-pin.py sign`; a provisional row's
+  `sign-provisional`, ADR-0028) and file that acceptance with `scripts/contract-store.py carry`
+  (ADR-0033). No signature of the owner is needed (ADR-0041). A pinned witness that is weakened,
+  renamed or dropped, and a statement that changes, wait for an accept of the pull request's head by
+  another model family; silence never merges them. If one is in the way, say why in the version's
+  `decision`, with the counterexample. *Checked by:* `scripts/witness-pin.py check`, run from the
+  base branch in CI, `scripts/contract-store.py check` and `weakened`
+  (`scripts/test_witness_pin.py`, `scripts/test_contract_store.py`).
 - A retired subject stays retired. *Checked by:* `scripts/check-retired.sh` (see
   [Removing things](#removing-things)).
 
@@ -112,8 +114,8 @@ new head version (`head --pr N --answers …`). A new push needs a new head vers
 acceptance is of one head. `python3 -m warrant.review view` shows where each pull request
 stands. The gate (`.github/workflows/merge-on-acceptance.yml`, policy `.warrant/merge.json`, required checks
 of `protect-main`) merges what a reviewer accepted, or what nobody answered by its windows; no agent runs
-`gh pr merge`. The owner merges only `.github/`, `.warrant/merge.json` and the signature
-`docs/witness-manifest.json.sig`, made with a key no agent holds. Beyond these the owner is a witness who
+`gh pr merge`. The owner merges only `.github/` and `.warrant/merge.json`, and signs nothing
+(ADR-0041). Beyond these the owner is a witness who
 proposes hypotheses (their words, 2026-12-24): no veto; file what they say, test it, answer with what
 the test showed, and wait for nothing.
 
