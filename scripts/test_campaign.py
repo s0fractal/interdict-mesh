@@ -32,8 +32,9 @@ def rust_constants():
         left = []
         for name, expr in pending:
             try:
-                # Literals (Python reads 65_536 too), names of other constants and products only.
-                names[name] = eval(expr.replace('common::', '').replace(' as usize', ''), {'__builtins__': {}}, dict(names))
+                # Literals (Python reads 65_536 too), names of other constants and products only,
+                # and BLAKE3's digest length, 32 bytes by its specification.
+                names[name] = eval(expr.replace('common::', '').replace('blake3::OUT_LEN', '32').replace(' as usize', ''), {'__builtins__': {}}, dict(names))
             except NameError:
                 left.append((name, expr))
         if len(left) == len(pending):

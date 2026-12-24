@@ -271,6 +271,10 @@ pub struct Claim {
 /// Hex BLAKE3 of the claim's JSON bytes.
 pub type ClaimId = String;
 
+/// Bytes of a [`ClaimId`]. A peer names the ids it takes back, and one not held here is kept as
+/// it came: a longer one is no claim's, and is not kept (a frame has room for one of 100 KiB).
+pub const CLAIM_ID_BYTES: usize = 2 * blake3::OUT_LEN;
+
 impl Claim {
     pub fn id(&self) -> ClaimId {
         // Integers, strings and a unit enum: serialization cannot fail, and a fallback would
@@ -453,7 +457,8 @@ pub const MAX_PEER_RETRACTIONS: usize = MAX_KNOWN_CLAIMS - OWN_RESERVE;
 
 /// What became of a peer's retraction with no room for its record (`peer_retraction_overflow`):
 /// `lifted`, a claim held here lifted without a record; `dropped`, an id not held here (never
-/// seen, refused for room, or a repeat of one already lifted), not remembered.
+/// seen, refused for room, or a repeat of one already lifted) or too long to be one, not
+/// remembered.
 pub const PEER_RETRACTION_OVERFLOW: [&str; 2] = ["lifted", "dropped"];
 
 /// The digest of claim ids: BLAKE3 over the ids in ascending order, concatenated. Ids are
@@ -2723,6 +2728,10 @@ impl<B: Blocklist> BlockTable<B> {
     pub fn retract(&mut self, issuer: u64, ids: &[ClaimId], now_ms: u64) -> Vec<IpNet> {
         let mut touched = Vec::new();
         for id in ids {
+            if id.len() > CLAIM_ID_BYTES {
+                self.peer_retraction_overflow[1] += 1;
+                continue;
+            }
             self.forget_refused(issuer, id);
             let forget_ms = match self.claims.get(id).filter(|h| !h.dead()) {
                 Some(h) if h.claim.issuer != issuer => continue,
@@ -3949,6 +3958,26 @@ mod tests {
             T0 + 2 * S
         )));
         assert!(!t.is_blocked(ip("203.0.113.9")));
+    }
+
+    /// Records are bounded in number, so what one record keeps must be bounded too: a peer that
+    /// takes back ids of 100 KiB would otherwise fill this node's memory long before the bound.
+    #[test]
+    fn a_peers_overlong_retraction_ids_are_not_kept() {
+        let mut t = table(1, 64);
+        let c = peer_claim(2, "203.0.113.9", T0);
+        assert_eq!(c.id().len(), CLAIM_ID_BYTES);
+        let long = "f".repeat(CLAIM_ID_BYTES + 1);
+        let full = "f".repeat(CLAIM_ID_BYTES);
+        t.adopt(c.clone(), true, T0);
+        t.retract(2, &[long, c.id(), full.clone()], T0 + S);
+        let mut kept: Vec<_> = t.retractions.keys().cloned().collect();
+        kept.sort();
+        let mut want = vec![c.id(), full];
+        want.sort();
+        assert_eq!(kept, want, "the ids beside the long one are taken");
+        assert!(!t.is_blocked(ip("203.0.113.9")));
+        assert_eq!(t.peer_retraction_overflow(), [0, 1]);
     }
 
     /// However many retractions a peer sends first, this node's own are refused only once its own
@@ -8811,6 +8840,235 @@ mod tests {
             assert_eq!(live, [0, 1, 2, 3, 4, 5, 6].map(|k| k > step || k == 6));
         }
         assert_eq!(t.strike_memory(), (MAX_STRIKES, 6));
+    }
+
+    /// ADR-0007: what one peer sends changes nothing between the others. Two nodes live one
+    /// history of their own detections, an operator, and an honest peer (3); one of them also
+    /// hears a hostile peer (2), which sends any claim in its own name and takes back any id,
+    /// the others' included. Both give the same answers, hold the same claims of nodes 1 and 3,
+    /// and block the same targets, but for those the hostile peer itself claims.
+    mod hostile {
+        use super::*;
+        use proptest::prelude::*;
+
+        const TARGETS: &[&str] = &[
+            "203.0.113.1",
+            "203.0.113.2",
+            "203.0.113.3",
+            "198.51.96.0/20",
+            "2001:db8::1",
+        ];
+
+        #[derive(Clone, Debug)]
+        enum Op {
+            /// A detection of node 1 or, sent on to it, of node 3.
+            Signal {
+                own: bool,
+                event: u8,
+                t: usize,
+                ttl: u64,
+            },
+            Retract {
+                own: bool,
+                event: u8,
+                t: usize,
+            },
+            /// Node 3's snapshot.
+            Sync,
+            Ban {
+                t: usize,
+            },
+            Lift {
+                t: usize,
+            },
+            Pass {
+                ms: u64,
+            },
+            Restart,
+            /// The hostile peer's claim, ending or not.
+            Claim {
+                t: usize,
+                ttl: Option<u64>,
+            },
+            /// The hostile peer takes back one of the ids ever seen, or a later one of node 3.
+            TakeBack {
+                nth: usize,
+            },
+        }
+
+        fn op() -> impl Strategy<Value = Op> {
+            let t = 0..TARGETS.len();
+            prop_oneof![
+                5 => (any::<bool>(), 0..4u8, t.clone(), 1..900u64)
+                    .prop_map(|(own, event, t, ttl)| Op::Signal { own, event, t, ttl }),
+                3 => (any::<bool>(), 0..4u8, t.clone())
+                    .prop_map(|(own, event, t)| Op::Retract { own, event, t }),
+                2 => Just(Op::Sync),
+                1 => t.clone().prop_map(|t| Op::Ban { t }),
+                1 => t.clone().prop_map(|t| Op::Lift { t }),
+                3 => (0..400_000u64).prop_map(|ms| Op::Pass { ms }),
+                1 => Just(Op::Restart),
+                5 => (t, prop::option::of(1..900u64)).prop_map(|(t, ttl)| Op::Claim { t, ttl }),
+                4 => (0..64usize).prop_map(|nth| Op::TakeBack { nth }),
+            ]
+        }
+
+        fn node() -> BlockTable<FakeLists> {
+            let few = Envelope {
+                max_active: 2,
+                max_known: 4,
+                ..Envelope::unlimited(POLICY.max)
+            };
+            limited(1, Envelope::unlimited(POLICY.max), &[(2, few)])
+        }
+
+        /// Node 3's claim as `t` takes it: what holds it back, if anything.
+        fn take(t: &mut BlockTable<FakeLists>, c: &Claim, now: u64) -> String {
+            match t.adopt(c.clone(), true, now) {
+                Adoption::Enforced | Adoption::Held("already blocked") => "blocks".into(),
+                // The hostile peer's vote may complete a quorum, as any node's may (ADR-0007).
+                Adoption::Held("quorum") => "blocks".into(),
+                other => format!("{other:?}"),
+            }
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: std::env::var("SOKOL_FUZZ_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(2048),
+                max_shrink_iters: 8192,
+                ..ProptestConfig::default()
+            })]
+            #[test]
+            fn a_hostile_peer_changes_nothing_between_the_others(
+                ops in prop::collection::vec(op(), 1..60),
+            ) {
+                let (mut calm, mut hears, mut third) = (node(), node(), table(3, 64));
+                let (mut now, mut seen) = (T0, Vec::<ClaimId>::new());
+                for (n, op) in ops.iter().enumerate() {
+                    now += 1; // two claims of one node on one target are two claims
+                    let (mut a, mut b) = (String::new(), String::new());
+                    match op {
+                        Op::Signal { own, event, t, ttl } => {
+                            let (event, ttl) = (event.to_string(), Some(*ttl));
+                            if *own {
+                                let mut go = |x: &mut BlockTable<FakeLists>| {
+                                    let added = signal(x, "ids", &event, TARGETS[*t], now, ttl);
+                                    let id = added.as_ref().map(|y| y.claim.id());
+                                    seen.extend(id.clone());
+                                    format!("{:?}", added.map(|y| (id, y.ttl, y.new)))
+                                };
+                                (a, b) = (go(&mut calm), go(&mut hears));
+                            } else if let Some(x) =
+                                signal(&mut third, "ids", &event, TARGETS[*t], now, ttl)
+                            {
+                                seen.push(x.claim.id());
+                                // Every other one is lost on its way and comes with a snapshot.
+                                if n % 2 == 0 {
+                                    a = take(&mut calm, &x.claim, now);
+                                    b = take(&mut hears, &x.claim, now);
+                                }
+                            }
+                        }
+                        Op::Retract { own, event, t } => {
+                            let (event, at) = (event.to_string(), ip(TARGETS[*t]));
+                            if *own {
+                                let go = |x: &mut BlockTable<FakeLists>| {
+                                    match x.retract_detection("ids", &event, at, now) {
+                                        DetectorRetraction::Lifted { retracted, reissued, .. } => {
+                                            format!("{retracted:?} {reissued:?}")
+                                        }
+                                        other => other.label().into(),
+                                    }
+                                };
+                                (a, b) = (go(&mut calm), go(&mut hears));
+                            } else if let DetectorRetraction::Lifted { retracted, .. } =
+                                third.retract_detection("ids", &event, at, now)
+                            {
+                                calm.retract(3, &retracted, now);
+                                hears.retract(3, &retracted, now);
+                            }
+                        }
+                        Op::Sync => {
+                            let (claims, ids) = third.snapshot(now);
+                            for c in &claims {
+                                a += &take(&mut calm, c, now);
+                                b += &take(&mut hears, c, now);
+                            }
+                            calm.retract(3, &ids, now);
+                            hears.retract(3, &ids, now);
+                        }
+                        Op::Ban { t } => {
+                            for x in [&mut calm, &mut hears] {
+                                let _ = x.add_local(ip(TARGETS[*t]), ClaimKind::Operator, "op", now);
+                            }
+                        }
+                        Op::Lift { t } => {
+                            // The same decision on both nodes, also where only the hostile
+                            // peer's claim (or its vote for a wide prefix) had blocked.
+                            let own = |l: Lifted| {
+                                let mut ids = l.retracted;
+                                ids.sort();
+                                format!("{ids:?}")
+                            };
+                            let net = ip(TARGETS[*t]);
+                            match (calm.lift(net, now), hears.lift(net, now)) {
+                                (Ok(x), Ok(y)) => (a, b) = (own(x), own(y)),
+                                (Err(_), Ok(_)) => calm.lift_recorded(net, now),
+                                (Err(x), Err(y)) => (a, b) = (format!("{x:?}"), format!("{y:?}")),
+                                (Ok(_), Err(y)) => (a, b) = ("lifted".into(), format!("{y:?}")),
+                            }
+                        }
+                        Op::Pass { ms } => {
+                            now += ms;
+                            for x in [&mut calm, &mut hears, &mut third] {
+                                x.tick(now);
+                            }
+                        }
+                        Op::Restart => {
+                            for x in [&mut calm, &mut hears] {
+                                let file = x.take_persisted(now);
+                                *x = node();
+                                x.restore(file, |_| true, now);
+                                x.tick(now);
+                            }
+                        }
+                        Op::Claim { t, ttl } => {
+                            let mut c = peer_claim(2, TARGETS[*t], now);
+                            c.expires_ms = ttl.map(|s| now + s * S);
+                            seen.push(c.id());
+                            hears.adopt(c, true, now);
+                        }
+                        Op::TakeBack { nth } => {
+                            if let Some(id) = seen.iter().rev().nth(*nth % seen.len().max(1)) {
+                                hears.retract(2, std::slice::from_ref(id), now);
+                            }
+                        }
+                    }
+                    prop_assert_eq!(a, b, "answers at step {} {:?}: without, with", n, op);
+                    for issuer in [1, 3] {
+                        let ids = |x: &BlockTable<FakeLists>| {
+                            let mut ids = x.digest_ids_of(issuer, now);
+                            ids.sort();
+                            ids
+                        };
+                        prop_assert_eq!(
+                            ids(&calm), ids(&hears), "claims of {} after step {} {:?}", issuer, n, op
+                        );
+                    }
+                    let theirs = |net: &IpNet| hears.claims.values().any(|h| {
+                        h.claim.issuer == 2 && h.net == *net
+                    });
+                    for net in TARGETS.iter().map(|t| ip(t)) {
+                        let (was, is) = (calm.is_blocked(net), hears.is_blocked(net));
+                        prop_assert!(
+                            was == is || (is && theirs(&net)),
+                            "{} after step {} {:?}: blocked {} without the peer, {} with",
+                            net, n, op, was, is
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// A restart changes no later answer (ADR-0004, ADR-0019): of two nodes with one history of

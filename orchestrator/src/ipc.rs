@@ -489,15 +489,35 @@ mod tests {
     /// `DROP_IMMEDIATE`, decide as the source `trap`: counted there, and held by that source's
     /// mode (ADR-0035). The counter is read on a protected address, whose refusals no other
     /// test counts under `trap`; the mode on a free one, with `trap` alone set to observe.
+    /// The kernel takes no entry here, so that block counts as pending: the counters are the
+    /// process's, and the test above runs beside this one and expects no enforced `trap`.
     #[tokio::test]
     async fn both_trap_paths_decide_as_the_source_trap() {
+        struct FullLists;
+        impl block_table::Blocklist for FullLists {
+            fn add(&mut self, _: IpNet) -> Result<(), aya::maps::MapError> {
+                Err(aya::maps::MapError::KeyNotFound)
+            }
+            fn delete(&mut self, _: IpNet) -> Result<(), aya::maps::MapError> {
+                Ok(())
+            }
+            fn hits(&self, _: IpNet) -> Option<u64> {
+                None
+            }
+        }
+        let enforced = || {
+            detections::rows()
+                .into_iter()
+                .find(|(s, _)| s == detections::TRAP)
+                .map_or(0, |(_, row)| row[0])
+        };
         let refused = || {
             detections::rows()
                 .into_iter()
                 .find(|(s, _)| s == detections::TRAP)
                 .map_or(0, |(_, row)| row[2])
         };
-        let observing = |t: &mut BlockTable<AcceptLists>| {
+        let observing = |t: &mut BlockTable<FullLists>| {
             use block_table::SourceMode;
             t.set_source_modes(
                 &[(detections::TRAP.into(), SourceMode::Observe)],
@@ -517,7 +537,11 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             let mut policy = BlockPolicy::builtin();
             policy.protect(parse_target(shielded).unwrap(), "test");
-            let mut observed = table();
+            let policy_ttl = TtlPolicy {
+                base: Duration::from_secs(60),
+                max: Duration::from_secs(600),
+            };
+            let mut observed = BlockTable::with_lists(FullLists, policy_ttl, 1);
             observing(&mut observed);
             let c = IpcCtx {
                 blocks: Arc::new(tokio::sync::Mutex::new(observed)),
@@ -550,6 +574,7 @@ mod tests {
                 }
             }
             assert_eq!(refused(), before + 1, "{path}: not counted as `trap`");
+            assert_eq!(enforced(), 0, "{path}: moves the row another test reads");
             let t = c.blocks.lock().await;
             let target = parse_target(held).unwrap();
             assert!(

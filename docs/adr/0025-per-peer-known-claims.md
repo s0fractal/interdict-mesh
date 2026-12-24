@@ -145,3 +145,22 @@ bound under churn it scans 262 144 records for every retraction, a few hundred t
 `a_peers_retraction_of_a_held_claim_lifts_it_with_the_records_full`; each failed on its assertion
 before the change. `retraction_admission_reserves_every_needed_record` failed against a first
 form that held this node's own retractions to the peers' bound.
+
+## Amendment 2026-12-24: what a retraction record keeps is bounded in size
+
+**Found:** by asking what one peer can do to the others. The records are bounded in number, but a
+peer's record of an id not held here kept that id as it came, and a frame has room for one of more
+than 100 KiB. `MAX_PEER_RETRACTIONS` such records are about 20 GB: one pinned peer could end this
+node's process by memory, within every bound named above.
+
+**Decision:** an id longer than `CLAIM_ID_BYTES` (a BLAKE3 hash in hex, NC-CLAIM-ID-BYTES) names no
+claim and is not remembered. It is counted with `effect="dropped"`; the rest of the frame is taken.
+
+**Left as it is:** peers share `MAX_PEER_RETRACTIONS`. A peer that fills it with ids it never sent
+keeps another peer's retraction from being remembered when it arrives before its claim. That claim
+then blocks here until the issuer's next digest differs and its snapshot takes the claim back.
+
+**Checked by:** `a_peers_overlong_retraction_ids_are_not_kept`, and
+`a_hostile_peer_changes_nothing_between_the_others`: random histories on two nodes, one of which
+also hears a hostile peer, give the same answers and the same claims of everyone else. The second
+found no defect; it fails on five deliberate breaks of the rules it is about.

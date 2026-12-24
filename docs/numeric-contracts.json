@@ -877,6 +877,18 @@
           ]
         },
         {
+          "id": "NC-CLAIM-ID-BYTES",
+          "unit": "bytes",
+          "scope": "one claim id a peer takes back",
+          "source": "derived: a BLAKE3 hash in hex",
+          "promises": "a peer's retraction of a longer id is not remembered and is counted as dropped, so the size of the retraction records is bounded by their number",
+          "not": "that a shorter id names a claim",
+          "refs": [
+            "ADR-0025",
+            "a_peers_overlong_retraction_ids_are_not_kept"
+          ]
+        },
+        {
           "id": "NC-SUPPORT-PER-TARGET",
           "unit": "reasons",
           "scope": "one target, detector reasons remembered for retraction",
