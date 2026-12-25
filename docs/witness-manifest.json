@@ -123,6 +123,9 @@
   "a_drop_reason_has_a_metric_label_exactly_when_the_xdp_program_drops_with_it": [
    "common/src/lib.rs:92d557b0913fbcd6c08af0437d238d48f0c80a0f32b855f7d5a0eefb58b88569"
   ],
+  "a_dropping_reason_that_ran_out_does_not_make_the_next_one_drop": [
+   "orchestrator/src/block_table.rs:e7bf4b4e163bd9f5ca6ebbc8901bd97a3163ef08391c2db7fc3a78b423fa1439"
+  ],
   "a_failed_loss_notice_retains_its_count_until_recovery": [
    "orchestrator/src/main.rs:cd605d372be3f5876e885be80612d7a761f90188b1c2c6190aa8458aafde654f"
   ],
@@ -267,6 +270,7 @@
   "a_reason_that_ran_out_holds_nothing_before_the_tick_either": [
    "orchestrator/src/block_table.rs:0c47e49edee4482042fb13e3c9555939484b0f1b0840ea6b7c579ef8b69ac671"
   ],
+  "a_reason_that_ran_out_takes_no_slot_from_a_live_one": [],
   "a_recorded_unban_of_a_peers_block_is_replayed": [
    "orchestrator/src/replay.rs:1dafef4220f7e19093ba80cdbd9eda9a7969953f21abd51bd8d542c18683fd24"
   ],
@@ -841,7 +845,7 @@
   "REPLAY-R3": "1f04c8b987da830b6afa13428b1656feef6739a183a09404f0df217d008220e9",
   "REPLAY-R4": "bb2d3f4652da56b0befb8519d7d801846f84dc2a64896daf4c4e81dcff227335",
   "REPLAY-R5": "788b4a929d447258b489af1b5630bf962549c1f86af71891f9596b45825d87c5",
-  "REPLAY-R6": "0b44647343776eab16d62f2100982b18f13b04c70fa9af25f040d1e04520f377",
+  "REPLAY-R6": "6ebdbaa3fb0cef30fdf3cf1d4238da676963f1960b6061d0390099ca88d990a2",
   "SHUTDOWN-S1": "6a960099f5b3793873bf3bc984ca7a30a5bc2d2860eaaabfa2e4353e4e9e9572",
   "SHUTDOWN-S2": "d24fa7452ea4ae396a6d22aedea82b3df72530dabefb0df14245c19ac3c12047",
   "STATE-B1": "e3188cdc76877f41b8b4b473065f1e21226ab1ca0cac51ae576804b860bba21f",
@@ -1369,9 +1373,11 @@
    ]
   },
   "REPLAY-R6": {
-   "statement": "779126dfb5091f8e3ccb5a5ed78a5d496e64c958821de7295f2362cb478ba3c4",
+   "statement": "aaaf3674f29c76f9d7eb32a3d5036ddd9500f457dd2b2b10b552f7f35fb044d3",
    "witnesses": [
+    "a_dropping_reason_that_ran_out_does_not_make_the_next_one_drop",
     "a_reason_that_ran_out_holds_nothing_before_the_tick_either",
+    "a_reason_that_ran_out_takes_no_slot_from_a_live_one",
     "a_recorded_unban_of_a_peers_block_is_replayed",
     "an_honest_log_replays_without_a_mismatch"
    ]
@@ -1688,6 +1694,9 @@
   "a_drop_reason_has_a_metric_label_exactly_when_the_xdp_program_drops_with_it": [
    "common/src/lib.rs:94b20feefd1410ae5557b4447dc74c789c9e157a0cf03bc7f7fd5fbdb44e81cb"
   ],
+  "a_dropping_reason_that_ran_out_does_not_make_the_next_one_drop": [
+   "orchestrator/src/block_table.rs:401d6e02f9ff48f50fa1cf20d24435064718e1a4b6d66e4bf347c98bf722b45c"
+  ],
   "a_failed_loss_notice_retains_its_count_until_recovery": [
    "orchestrator/src/main.rs:e9c701e40b514fee6dbf20fce74d11cc56e5c1f2f6ddac4c20ea760dd1fbc6af"
   ],
@@ -1831,6 +1840,9 @@
   ],
   "a_reason_that_ran_out_holds_nothing_before_the_tick_either": [
    "orchestrator/src/block_table.rs:4b0c8507365be97afe3d51e3526446771f2ddadf1caac6904cde51278305c345"
+  ],
+  "a_reason_that_ran_out_takes_no_slot_from_a_live_one": [
+   "orchestrator/src/replay.rs:7ab42a357b27f02c9da8cd74024c9473dc697c293ba4fb57983ff7f75446d0fd"
   ],
   "a_recorded_unban_of_a_peers_block_is_replayed": [
    "orchestrator/src/replay.rs:8a6d13e121e13a27d638f3507a02e53bd6066cf3fbc7f4e746d98eda5b910ff1"
@@ -2010,7 +2022,7 @@
    "orchestrator/src/block_table.rs:abaea139c992b7d7658c04c1aa4cdcf6eafc9c427ec482c4c9a976a19018d08f"
   ],
   "an_honest_log_replays_without_a_mismatch": [
-   "orchestrator/src/replay.rs:e5df37c037ce132bd52a91768c14c44887d96c1d9cfc170e13d7a0fee4d457a2"
+   "orchestrator/src/replay.rs:7fa7f53bc69dcd5f94c2064827958ca0fa7d958cab9c52d475e81e4bd1419394"
   ],
   "an_overflowing_call_is_reaped_before_return_and_a_later_call_works": [
    "orchestrator/src/flowspec.rs:2b7e39a74184dba4d05ddd0ae598007cad24a4183d6c081d5714218a900f1979"
