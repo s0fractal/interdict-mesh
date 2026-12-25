@@ -7,9 +7,11 @@ makes one change and runs the check with the owner's signers file, as CI does fr
     python3 scripts/test_witness_pin.py
 """
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -318,6 +320,36 @@ class WitnessPin(unittest.TestCase):
     def test_a_weakened_rust_helper_is_refused(self):
         self.edit("src/helpers.rs", "        super::production(LIMIT)", "        7")
         self.assert_refused("witness a_helper_keeps_its_verdict changed: its attributes or a test item")
+
+    def test_a_helper_whose_head_names_an_associated_type_ends_where_it_ends(self):
+        # antigravity on #205: `= u32>` was read as an assignment, and the item swallowed the ones
+        # after it, the witness among them, which was then pinned by its body alone.
+        self.edit("src/helpers.rs", "    fn verdict() -> u32 {",
+                  "    fn many() -> impl Iterator<Item = u32> {\n        std::iter::once(1)\n    }\n\n    fn verdict() -> u32 {")
+        self.assertEqual(self.pin(self.key).returncode, 0)
+        r = run(self.dir, "python3", "scripts/witness-pin.py", "closure", "a_helper_keeps_its_verdict")
+        self.assertIn(" verdict", r.stdout)
+        self.assertNotIn(" many", r.stdout)
+        self.edit("src/helpers.rs", "        super::production(LIMIT)", "        7")
+        self.assert_refused("witness a_helper_keeps_its_verdict changed: its attributes or a test item")
+
+    def test_no_test_item_of_this_tree_swallows_another(self):
+        # What the reader does not understand shows as one item holding the head of the next, at
+        # its own indentation.
+        spec = importlib.util.spec_from_file_location("witness_pin", HERE / "witness-pin.py")
+        tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tool)
+        read, swallowed = 0, []
+        for path in sorted(HERE.parent.glob("*/src/**/*.rs")) + sorted(HERE.parent.glob("*/tests/**/*.rs")):
+            masked = tool.rust_mask(path.read_text())
+            for start, head, end, name, _, _ in tool.rust_test_items(masked, "tests" in path.parts):
+                read += 1
+                indent = masked[masked.rfind("\n", 0, head) + 1:head]
+                inside = re.search(r"\n" + indent + r"(?:pub(?:\([^)]*\))? )?(?:fn|struct|enum|impl|const|static|mod|trait)\b", masked[head:end])
+                if not indent.strip() and inside:
+                    swallowed.append(f"{path.name}: {name} holds {inside.group(0).strip()}")
+        self.assertGreater(read, 500)
+        self.assertEqual(swallowed, [])
 
     def test_a_changed_test_constant_is_refused(self):
         self.edit("src/helpers.rs", "const LIMIT: u32 = 7;", "const LIMIT: u32 = 8;")
