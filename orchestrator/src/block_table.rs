@@ -524,6 +524,11 @@ impl Held {
         self.end_local.is_none_or(|e| e > now_ms)
     }
 
+    /// It holds a slot no more: its own end has come, or the local one.
+    fn over(&self, now_ms: u64) -> bool {
+        !self.live(now_ms) || self.until_ms.is_some_and(|u| u <= now_ms)
+    }
+
     /// Its own end has come and a tick has seen it (`bury`): out of every count, it waits only to be
     /// forgotten (`BlockTable::forget_dead`). Its end is then the first moment there is, so it can be
     /// live at none; a claim that came in alive ends later than that.
@@ -1874,7 +1879,7 @@ impl<B: Blocklist> BlockTable<B> {
         let ended: Vec<ClaimId> = self
             .claims
             .iter()
-            .filter(|(_, h)| h.in_quota && !h.live(now_ms) && issuers.contains(&h.claim.issuer))
+            .filter(|(_, h)| h.in_quota && h.over(now_ms) && issuers.contains(&h.claim.issuer))
             .map(|(id, _)| id.clone())
             .collect();
         for id in &ended {
@@ -2730,6 +2735,8 @@ impl<B: Blocklist> BlockTable<B> {
         // An entry that only waits to be removed blocks for no claim: this one enforces anew.
         let was = self.applied.contains(&net) && self.wanted(&net, now_ms);
         let issuer = claim.issuer;
+        // A slot whose claim ran out since the last tick is freed by the next one: looking for it here
+        // would read the whole table for each claim a peer sends past its quota.
         let active = self.active_by_issuer.entry(issuer).or_insert(0);
         let in_quota = could_count && *active < envelope.max_active;
         if in_quota {
@@ -2818,7 +2825,12 @@ impl<B: Blocklist> BlockTable<B> {
                     continue;
                 }
                 if own_claim {
-                    self.peer_retraction_overflow[0] += 1;
+                    // One that ended is lifted by nobody: it counts as an id not held.
+                    if self.claims.get(id).is_some_and(|h| h.live(now_ms)) {
+                        self.peer_retraction_overflow[0] += 1;
+                    } else {
+                        self.peer_retraction_overflow[1] += 1;
+                    }
                     self.release_slot(id);
                     self.forget_held(id);
                 } else {
@@ -3113,10 +3125,10 @@ impl<B: Blocklist> BlockTable<B> {
         // whenever its turn comes to be forgotten.
         let mut died: HashMap<u64, usize> = HashMap::new();
         for h in self.claims.values_mut().filter(|h| !h.dead()) {
-            let died_now = !h.live(now_ms);
-            if !died_now && h.until_ms.is_none_or(|u| u > now_ms) {
+            if !h.over(now_ms) {
                 continue;
             }
+            let died_now = !h.live(now_ms);
             if !h.ended {
                 h.ended = true;
                 touched.push(h.net);
@@ -7151,6 +7163,31 @@ mod tests {
         assert!(!t.is_blocked(ip("203.0.113.145")));
     }
 
+    /// With no room for its record, a peer's word on its own claim that ended lifts nothing and is counted
+    /// as dropped, ticked or not; on one that lives, as lifted.
+    #[test]
+    fn a_word_with_no_room_on_ones_own_ended_claim_is_counted_as_dropped() {
+        for (at, want) in [(T0 + S, [1, 0]), (T0 + 61 * S, [0, 1])] {
+            for ticked in [false, true] {
+                let mut t = table(1, 64);
+                let mut c = peer_claim(2, "203.0.113.146", T0);
+                c.expires_ms = Some(T0 + 60 * S);
+                assert_eq!(t.adopt(c.clone(), true, T0), Adoption::Enforced);
+                let unseen: Vec<ClaimId> = (0..MAX_PEER_RETRACTIONS)
+                    .map(|n| format!("unseen-{n}"))
+                    .collect();
+                t.retract(3, &unseen, T0);
+                if ticked {
+                    t.tick(at);
+                }
+                t.retract(2, &[c.id()], at);
+                assert_eq!(t.peer_retraction_overflow, want, "{at} {ticked}");
+                t.tick(at);
+                assert!(!t.is_blocked(ip("203.0.113.146")));
+            }
+        }
+    }
+
     /// The same where the peer has used its whole share of known claims: the copy that ended takes no
     /// room from the claim sent again, ticked or not.
     #[test]
@@ -7181,15 +7218,23 @@ mod tests {
     /// that a claim which ran out still holds; where none is, it waits for a tick.
     #[test]
     fn a_target_no_longer_protected_is_blocked_before_the_next_tick() {
-        for (first_ends, blocked) in [(T0 + 60 * S, true), (T0 + 500 * S, false)] {
+        let minute = Duration::from_secs(60);
+        for (first_ends, max_ttl, blocked) in [
+            (Some(T0 + 60 * S), POLICY.max, true),
+            (Some(T0 + 500 * S), POLICY.max, false),
+            // The local cap ends its lease here while it lives elsewhere.
+            (Some(T0 + 500 * S), minute, true),
+            (None, minute, true),
+        ] {
             let mut t = table(1, 64);
             let one = Envelope {
                 max_active: 1,
+                max_ttl,
                 ..*t.envelope(2)
             };
             assert!(t.configure_peers(one, HashMap::new(), Quorum::OFF, T0));
             let mut first = peer_claim(2, "203.0.113.143", T0);
-            first.expires_ms = Some(first_ends);
+            first.expires_ms = first_ends;
             assert_eq!(t.adopt(first, true, T0), Adoption::Enforced);
             let late = peer_claim(2, "203.0.113.144", T0);
             let _ = t.adopt(late, false, T0);

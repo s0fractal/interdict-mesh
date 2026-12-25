@@ -382,7 +382,7 @@
    "orchestrator/src/delivery.rs:4bb6dcbfb034cd13b085089af40d0eb2ded2149a853e6a33476fea39672ad772"
   ],
   "a_target_no_longer_protected_is_blocked_before_the_next_tick": [
-   "orchestrator/src/block_table.rs:212d70bad0196a379d0655143a960083456c6e38ea3bb2fb0e301980589587de"
+   "orchestrator/src/block_table.rs:8b408b970dbd2702101098c334a79cb1092e920158d74e058e0c38b4b4229f5d"
   ],
   "a_timed_out_call_is_killed": [
    "orchestrator/src/flowspec.rs:d135e45306bf5162c1c9785b3bbcae41740cc8d890ebbec24ad47fbf84cce709"
@@ -413,6 +413,9 @@
   ],
   "a_witnessed_head_exposes_a_recomputed_rewrite_that_the_chain_alone_accepts": [
    "common/src/audit_log.rs:d3ac2b7bdcc61c278d5ed513eb4967e62724fd02a8d32f28a7ad6795d86ffe92"
+  ],
+  "a_word_with_no_room_on_ones_own_ended_claim_is_counted_as_dropped": [
+   "orchestrator/src/block_table.rs:70c86635544ba251b77a6941613d071103a69866b0abc08b9e6d054811dddeb7"
   ],
   "a_written_command_timeout_is_unknown_and_has_a_fixed_deadline": [
    "orchestrator/src/bin/interdict-ctl.rs:42a8ca5874840b2b511124563b816efd53098d3cd25d895e58cd3f50a228453d"
@@ -1176,7 +1179,7 @@
    "orchestrator/src/delivery.rs:4bb6dcbfb034cd13b085089af40d0eb2ded2149a853e6a33476fea39672ad772"
   ],
   "a_target_no_longer_protected_is_blocked_before_the_next_tick": [
-   "orchestrator/src/block_table.rs:895840164694376bf2d4b139c9c8ef7fed64a289fe5955fceb16f4f6584eff65"
+   "orchestrator/src/block_table.rs:8971354835563a3c7162ab14cd5535f3a1b925f2c1b522ed25cec657fdeb5138"
   ],
   "a_timed_out_call_is_killed": [
    "orchestrator/src/flowspec.rs:d135e45306bf5162c1c9785b3bbcae41740cc8d890ebbec24ad47fbf84cce709"
@@ -1207,6 +1210,9 @@
   ],
   "a_witnessed_head_exposes_a_recomputed_rewrite_that_the_chain_alone_accepts": [
    "common/src/audit_log.rs:d3ac2b7bdcc61c278d5ed513eb4967e62724fd02a8d32f28a7ad6795d86ffe92"
+  ],
+  "a_word_with_no_room_on_ones_own_ended_claim_is_counted_as_dropped": [
+   "orchestrator/src/block_table.rs:c540d767538e8b1914e00f7b25c02a86367ad287b079fcc17364c30316db25a9"
   ],
   "a_written_command_timeout_is_unknown_and_has_a_fixed_deadline": [
    "orchestrator/src/bin/interdict-ctl.rs:42a8ca5874840b2b511124563b816efd53098d3cd25d895e58cd3f50a228453d"
@@ -1658,7 +1664,7 @@
   "REPLAY-R3": "1f04c8b987da830b6afa13428b1656feef6739a183a09404f0df217d008220e9",
   "REPLAY-R4": "bb2d3f4652da56b0befb8519d7d801846f84dc2a64896daf4c4e81dcff227335",
   "REPLAY-R5": "788b4a929d447258b489af1b5630bf962549c1f86af71891f9596b45825d87c5",
-  "REPLAY-R6": "864ee95a50563aa461d5e28701600302a60ee5070cc74bd0f4d38cb008284a2c",
+  "REPLAY-R6": "00d5051d5812af0340e644887b8c00d71638f4fa103f23b92f8556012c100144",
   "SHUTDOWN-S1": "6a960099f5b3793873bf3bc984ca7a30a5bc2d2860eaaabfa2e4353e4e9e9572",
   "SHUTDOWN-S2": "d24fa7452ea4ae396a6d22aedea82b3df72530dabefb0df14245c19ac3c12047",
   "STATE-B1": "e3188cdc76877f41b8b4b473065f1e21226ab1ca0cac51ae576804b860bba21f",
@@ -2194,6 +2200,7 @@
     "a_reason_that_ran_out_takes_no_slot_from_a_live_one",
     "a_recorded_unban_of_a_peers_block_is_replayed",
     "a_target_no_longer_protected_is_blocked_before_the_next_tick",
+    "a_word_with_no_room_on_ones_own_ended_claim_is_counted_as_dropped",
     "an_ended_claim_is_one_not_held_before_the_tick_too",
     "an_ended_claim_takes_no_room_from_itself_sent_again",
     "an_honest_log_replays_without_a_mismatch",
@@ -2777,7 +2784,7 @@
    "orchestrator/src/delivery.rs:643e6766f595a373780472e6bfd89fec55d00d1329a6c0a63df730a9ade5b9ff"
   ],
   "a_target_no_longer_protected_is_blocked_before_the_next_tick": [
-   "orchestrator/src/block_table.rs:1b55573b84791f6f47e9ded74ec01861d9c34f8724446b43526bb40ac2a6c0db"
+   "orchestrator/src/block_table.rs:bc6ffdb3a548a8188980e82b57186b0d9dda0c5fe111d9f5160f9bdfcab8fd7a"
   ],
   "a_timed_out_call_is_killed": [
    "orchestrator/src/flowspec.rs:fcb4c1d0fe03a93ee12b41f925bf0d0e235af1efa54b1b11d90575e3da00662d"
@@ -2808,6 +2815,9 @@
   ],
   "a_witnessed_head_exposes_a_recomputed_rewrite_that_the_chain_alone_accepts": [
    "common/src/audit_log.rs:a49cfa0139529780e7d604e6651fabcc2a170b66102e5228463e19f2603b2d7f"
+  ],
+  "a_word_with_no_room_on_ones_own_ended_claim_is_counted_as_dropped": [
+   "orchestrator/src/block_table.rs:5573384492fe26f4adb6b73ce60a3dd9cb563ca9d3aebe42d5da0d41f3d1d067"
   ],
   "a_written_command_timeout_is_unknown_and_has_a_fixed_deadline": [
    "orchestrator/src/bin/interdict-ctl.rs:f76169a74f641ada3192ff1dbe7c6ea2273ae0e2b49dfc498bc5732b328f3252"
