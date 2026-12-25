@@ -124,7 +124,7 @@
    "common/src/lib.rs:92d557b0913fbcd6c08af0437d238d48f0c80a0f32b855f7d5a0eefb58b88569"
   ],
   "a_dropping_reason_that_ran_out_does_not_make_the_next_one_drop": [
-   "orchestrator/src/block_table.rs:e7bf4b4e163bd9f5ca6ebbc8901bd97a3163ef08391c2db7fc3a78b423fa1439"
+   "orchestrator/src/block_table.rs:b226da1e84811fb38bc0a0a33f13c3df0fb620802051a7305b552839404a7bbf"
   ],
   "a_failed_loss_notice_retains_its_count_until_recovery": [
    "orchestrator/src/main.rs:cd605d372be3f5876e885be80612d7a761f90188b1c2c6190aa8458aafde654f"
@@ -270,7 +270,9 @@
   "a_reason_that_ran_out_holds_nothing_before_the_tick_either": [
    "orchestrator/src/block_table.rs:0c47e49edee4482042fb13e3c9555939484b0f1b0840ea6b7c579ef8b69ac671"
   ],
-  "a_reason_that_ran_out_takes_no_slot_from_a_live_one": [],
+  "a_reason_that_ran_out_takes_no_slot_from_a_live_one": [
+   "orchestrator/src/replay.rs:3e2c56b3c50133c3331f9b8bd34c0acc05f1b02f7fd3e05f024e285becd5d9ef"
+  ],
   "a_recorded_unban_of_a_peers_block_is_replayed": [
    "orchestrator/src/replay.rs:1dafef4220f7e19093ba80cdbd9eda9a7969953f21abd51bd8d542c18683fd24"
   ],
@@ -442,7 +444,9 @@
   "an_explicit_large_peer_share_can_exhaust_the_shared_peer_budget": [
    "orchestrator/src/block_table.rs:e25b0f64bb5c964143de5d569aad1587fae81c69b70287074f0f89e7a986aa8c"
   ],
-  "an_honest_log_replays_without_a_mismatch": [],
+  "an_honest_log_replays_without_a_mismatch": [
+   "orchestrator/src/replay.rs:e9eec233a995e04264efd9ed3550f26df141a425eb74a708c8a21347e188ec88"
+  ],
   "an_overflowing_call_is_reaped_before_return_and_a_later_call_works": [
    "orchestrator/src/flowspec.rs:4717207b7c22107e6a5166a92ca3c1b652e7aff6e7d4e490b0c66d4a2aea63b7"
   ],
@@ -1695,7 +1699,7 @@
    "common/src/lib.rs:94b20feefd1410ae5557b4447dc74c789c9e157a0cf03bc7f7fd5fbdb44e81cb"
   ],
   "a_dropping_reason_that_ran_out_does_not_make_the_next_one_drop": [
-   "orchestrator/src/block_table.rs:401d6e02f9ff48f50fa1cf20d24435064718e1a4b6d66e4bf347c98bf722b45c"
+   "orchestrator/src/block_table.rs:aba54f89fde224bc51808b69d73f424937c603e658ef07873fb9ab423c1f818e"
   ],
   "a_failed_loss_notice_retains_its_count_until_recovery": [
    "orchestrator/src/main.rs:e9c701e40b514fee6dbf20fce74d11cc56e5c1f2f6ddac4c20ea760dd1fbc6af"
@@ -1842,7 +1846,7 @@
    "orchestrator/src/block_table.rs:4b0c8507365be97afe3d51e3526446771f2ddadf1caac6904cde51278305c345"
   ],
   "a_reason_that_ran_out_takes_no_slot_from_a_live_one": [
-   "orchestrator/src/replay.rs:7ab42a357b27f02c9da8cd74024c9473dc697c293ba4fb57983ff7f75446d0fd"
+   "orchestrator/src/replay.rs:bb4d3be36f3d32f512f4c18c9847dbf341db143a150d4a1560ea811f27e3440d"
   ],
   "a_recorded_unban_of_a_peers_block_is_replayed": [
    "orchestrator/src/replay.rs:8a6d13e121e13a27d638f3507a02e53bd6066cf3fbc7f4e746d98eda5b910ff1"

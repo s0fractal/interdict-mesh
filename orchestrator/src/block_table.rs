@@ -9875,8 +9875,13 @@ mod source_mode_tests {
     /// drop now, and leaves the count of reasons as the tick would.
     #[test]
     fn a_dropping_reason_that_ran_out_does_not_make_the_next_one_drop() {
-        for ticked in [false, true] {
+        // With a longer observed block running, the signals are merged into it; without, each
+        // makes one.
+        for (ticked, running) in [(false, false), (true, false), (false, true), (true, true)] {
             let mut t = sm_moded();
+            if running {
+                sm_signal(&mut t, "ids", Some("1"), "203.0.113.7", SM_T0, 600);
+            }
             sm_signal(&mut t, "crowdsec", None, "203.0.113.7", SM_T0, 1);
             assert_eq!(sm_observing(&t, "203.0.113.7"), Some(false));
             if ticked {
@@ -9886,9 +9891,9 @@ mod source_mode_tests {
             assert_eq!(
                 sm_observing(&t, "203.0.113.7"),
                 Some(true),
-                "ticked {ticked}"
+                "ticked {ticked}, running {running}"
             );
-            assert_eq!(t.support_reasons, 1, "ticked {ticked}");
+            assert_eq!(t.support_reasons, 1 + usize::from(running));
         }
     }
 
