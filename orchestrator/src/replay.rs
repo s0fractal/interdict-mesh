@@ -1587,7 +1587,7 @@ mod tests {
             },
         }
 
-        fn op() -> impl Strategy<Value = Op> {
+        fn op() -> BoxedStrategy<Op> {
             let t = 0..TARGETS.len();
             prop_oneof![
                 6 => (any::<bool>(), prop::option::weighted(0.8, 0..4u8), t.clone(), prop::option::weighted(0.5, 1..900u64))
@@ -1602,17 +1602,18 @@ mod tests {
                 3 => prop_oneof![9 => 0..400_000u64, 1 => 0..50 * 3_600_000u64].prop_map(|ms| Op::Pass { ms, tick: true }),
                 3 => (0..1_500u64).prop_map(|ms| Op::Pass { ms, tick: false }),
             ]
+            .boxed()
         }
 
         /// Several events of one source for one target at once, ending one after another: about
         /// MAX_SUPPORT_PER_TARGET reasons, one of which is then taken back. Before them, one that
         /// lasts a second, and a pass that ends it or not, with the node's tick or without.
-        fn burst() -> impl Strategy<Value = Vec<Op>> {
+        fn burst() -> BoxedStrategy<Vec<Op>> {
             let full = crate::block_table::MAX_SUPPORT_PER_TARGET as u8;
             let place = (any::<bool>(), 0..TARGETS.len());
             let pass = (800..1_300u64, any::<bool>()).prop_map(|(ms, tick)| Op::Pass { ms, tick });
-            (place, pass, full - 1..=full + 2, 2..900u64, 0..full + 2).prop_map(
-                |((source, t), pass, n, ttl, back)| {
+            (place, pass, full - 1..=full + 2, 2..900u64, 0..full + 2)
+                .prop_map(|((source, t), pass, n, ttl, back)| {
                     let signal = |event: u8, ttl: u64| Op::Signal {
                         source,
                         event: Some(event),
@@ -1625,8 +1626,8 @@ mod tests {
                         .chain((0..n).map(|i| signal(5 + i, ttl + u64::from(i))))
                         .chain([Op::Retract { source, event, t }])
                         .collect()
-                },
-            )
+                })
+                .boxed()
         }
 
         fn name(source: bool) -> &'static str {
@@ -1784,7 +1785,8 @@ mod tests {
         /// replay, and its retraction is answered alike.
         #[test]
         fn a_reason_that_ran_out_takes_no_slot_from_a_live_one() {
-            for tick in [false, true] {
+            // With a longer block running, the signals are merged into it; without, each makes one.
+            for (tick, running) in [(false, false), (true, false), (false, true), (true, true)] {
                 let policy = TtlPolicy {
                     base: Duration::from_secs(60),
                     max: Duration::from_secs(600),
@@ -1801,8 +1803,12 @@ mod tests {
                     ttl: Some(ttl),
                 };
                 let full = crate::block_table::MAX_SUPPORT_PER_TARGET as u8;
-                let mut ops = vec![signal(0, 1), Op::Pass { ms: 1_000, tick }];
-                ops.extend((1..=full).map(|e| signal(e, 300 + u64::from(e))));
+                let mut ops = Vec::new();
+                if running {
+                    ops.push(signal(full, 600));
+                }
+                ops.extend([signal(0, 1), Op::Pass { ms: 1_000, tick }]);
+                ops.extend((1..=full - u8::from(running)).map(|e| signal(e, 300 + u64::from(e))));
                 ops.push(Op::Retract {
                     source: true,
                     event: 1,
@@ -1817,9 +1823,13 @@ mod tests {
                 }
                 assert!(
                     lines.last().unwrap().contains("|Result:still_held|"),
-                    "ticked {tick}: {lines:#?}"
+                    "ticked {tick}, running {running}: {lines:#?}"
                 );
-                assert_eq!(run(&lines).mismatched, vec![], "ticked {tick}");
+                assert_eq!(
+                    run(&lines).mismatched,
+                    vec![],
+                    "ticked {tick}, running {running}"
+                );
             }
         }
 
