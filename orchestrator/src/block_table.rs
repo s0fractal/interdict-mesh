@@ -2240,6 +2240,25 @@ impl<B: Blocklist> BlockTable<B> {
         self.dirty = true;
     }
 
+    /// Drops the reasons for `net` that ran out, as the next tick would: before another is noted,
+    /// so that an ended reason neither takes the slot of a live one (whose retraction would then
+    /// find nothing to take back) nor lends it its source. The caller reconciles `net`.
+    fn forget_ended_support(&mut self, net: IpNet, now_ms: u64) {
+        let Some(list) = self.support.get_mut(&net) else {
+            return;
+        };
+        let before = list.len();
+        list.retain(|s| s.until.is_none_or(|u| u > now_ms));
+        let (left, empty) = (list.len(), list.is_empty());
+        self.support_reasons = self
+            .support_reasons
+            .saturating_add(left)
+            .saturating_sub(before);
+        if empty {
+            self.support.remove(&net);
+        }
+    }
+
     /// A detector takes back one of its events (ADR-0019). The event stops holding the block;
     /// this node's own detector claims on `net` (also those the protected set suspends here,
     /// ADR-0012) are retracted mesh-wide only when no other
@@ -2574,6 +2593,7 @@ impl<B: Blocklist> BlockTable<B> {
                 .map(|h| (h.claim.clone(), h.end_local));
             if let Some((claim, end)) = running.filter(|_| enough) {
                 if kind == ClaimKind::Detector {
+                    self.forget_ended_support(net, now_ms);
                     self.note_support_from(net, event, new_end, source);
                 }
                 if strike_due {
@@ -2604,6 +2624,7 @@ impl<B: Blocklist> BlockTable<B> {
         }
         let claim = self.issue_own(net, kind, reason, now_ms, new_end);
         if kind == ClaimKind::Detector {
+            self.forget_ended_support(net, now_ms);
             self.note_support_from(net, event, new_end, source);
         }
         // Older own detector claims the new one outlasts are redundant: take them back.
@@ -9846,6 +9867,28 @@ mod source_mode_tests {
         assert_eq!(sm_observing(&t, "203.0.113.7"), Some(false));
         t.retract_detection("crowdsec", "3", sm_net("203.0.113.7"), SM_T0 + 64 * SM_S);
         assert_eq!(sm_observing(&t, "203.0.113.7"), Some(true));
+    }
+
+    /// A reason that ran out lends its source to none that comes after it, ticked or not
+    /// (ADR-0035): what a dropping source held a second ago does not make an observing source
+    /// drop now, and leaves the count of reasons as the tick would.
+    #[test]
+    fn a_dropping_reason_that_ran_out_does_not_make_the_next_one_drop() {
+        for ticked in [false, true] {
+            let mut t = sm_moded();
+            sm_signal(&mut t, "crowdsec", None, "203.0.113.7", SM_T0, 1);
+            assert_eq!(sm_observing(&t, "203.0.113.7"), Some(false));
+            if ticked {
+                t.tick(SM_T0 + SM_S);
+            }
+            sm_signal(&mut t, "ids", None, "203.0.113.7", SM_T0 + SM_S, 60);
+            assert_eq!(
+                sm_observing(&t, "203.0.113.7"),
+                Some(true),
+                "ticked {ticked}"
+            );
+            assert_eq!(t.support_reasons, 1, "ticked {ticked}");
+        }
     }
 
     #[test]

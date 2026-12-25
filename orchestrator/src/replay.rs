@@ -1604,6 +1604,31 @@ mod tests {
             ]
         }
 
+        /// Several events of one source for one target at once, ending one after another: about
+        /// MAX_SUPPORT_PER_TARGET reasons, one of which is then taken back. Before them, one that
+        /// lasts a second, and a pass that ends it or not, with the node's tick or without.
+        fn burst() -> impl Strategy<Value = Vec<Op>> {
+            let full = crate::block_table::MAX_SUPPORT_PER_TARGET as u8;
+            let place = (any::<bool>(), 0..TARGETS.len());
+            let pass = (800..1_300u64, any::<bool>()).prop_map(|(ms, tick)| Op::Pass { ms, tick });
+            (place, pass, full - 1..=full + 2, 2..900u64, 0..full + 2).prop_map(
+                |((source, t), pass, n, ttl, back)| {
+                    let signal = |event: u8, ttl: u64| Op::Signal {
+                        source,
+                        event: Some(event),
+                        t,
+                        ttl: Some(ttl),
+                    };
+                    let event = 5 + back;
+                    [signal(4, 1), pass]
+                        .into_iter()
+                        .chain((0..n).map(|i| signal(5 + i, ttl + u64::from(i))))
+                        .chain([Op::Retract { source, event, t }])
+                        .collect()
+                },
+            )
+        }
+
         fn name(source: bool) -> &'static str {
             if source {
                 "ids"
@@ -1754,6 +1779,50 @@ mod tests {
             }
         }
 
+        /// Reasons that ran out take no slot of their target's, ticked or not: with one of them
+        /// left over, the last of a full set of live ones still has its own, on the node as in
+        /// replay, and its retraction is answered alike.
+        #[test]
+        fn a_reason_that_ran_out_takes_no_slot_from_a_live_one() {
+            for tick in [false, true] {
+                let policy = TtlPolicy {
+                    base: Duration::from_secs(60),
+                    max: Duration::from_secs(600),
+                };
+                let lists = MemoryLists {
+                    nets: HashSet::new(),
+                };
+                let mut table = BlockTable::with_lists(lists, policy, 1);
+                let (mut protected, mut peers) = (HashSet::new(), Vec::new());
+                let signal = |event: u8, ttl: u64| Op::Signal {
+                    source: true,
+                    event: Some(event),
+                    t: 0,
+                    ttl: Some(ttl),
+                };
+                let full = crate::block_table::MAX_SUPPORT_PER_TARGET as u8;
+                let mut ops = vec![signal(0, 1), Op::Pass { ms: 1_000, tick }];
+                ops.extend((1..=full).map(|e| signal(e, 300 + u64::from(e))));
+                ops.push(Op::Retract {
+                    source: true,
+                    event: 1,
+                    t: 0,
+                });
+                let (mut now, mut lines) = (1_700_000_000_000u64, vec![start(60, 600)]);
+                for op in &ops {
+                    if let Op::Pass { ms, .. } = op {
+                        now += ms;
+                    }
+                    lines.extend(act(&mut table, &mut protected, &mut peers, op, now));
+                }
+                assert!(
+                    lines.last().unwrap().contains("|Result:still_held|"),
+                    "ticked {tick}: {lines:#?}"
+                );
+                assert_eq!(run(&lines).mismatched, vec![], "ticked {tick}");
+            }
+        }
+
         proptest! {
             #![proptest_config(ProptestConfig {
                 cases: std::env::var("SOKOL_FUZZ_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(2048),
@@ -1761,13 +1830,13 @@ mod tests {
                 ..ProptestConfig::default()
             })]
             #[test]
-            fn an_honest_log_replays_without_a_mismatch(ops in prop::collection::vec(op(), 1..40)) {
+            fn an_honest_log_replays_without_a_mismatch(ops in prop::collection::vec(prop_oneof![7 => op().prop_map(|o| vec![o]), 1 => burst()], 1..40)) {
                 let first = start(60, 600);
                 let policy = TtlPolicy { base: Duration::from_secs(60), max: Duration::from_secs(600) };
                 let mut table = BlockTable::with_lists(MemoryLists { nets: HashSet::new() }, policy, 1);
                 let (mut lines, mut now, mut decisions) = (vec![first], 1_700_000_000_000u64, 0);
                 let (mut protected, mut peers) = (HashSet::new(), Vec::new());
-                for op in &ops {
+                for op in ops.iter().flatten() {
                     if let Op::Pass { ms, .. } = op {
                         now += ms;
                     }
