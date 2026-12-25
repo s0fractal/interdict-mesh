@@ -26,4 +26,12 @@ step "gate and contract regressions"
 for t in test_witness_pin test_task_inputs test_check_retired test_gate_provenance; do
     { said=$(python3 "scripts/$t.py" 2>&1) && [ "${said##*$'\n'}" = OK ]; } || { echo "FAIL scripts/$t.py"; exit 1; }
 done
+# The contract store's own tests need warrant-graph (.github/warrant-requirements.txt): the interpreter
+# that has it is named by WARRANT_PYTHON. #207 was pushed with one of them red, which no check here ran.
+wp=${WARRANT_PYTHON:-python3}
+if "$wp" -c 'import warrant' 2>/dev/null; then
+    { said=$("$wp" scripts/test_contract_store.py 2>&1) && [ "${said##*$'\n'}" = OK ]; } || { echo "FAIL scripts/test_contract_store.py"; exit 1; }
+else
+    echo "NOT RUN scripts/test_contract_store.py: $wp has no warrant (set WARRANT_PYTHON)"
+fi
 echo "ok   pre-push checks passed"

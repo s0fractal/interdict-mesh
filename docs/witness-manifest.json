@@ -255,6 +255,9 @@
   "a_peers_witness_confirms_the_log_and_exposes_a_recomputed_rewrite": [
    "orchestrator/src/audit_witness.rs:14ab215b7f2920f951ccdfadb24f94741a13736dd861d5d9d6809c872d143039"
   ],
+  "a_peers_word_with_no_room_for_it_leaves_no_entry_behind": [
+   "orchestrator/src/block_table.rs:2189711ece8becc365174cd980e9b86987cdd0baaef750c9409078ded670ec6d"
+  ],
   "a_permanent_redetection_after_a_same_instant_retraction_is_enforced": [
    "orchestrator/src/block_table.rs:b4f0682b729ef03a7d8f3661420ff7f1eeb00ac583258b59fe04017840621f46"
   ],
@@ -378,6 +381,9 @@
   "a_surplus_answer_does_not_settle_the_next_signal": [
    "orchestrator/src/delivery.rs:4bb6dcbfb034cd13b085089af40d0eb2ded2149a853e6a33476fea39672ad772"
   ],
+  "a_target_no_longer_protected_is_blocked_before_the_next_tick": [
+   "orchestrator/src/block_table.rs:212d70bad0196a379d0655143a960083456c6e38ea3bb2fb0e301980589587de"
+  ],
   "a_timed_out_call_is_killed": [
    "orchestrator/src/flowspec.rs:d135e45306bf5162c1c9785b3bbcae41740cc8d890ebbec24ad47fbf84cce709"
   ],
@@ -433,7 +439,10 @@
    "orchestrator/src/block_table.rs:f28c5a0263f2c37be80269c2c8fa353f05237eeec4f8ea41a6cc1dd83a16fa9d"
   ],
   "an_ended_claim_is_one_not_held_before_the_tick_too": [
-   "orchestrator/src/block_table.rs:173898bcc731540fc55dc33ebb0e0e5217d77de042be60a91d36ffab0913e2a0"
+   "orchestrator/src/block_table.rs:9e24d677abd212831b6b7247ef531a14123d7cc581912b718e01fae6881b545a"
+  ],
+  "an_ended_claim_takes_no_room_from_itself_sent_again": [
+   "orchestrator/src/block_table.rs:ca3fd24cea35e83c3afade82c8be82d72662a35daa42426e68bea87cd5e4673c"
   ],
   "an_envelope_stamped_after_a_restart_passes_the_fence_even_if_seen_before": [
    "orchestrator/src/p2p.rs:c96fd2cf9c40a3109ddafb9ed68450de10f90279bd9384bf975e6b975d18cd21"
@@ -784,7 +793,7 @@
    "orchestrator/src/bin/interdict-ctl.rs:974c97b7e6a7d044707b875bfe5f5a29c49ca5c8568b1029667b265bcc747e45"
   ],
   "when_the_node_ticks_changes_no_answer": [
-   "orchestrator/src/block_table.rs:5dfd9e83ddeb463643dd2cc3bdc9c808089fff514beb54273fb235e0ddabb92f"
+   "orchestrator/src/block_table.rs:f8c49c3584a6e5800372749e8708bb6eb51079deb07e23785ea4f90eccbfafd1"
   ],
   "wire_string_and_atom_bounds_apply_before_serde_allocates": [
    "orchestrator/src/state_input.rs:bd58394d6d611264e81035d9574a0cd3c02e7fd07986f505b7245845b91fdfdb"
@@ -1034,6 +1043,9 @@
   "a_peers_witness_confirms_the_log_and_exposes_a_recomputed_rewrite": [
    "orchestrator/src/audit_witness.rs:14ab215b7f2920f951ccdfadb24f94741a13736dd861d5d9d6809c872d143039"
   ],
+  "a_peers_word_with_no_room_for_it_leaves_no_entry_behind": [
+   "orchestrator/src/block_table.rs:9b84f6fb7e5b249dcfaf8220446154a482fb8c3a6c786abdca29d9397e4b31eb"
+  ],
   "a_permanent_redetection_after_a_same_instant_retraction_is_enforced": [
    "orchestrator/src/block_table.rs:8c2fda9aace6a631c18c1a07a5935aa79c2a24ed393eb13f0af69e53293376ce"
   ],
@@ -1163,6 +1175,9 @@
   "a_surplus_answer_does_not_settle_the_next_signal": [
    "orchestrator/src/delivery.rs:4bb6dcbfb034cd13b085089af40d0eb2ded2149a853e6a33476fea39672ad772"
   ],
+  "a_target_no_longer_protected_is_blocked_before_the_next_tick": [
+   "orchestrator/src/block_table.rs:895840164694376bf2d4b139c9c8ef7fed64a289fe5955fceb16f4f6584eff65"
+  ],
   "a_timed_out_call_is_killed": [
    "orchestrator/src/flowspec.rs:d135e45306bf5162c1c9785b3bbcae41740cc8d890ebbec24ad47fbf84cce709"
   ],
@@ -1218,7 +1233,10 @@
    "orchestrator/src/block_table.rs:0745321a4efbbf2e5e6994ed6b0de915176d8e2af5c6923d0f0bf2adae48356d"
   ],
   "an_ended_claim_is_one_not_held_before_the_tick_too": [
-   "orchestrator/src/block_table.rs:0153c8e7463fc1b920414005fb1344c939d4df2b1875ec1ab9203038b32a10a9"
+   "orchestrator/src/block_table.rs:55e4562e42d72706c91b537189c4a87f18a5386664ab43b13b8050befb426e9c"
+  ],
+  "an_ended_claim_takes_no_room_from_itself_sent_again": [
+   "orchestrator/src/block_table.rs:cc27bd5380f8adf821c8669360f1c8b8cf254103031969570b05f3d1dbf6cc1c"
   ],
   "an_envelope_stamped_after_a_restart_passes_the_fence_even_if_seen_before": [
    "orchestrator/src/p2p.rs:c96fd2cf9c40a3109ddafb9ed68450de10f90279bd9384bf975e6b975d18cd21"
@@ -1569,7 +1587,7 @@
    "orchestrator/src/bin/interdict-ctl.rs:974c97b7e6a7d044707b875bfe5f5a29c49ca5c8568b1029667b265bcc747e45"
   ],
   "when_the_node_ticks_changes_no_answer": [
-   "orchestrator/src/block_table.rs:22269ac1fb811c57ca75646bf6b5758106a83d566d092f31ad067abd4d012b38"
+   "orchestrator/src/block_table.rs:c4b9d1dc0c373fbbb18a93f5468536428b6a435974eca1faf776cb5d5b970c54"
   ],
   "wire_string_and_atom_bounds_apply_before_serde_allocates": [
    "orchestrator/src/state_input.rs:bd58394d6d611264e81035d9574a0cd3c02e7fd07986f505b7245845b91fdfdb"
@@ -1640,7 +1658,7 @@
   "REPLAY-R3": "1f04c8b987da830b6afa13428b1656feef6739a183a09404f0df217d008220e9",
   "REPLAY-R4": "bb2d3f4652da56b0befb8519d7d801846f84dc2a64896daf4c4e81dcff227335",
   "REPLAY-R5": "788b4a929d447258b489af1b5630bf962549c1f86af71891f9596b45825d87c5",
-  "REPLAY-R6": "37f7f1162105af4e1890457b6ef2c3696fe8e467be8ba8448227a75a04c8082a",
+  "REPLAY-R6": "864ee95a50563aa461d5e28701600302a60ee5070cc74bd0f4d38cb008284a2c",
   "SHUTDOWN-S1": "6a960099f5b3793873bf3bc984ca7a30a5bc2d2860eaaabfa2e4353e4e9e9572",
   "SHUTDOWN-S2": "d24fa7452ea4ae396a6d22aedea82b3df72530dabefb0df14245c19ac3c12047",
   "STATE-B1": "e3188cdc76877f41b8b4b473065f1e21226ab1ca0cac51ae576804b860bba21f",
@@ -2171,10 +2189,13 @@
    "statement": "aaaf3674f29c76f9d7eb32a3d5036ddd9500f457dd2b2b10b552f7f35fb044d3",
    "witnesses": [
     "a_dropping_reason_that_ran_out_does_not_make_the_next_one_drop",
+    "a_peers_word_with_no_room_for_it_leaves_no_entry_behind",
     "a_reason_that_ran_out_holds_nothing_before_the_tick_either",
     "a_reason_that_ran_out_takes_no_slot_from_a_live_one",
     "a_recorded_unban_of_a_peers_block_is_replayed",
+    "a_target_no_longer_protected_is_blocked_before_the_next_tick",
     "an_ended_claim_is_one_not_held_before_the_tick_too",
+    "an_ended_claim_takes_no_room_from_itself_sent_again",
     "an_honest_log_replays_without_a_mismatch",
     "when_the_node_ticks_changes_no_answer"
    ]
@@ -2623,6 +2644,9 @@
   "a_peers_witness_confirms_the_log_and_exposes_a_recomputed_rewrite": [
    "orchestrator/src/audit_witness.rs:be38ba3c3a78c5957cf3ac657e65e8fac0a3cb4935d0f6575d68f9e14f97b8c3"
   ],
+  "a_peers_word_with_no_room_for_it_leaves_no_entry_behind": [
+   "orchestrator/src/block_table.rs:f56422c9b9ab28545199082527d97233f3dbb7ecc95124e39ce2b0d5f8bf72af"
+  ],
   "a_permanent_redetection_after_a_same_instant_retraction_is_enforced": [
    "orchestrator/src/block_table.rs:302c11a745b3ad9b15aa072ae75aae3a0f83f760c233c1d3750e69baeff305c6"
   ],
@@ -2752,6 +2776,9 @@
   "a_surplus_answer_does_not_settle_the_next_signal": [
    "orchestrator/src/delivery.rs:643e6766f595a373780472e6bfd89fec55d00d1329a6c0a63df730a9ade5b9ff"
   ],
+  "a_target_no_longer_protected_is_blocked_before_the_next_tick": [
+   "orchestrator/src/block_table.rs:1b55573b84791f6f47e9ded74ec01861d9c34f8724446b43526bb40ac2a6c0db"
+  ],
   "a_timed_out_call_is_killed": [
    "orchestrator/src/flowspec.rs:fcb4c1d0fe03a93ee12b41f925bf0d0e235af1efa54b1b11d90575e3da00662d"
   ],
@@ -2807,7 +2834,10 @@
    "orchestrator/src/block_table.rs:ebe2bf6efe0c2cd71c8cf0782222cd2642b140c25e2a92cb4ec1fc9aa6c026af"
   ],
   "an_ended_claim_is_one_not_held_before_the_tick_too": [
-   "orchestrator/src/block_table.rs:9ae90e48611067eb826334e1346d37d9f1e96745d89b1fcf836bd481e0f40c78"
+   "orchestrator/src/block_table.rs:17226e09c27b235f936092767cf35ae97d0911ed288a4ba27acc5170d67a1c8f"
+  ],
+  "an_ended_claim_takes_no_room_from_itself_sent_again": [
+   "orchestrator/src/block_table.rs:2dda78cf635c7b709859cd187774d3d636703a680fa4fc8a1ad710e3c518e86b"
   ],
   "an_envelope_stamped_after_a_restart_passes_the_fence_even_if_seen_before": [
    "orchestrator/src/p2p.rs:4f4568a8a45b2417c3e8b9fdfce42983cf7185d58ed2fca701b4355f4e939ad2"
