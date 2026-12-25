@@ -180,6 +180,11 @@ def taken_back(base: dict, head: dict) -> list:
     found += [f"witness {w} is no longer pinned" for w in sorted(base["witnesses"]) if w not in head["witnesses"]]
     found += [f"what witness {w} reaches is no longer pinned" for w in sorted(base.get(pin.CLOSURES) or {})
               if w not in head[pin.CLOSURES]]
+    # Every other field is of an earlier rule, carried while a base's checker reads it, and `compare` reads none of
+    # them: closures_v4 beside closures_v5 went by unread (antigravity on #207).
+    read = {pin.ROWS, "witnesses", pin.CLOSURES, pin.CONTRACTS, pin.TRUST, pin.BUILD}
+    found += [f"{field} (an earlier rule's pins) no longer holds {k}" for field in sorted(set(base) - read)
+              if isinstance(base[field], dict) for k in sorted(base[field]) if head[field].get(k) != base[field][k]]
     for field, what in ((pin.TRUST, "the trust root"), (pin.BUILD, "the build configuration")):
         old, new = base.get(field) or {}, head.get(field) or {}
         found += [f"{what} changed: {k}" for k in sorted(set(old) | set(new)) if old.get(k) != new.get(k)]

@@ -435,6 +435,10 @@ def rust_items(masked: str, lo: int, hi: int) -> list[tuple[int, int, int]]:
             i = rust_close(masked, masked.find("[", i), "[", "]") + 1
             while i < hi and masked[i].isspace():
                 i += 1
+        # Only these are assigned: in `fn op() -> impl Strategy<Value = Op> {` the `=` names an
+        # associated type, and read as an assignment it ran on through the items that follow (v5).
+        head = RUST_HEAD.match(masked, i, hi)
+        assigns = not head or head.group(1) in ("const", "static", "type")
         depth, assigned, j, end = 0, False, i, hi - 1
         while j < hi:
             c = masked[j]
@@ -445,7 +449,7 @@ def rust_items(masked: str, lo: int, hi: int) -> list[tuple[int, int, int]]:
                 depth += 1
             elif c in ")]}":
                 depth -= 1
-            elif c == "=" and depth == 0 and masked[j + 1:j + 2] not in ("=", ">") and masked[j - 1] not in "=!<>":
+            elif c == "=" and assigns and depth == 0 and masked[j + 1:j + 2] not in ("=", ">") and masked[j - 1] not in "=!<>":
                 assigned = True
             elif c == ";" and depth == 0:
                 end = j
@@ -899,7 +903,7 @@ TARGET_SECTIONS = ("lib", "bin", "test", "bench", "example", "workspace")
 # as pinned until the base branch's checker (which computes it) no longer reads it: `sign` keeps
 # every field it does not compute. The fields of the rules before these were dropped before RC-1,
 # once main's checker read only these (docs/RETIRED.md).
-CLOSURES = "closures_v4"
+CLOSURES = "closures_v5"
 BUILD = "build_v3"
 TRUST = "trust_root_v2"
 # rows_v2 and contracts_v2 (ADR-0033): the tiers come from the store, and a contract's pin is its leaf
@@ -1060,7 +1064,8 @@ def compare(pinned: dict, now: dict, who: str) -> tuple[list[str], list[str]]:
     for w, where in pinned["witnesses"].items():
         if w in now["witnesses"] and now["witnesses"][w] != where:
             problems.append(f"witness {w} changed: its body is not the one the {who} pinned")
-    # closures_v4 follows Python imports of local modules (the fourth rule since #21); build_v3 pins
+    # closures_v5 ends an item whose head has an associated type where it ends; v4 followed Python
+    # imports of local modules (the fourth rule since #21); build_v3 pins
     # the Rust toolchain file and the base gate workflow besides the Cargo targets.
     closures = pinned.get(CLOSURES)
     if closures is None:

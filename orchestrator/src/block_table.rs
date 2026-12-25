@@ -13,7 +13,7 @@
 //!   lifted claim never reinstates it, while a new decision about the address does.
 //! - The kernel map follows the effective claims; failed map operations stay pending and are
 //!   retried, and only applied entries are counted.
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -522,6 +522,11 @@ impl Retraction {
 impl Held {
     fn live(&self, now_ms: u64) -> bool {
         self.end_local.is_none_or(|e| e > now_ms)
+    }
+
+    /// It holds a slot no more: its own end has come, or the local one.
+    fn over(&self, now_ms: u64) -> bool {
+        !self.live(now_ms) || self.until_ms.is_some_and(|u| u <= now_ms)
     }
 
     /// Its own end has come and a tick has seen it (`bury`): out of every count, it waits only to be
@@ -1805,7 +1810,7 @@ impl<B: Blocklist> BlockTable<B> {
     /// Re-checks every known claim against a changed never-block policy (the host's addresses or
     /// gateways moved). A claim whose target became protected stops counting now (its kernel
     /// entry is removed, a peer's slot freed); one whose target is no longer protected counts
-    /// again (a peer's claim queues for a slot). Returns the targets no longer blocked.
+    /// again (a peer's claim takes a free slot, or queues for one). Returns the targets no longer blocked.
     #[cfg_attr(
         not(test),
         allow(
@@ -1818,7 +1823,7 @@ impl<B: Blocklist> BlockTable<B> {
     }
 
     /// `recheck`, and the targets whose claims stopped counting because they are protected
-    /// now, sorted, also those whose kernel entry could not be removed yet (it is retried):
+    /// now, sorted, not one whose block had already ended, ticked or not, also those whose kernel entry could not be removed yet (it is retried):
     /// the node records each as an operator-side correction (monitor's gate, finding
     /// 38a8356ac659 on #86), whether or not the kernel let go of it.
     pub fn recheck_suspending(
@@ -1826,15 +1831,22 @@ impl<B: Blocklist> BlockTable<B> {
         allowed: impl Fn(IpNet) -> bool,
         now_ms: u64,
     ) -> (Vec<IpNet>, Vec<IpNet>) {
-        let mut changed: Vec<(ClaimId, IpNet, bool)> = Vec::new();
-        for (id, h) in self.claims.iter_mut() {
-            let ok = allowed(h.net);
-            if ok != h.allowed {
-                h.allowed = ok;
-                changed.push((id.clone(), h.net, ok));
+        let changed: Vec<(ClaimId, IpNet, bool)> = self
+            .claims
+            .iter()
+            .map(|(id, h)| (id, h.net, allowed(h.net), h.allowed))
+            .filter(|(_, _, ok, was)| ok != was)
+            .map(|(id, net, ok, _)| (id.clone(), net, ok))
+            .collect();
+        let blocked = self.wanted_of(changed.iter().map(|(_, net, _)| *net), now_ms);
+        let mut issuers = BTreeSet::new();
+        for (id, _, ok) in &changed {
+            if let Some(h) = self.claims.get_mut(id) {
+                h.allowed = *ok;
             }
         }
         for (id, _, ok) in &changed {
+            issuers.extend(self.claims.get(id).map(|h| h.claim.issuer));
             if *ok {
                 let queue = self.claims.get(id).and_then(|h| {
                     let waits = h.claim.issuer != self.node_id
@@ -1856,13 +1868,26 @@ impl<B: Blocklist> BlockTable<B> {
         }
         let mut suspended: Vec<IpNet> = changed
             .iter()
-            .filter(|(_, _, ok)| !ok)
+            .filter(|(_, net, ok)| !ok && blocked.contains(net))
             .map(|(_, net, _)| *net)
             .collect();
         suspended.sort();
         suspended.dedup();
-        let nets = changed.into_iter().map(|(_, net, _)| net).collect();
-        (self.settle(nets, now_ms), suspended)
+        // What waits for a slot takes a free one now, not at the next tick: until then the target
+        // reads as not blocked, and a lift finds nothing to lift.
+        issuers.remove(&self.node_id);
+        let ended: Vec<ClaimId> = self
+            .claims
+            .iter()
+            .filter(|(_, h)| h.in_quota && h.over(now_ms) && issuers.contains(&h.claim.issuer))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &ended {
+            self.release_slot(id);
+        }
+        let mut nets: Vec<IpNet> = changed.into_iter().map(|(_, net, _)| net).collect();
+        nets.extend(self.admit_waiting(issuers, now_ms));
+        (self.release(nets, &blocked, now_ms), suspended)
     }
 
     /// Remembers where every enforced peer claim's lease ends, also one whose own end lies
@@ -2669,12 +2694,15 @@ impl<B: Blocklist> BlockTable<B> {
             return Adoption::Refused("claims to be issued by this node");
         }
         let id = claim.id();
-        if self.claims.get(&id).is_some_and(|h| !h.dead()) {
+        if self.claims.get(&id).is_some_and(|h| h.live(now_ms)) {
             return Adoption::Known;
         }
         if !self.claim_live(&claim, now_ms) {
             return Adoption::Refused("expired");
         }
+        // Ended here and live again (the wall clock stepped back): the copy held before leaves its
+        // slot and the counts first, as a tick would have made it.
+        self.forget_ended(&id, now_ms);
         // Taken back by its issuer before it arrived: its record answers for it, and it is
         // not held (`forget_retracted`), so it takes no known-claims room or share.
         if self.retracted_by_issuer(&id, claim.issuer) {
@@ -2704,7 +2732,11 @@ impl<B: Blocklist> BlockTable<B> {
             .get(&id)
             .is_some_and(|r| r.operator || r.by_nodes.contains(&claim.issuer));
         let could_count = !lease_over && allowed && !retracted;
+        // An entry that only waits to be removed blocks for no claim: this one enforces anew.
+        let was = self.applied.contains(&net) && self.wanted(&net, now_ms);
         let issuer = claim.issuer;
+        // A slot whose claim ran out since the last tick is freed by the next one: looking for it here
+        // would read the whole table for each claim a peer sends past its quota.
         let active = self.active_by_issuer.entry(issuer).or_insert(0);
         let in_quota = could_count && *active < envelope.max_active;
         if in_quota {
@@ -2729,7 +2761,6 @@ impl<B: Blocklist> BlockTable<B> {
                 ended: lease_over,
             },
         );
-        let was = self.applied.contains(&net);
         let result = self.reconcile(net, now_ms);
         let reason = self
             .claims
@@ -2748,19 +2779,33 @@ impl<B: Blocklist> BlockTable<B> {
     /// that arrives after its retraction stays retracted. Returns targets no longer blocked.
     pub fn retract(&mut self, issuer: u64, ids: &[ClaimId], now_ms: u64) -> Vec<IpNet> {
         let mut touched = Vec::new();
+        let mut blocked = HashSet::new();
         for id in ids {
             if id.len() > CLAIM_ID_BYTES {
                 self.peer_retraction_overflow[1] += 1;
                 continue;
             }
             self.forget_refused(issuer, id);
-            let forget_ms = match self.claims.get(id).filter(|h| !h.dead()) {
-                Some(h) if h.claim.issuer != issuer => continue,
-                Some(h) => {
+            let unseen = Some(now_ms.saturating_add(ms(self.policy.max)));
+            let own_claim = self
+                .claims
+                .get(id)
+                .is_some_and(|h| h.claim.issuer == issuer);
+            let forget_ms = match self.claims.get(id) {
+                Some(h) if h.live(now_ms) && !own_claim => continue,
+                Some(h) if own_claim => {
+                    // One that ended is as one not held, but its entry may still wait for a tick.
                     touched.push(h.net);
-                    h.end_local
+                    blocked.extend(self.wanted_of([h.net], now_ms));
+                    if h.live(now_ms) {
+                        h.end_local
+                    } else {
+                        unseen
+                    }
                 }
-                None => Some(now_ms.saturating_add(ms(self.policy.max))),
+                // Not held, or another node's that ended: this one's word on it moves nothing, not
+                // even an entry that waits for the tick.
+                _ => unseen,
             };
             // R26-03: a new record takes the claim's end (or a bounded wait for an unseen claim);
             // "forever" only where the claim itself never expires. Merging keeps the later end.
@@ -2779,8 +2824,13 @@ impl<B: Blocklist> BlockTable<B> {
                 if own {
                     continue;
                 }
-                if self.claims.contains_key(id) {
-                    self.peer_retraction_overflow[0] += 1;
+                if own_claim {
+                    // One that ended is lifted by nobody: it counts as an id not held.
+                    if self.claims.get(id).is_some_and(|h| h.live(now_ms)) {
+                        self.peer_retraction_overflow[0] += 1;
+                    } else {
+                        self.peer_retraction_overflow[1] += 1;
+                    }
                     self.release_slot(id);
                     self.forget_held(id);
                 } else {
@@ -2799,10 +2849,28 @@ impl<B: Blocklist> BlockTable<B> {
                     _ => None,
                 };
             });
-            self.release_slot(id);
-            self.forget_retracted(id, issuer);
+            if own_claim {
+                self.release_slot(id);
+                self.forget_retracted(id, issuer);
+            }
         }
-        self.settle(touched, now_ms)
+        self.release(touched, &blocked, now_ms)
+    }
+
+    /// Those of `nets` a claim blocks now.
+    fn wanted_of(&self, nets: impl IntoIterator<Item = IpNet>, now_ms: u64) -> HashSet<IpNet> {
+        nets.into_iter()
+            .filter(|net| self.wanted(net, now_ms))
+            .collect()
+    }
+
+    /// [`Self::settle`] after claims were taken away: returns the targets that were `blocked`
+    /// before and are no longer. An entry whose claims had already ended goes too, unnamed: when a
+    /// tick would have removed it decides nothing of what is answered or logged.
+    fn release(&mut self, nets: Vec<IpNet>, blocked: &HashSet<IpNet>, now_ms: u64) -> Vec<IpNet> {
+        let mut lifted = self.settle(nets, now_ms);
+        lifted.retain(|net| blocked.contains(net));
+        lifted
     }
 
     fn settle(&mut self, mut touched: Vec<IpNet>, now_ms: u64) -> Vec<IpNet> {
@@ -2820,11 +2888,12 @@ impl<B: Blocklist> BlockTable<B> {
         lifted
     }
 
-    fn lift_ids(&mut self, ids: Vec<ClaimId>) -> Lifted {
+    fn lift_ids(&mut self, ids: Vec<ClaimId>, now_ms: u64) -> Lifted {
         let mut out = Lifted::default();
         for id in ids {
-            // A dead one holds nothing here or anywhere: no record is spent on it.
-            let Some(h) = self.claims.get(&id).filter(|h| !h.dead()) else {
+            // A dead one holds nothing here or anywhere, buried by a tick yet or not: no record
+            // is spent on it, and it does not count as lifted.
+            let Some(h) = self.claims.get(&id).filter(|h| h.live(now_ms)) else {
                 continue;
             };
             if h.claim.kind == ClaimKind::Operator {
@@ -2910,7 +2979,7 @@ impl<B: Blocklist> BlockTable<B> {
         if let Some(list) = self.support.remove(&net) {
             self.support_reasons = self.support_reasons.saturating_sub(list.len());
         }
-        let lifted = self.lift_ids(liftable);
+        let lifted = self.lift_ids(liftable, now_ms);
         self.settle(vec![net], now_ms);
         Ok(lifted)
     }
@@ -2940,10 +3009,11 @@ impl<B: Blocklist> BlockTable<B> {
             .iter()
             .filter_map(|id| self.claims.get(id).map(|h| h.net))
             .collect();
+        let blocked = self.wanted_of(nets.iter().copied(), now_ms);
         self.support.clear();
         self.support_reasons = 0;
-        let lifted = self.lift_ids(ids);
-        (self.settle(nets, now_ms), lifted)
+        let lifted = self.lift_ids(ids, now_ms);
+        (self.release(nets, &blocked, now_ms), lifted)
     }
 
     /// Operator flush: lifts every detector claim (any issuer); operator and `--block` stay.
@@ -2958,73 +3028,16 @@ impl<B: Blocklist> BlockTable<B> {
             .iter()
             .filter_map(|id| self.claims.get(id).map(|h| h.net))
             .collect();
+        let blocked = self.wanted_of(nets.iter().copied(), now_ms);
         self.support.clear();
         self.support_reasons = 0;
-        let lifted = self.lift_ids(ids);
-        (self.settle(nets, now_ms), lifted)
+        let lifted = self.lift_ids(ids, now_ms);
+        (self.release(nets, &blocked, now_ms), lifted)
     }
 
-    /// Ends what ran out, forgets what can no longer matter (claims past their global expiry and
-    /// their retractions) and retries pending map operations. Returns targets no longer blocked.
-    pub fn tick(&mut self, now_ms: u64) -> Vec<IpNet> {
-        let mut refused = 0usize;
-        let wall_ms = self.to_wall(now_ms);
-        self.refused.retain(|_, ids| {
-            ids.retain(|_, end| end.is_none_or(|e| e > wall_ms));
-            refused = refused.saturating_add(ids.len());
-            !ids.is_empty()
-        });
-        self.refused_count = refused;
-        let mut reasons = 0usize;
-        // A target that lost a reason may now only observe (ADR-0035): its entry is reconciled.
-        let mut touched: Vec<IpNet> = Vec::new();
-        self.support.retain(|net, list| {
-            let before = list.len();
-            list.retain(|s| s.until.is_none_or(|u| u > now_ms));
-            if list.len() != before {
-                touched.push(*net);
-            }
-            reasons = reasons.saturating_add(list.len());
-            !list.is_empty()
-        });
-        self.support_reasons = reasons;
-        // Claims whose local end came are handled once, not on every later tick (R26-06). A peer's
-        // frees its slot, even while it lives elsewhere. One whose own end came leaves the counts now,
-        // whenever its turn comes to be forgotten.
-        let mut died: HashMap<u64, usize> = HashMap::new();
-        for h in self.claims.values_mut().filter(|h| !h.dead()) {
-            let died_now = !h.live(now_ms);
-            if !died_now && h.until_ms.is_none_or(|u| u > now_ms) {
-                continue;
-            }
-            if !h.ended {
-                h.ended = true;
-                touched.push(h.net);
-            }
-            if h.in_quota && h.claim.issuer != self.node_id {
-                h.in_quota = false;
-                if let Some(n) = self.active_by_issuer.get_mut(&h.claim.issuer) {
-                    *n = n.saturating_sub(1);
-                }
-            }
-            if died_now {
-                h.bury();
-                *died.entry(h.claim.issuer).or_insert(0) += 1;
-            }
-        }
-        for (issuer, n) in died {
-            self.dead += n;
-            if issuer == self.node_id {
-                self.dirty = true;
-            }
-            if let Some(known) = self.known_by_issuer.get_mut(&issuer) {
-                *known = known.saturating_sub(n);
-            }
-        }
-        self.known_by_issuer.retain(|_, known| *known > 0);
-        self.forget_dead(MAX_TICK_FORGETS);
-        // Waiting claims take freed slots, oldest first.
-        let issuers: Vec<u64> = self.waiting.keys().copied().collect();
+    /// Waiting claims of `issuers` take free slots, oldest first. Returns their targets, to settle.
+    fn admit_waiting(&mut self, issuers: impl IntoIterator<Item = u64>, now_ms: u64) -> Vec<IpNet> {
+        let mut touched = Vec::new();
         for issuer in issuers {
             let max = self.envelope(issuer).max_active;
             loop {
@@ -3066,6 +3079,84 @@ impl<B: Blocklist> BlockTable<B> {
             }
         }
         self.waiting.retain(|_, q| !q.is_empty());
+        touched
+    }
+
+    /// What ticks do with claim `id` once its own end came (the slot, the entry, the counts), for a
+    /// caller that cannot wait for one.
+    fn forget_ended(&mut self, id: &ClaimId, now_ms: u64) {
+        self.release_slot(id);
+        let Some(h) = self.claims.get_mut(id) else {
+            return;
+        };
+        h.ended = true;
+        let net = h.net;
+        // A failure is pending, and retried by the ticks.
+        let _ = self.reconcile(net, now_ms);
+        self.forget_held(id);
+    }
+
+    /// Ends what ran out, forgets what can no longer matter (claims past their global expiry and
+    /// their retractions) and retries pending map operations. Returns targets no longer blocked.
+    pub fn tick(&mut self, now_ms: u64) -> Vec<IpNet> {
+        let mut refused = 0usize;
+        let wall_ms = self.to_wall(now_ms);
+        self.refused.retain(|_, ids| {
+            ids.retain(|_, end| end.is_none_or(|e| e > wall_ms));
+            refused = refused.saturating_add(ids.len());
+            !ids.is_empty()
+        });
+        self.refused_count = refused;
+        let mut reasons = 0usize;
+        // A target that lost a reason may now only observe (ADR-0035): its entry is reconciled.
+        let mut touched: Vec<IpNet> = Vec::new();
+        self.support.retain(|net, list| {
+            let before = list.len();
+            list.retain(|s| s.until.is_none_or(|u| u > now_ms));
+            if list.len() != before {
+                touched.push(*net);
+            }
+            reasons = reasons.saturating_add(list.len());
+            !list.is_empty()
+        });
+        self.support_reasons = reasons;
+        // Claims whose local end came are handled once, not on every later tick (R26-06). A peer's
+        // frees its slot, even while it lives elsewhere. One whose own end came leaves the counts now,
+        // whenever its turn comes to be forgotten.
+        let mut died: HashMap<u64, usize> = HashMap::new();
+        for h in self.claims.values_mut().filter(|h| !h.dead()) {
+            if !h.over(now_ms) {
+                continue;
+            }
+            let died_now = !h.live(now_ms);
+            if !h.ended {
+                h.ended = true;
+                touched.push(h.net);
+            }
+            if h.in_quota && h.claim.issuer != self.node_id {
+                h.in_quota = false;
+                if let Some(n) = self.active_by_issuer.get_mut(&h.claim.issuer) {
+                    *n = n.saturating_sub(1);
+                }
+            }
+            if died_now {
+                h.bury();
+                *died.entry(h.claim.issuer).or_insert(0) += 1;
+            }
+        }
+        for (issuer, n) in died {
+            self.dead += n;
+            if issuer == self.node_id {
+                self.dirty = true;
+            }
+            if let Some(known) = self.known_by_issuer.get_mut(&issuer) {
+                *known = known.saturating_sub(n);
+            }
+        }
+        self.known_by_issuer.retain(|_, known| *known > 0);
+        self.forget_dead(MAX_TICK_FORGETS);
+        let issuers: Vec<u64> = self.waiting.keys().copied().collect();
+        touched.extend(self.admit_waiting(issuers, now_ms));
         // A forgotten record must not leave its target's kernel entry stale.
         let (claims, node, own_records) = (&self.claims, self.node_id, &mut self.own_records);
         self.retractions.retain(|id, r| {
@@ -7007,6 +7098,200 @@ mod tests {
         }
     }
 
+    /// A peer's claim that ran out is one not held, whether a tick has buried it yet or not: taken
+    /// back, by its issuer or by a peer that may not, it leaves the same record for as long; sent
+    /// again after the wall clock stepped back, it takes one slot of its issuer's, not two.
+    #[test]
+    fn an_ended_claim_is_one_not_held_before_the_tick_too() {
+        let seen = [false, true].map(|ticked| {
+            let mut c = peer_claim(2, "203.0.113.141", T0);
+            c.expires_ms = Some(T0 + 60 * S);
+            let at = T0 + 61 * S;
+            let ended = || {
+                let mut t = table(1, 64);
+                assert_eq!(t.adopt(c.clone(), true, T0), Adoption::Enforced);
+                if ticked {
+                    t.tick(at);
+                }
+                t
+            };
+            let records = [2, 3].map(|issuer| {
+                let mut t = ended();
+                assert_eq!(t.retract(issuer, &[c.id()], at), vec![]);
+                // Its issuer's word settles the target at once; another peer's leaves it to the tick.
+                let entry = t.is_blocked(ip("203.0.113.141"));
+                assert_eq!(
+                    entry,
+                    issuer == 3 && !ticked,
+                    "peer {issuer}, ticked {ticked}"
+                );
+                t.tick(at);
+                assert!(!t.is_blocked(ip("203.0.113.141")), "after the next tick");
+                let r = t.retractions.get(&c.id()).expect("a record");
+                (r.by_nodes.clone(), r.forget_ms)
+            });
+            let mut t = ended();
+            t.set_clock_offset(-(30 * S as i64));
+            let again = t.adopt(c.clone(), true, at);
+            t.tick(at);
+            let slots = t.active_by_issuer.get(&2).copied().unwrap_or(0);
+            let (known, blocked) = (t.known(), t.is_blocked(ip("203.0.113.141")));
+            (records, again, slots, known, blocked)
+        });
+        assert_eq!(seen[0], seen[1], "before the tick, after it");
+        let forget = Some(T0 + 61 * S + ms(POLICY.max));
+        assert_eq!(seen[0].0, [(vec![2], forget), (vec![3], forget)]);
+        assert_eq!((seen[0].2, seen[0].3), (1, 1), "slots, claims");
+    }
+
+    /// Where no record finds room any more, a peer's word on another's ended claim still leaves its
+    /// target to the tick: forgotten there, the claim would leave its entry with nobody to remove it.
+    #[test]
+    fn a_peers_word_with_no_room_for_it_leaves_no_entry_behind() {
+        let mut t = table(1, 64);
+        let mut c = peer_claim(2, "203.0.113.145", T0);
+        c.expires_ms = Some(T0 + 60 * S);
+        assert_eq!(t.adopt(c.clone(), true, T0), Adoption::Enforced);
+        let unseen: Vec<ClaimId> = (0..MAX_PEER_RETRACTIONS)
+            .map(|n| format!("unseen-{n}"))
+            .collect();
+        let at = T0 + 61 * S;
+        t.retract(3, &unseen, at);
+        assert_eq!(t.retractions.len(), MAX_PEER_RETRACTIONS);
+        t.retract(3, &[c.id()], at);
+        t.tick(at);
+        assert!(!t.is_blocked(ip("203.0.113.145")));
+    }
+
+    /// A peer's word on another peer's claim that lives moves nothing: the block stands, no record of it
+    /// takes the peers' room, and where that room is full it is not counted as one dropped.
+    #[test]
+    fn a_word_on_anothers_live_claim_takes_no_room() {
+        for full in [false, true] {
+            let mut t = table(1, 64);
+            let c = peer_claim(2, "203.0.113.147", T0);
+            assert_eq!(t.adopt(c.clone(), true, T0), Adoption::Enforced);
+            let held = if full { MAX_PEER_RETRACTIONS } else { 0 };
+            let unseen: Vec<ClaimId> = (0..held).map(|n| format!("unseen-{n}")).collect();
+            t.retract(3, &unseen, T0);
+            assert_eq!(t.retract(3, &[c.id()], T0 + S), vec![]);
+            assert!(t.is_blocked(ip("203.0.113.147")));
+            assert_eq!(t.retractions.len(), held);
+            assert_eq!(t.peer_retraction_overflow, [0, 0]);
+        }
+    }
+
+    /// Claims that find no slot at a tick keep their turn for a later one, and one that ended while it
+    /// waited takes no slot from the live one behind it, also before a tick has counted it ended.
+    #[test]
+    fn what_waits_keeps_its_turn_and_what_ended_waiting_takes_no_slot() {
+        let ends = |target, s: u64| {
+            let mut c = peer_claim(2, target, T0);
+            c.expires_ms = Some(T0 + s * S);
+            c
+        };
+        for ticks in [false, true] {
+            let mut t = table(1, 64);
+            one_slot(&mut t, 2, T0);
+            let first = ends("203.0.113.148", 60);
+            assert_eq!(t.adopt(first, true, T0), Adoption::Enforced);
+            for (target, s) in [("203.0.113.149", 50), ("203.0.113.150", 500)] {
+                assert_eq!(t.adopt(ends(target, s), true, T0), Adoption::Held("quota"));
+            }
+            let _ = t.adopt(ends("203.0.113.151", 500), false, T0);
+            if ticks {
+                t.tick(T0 + S);
+                t.tick(T0 + 61 * S);
+            } else {
+                assert_eq!(t.recheck(|_| true, T0 + 61 * S), vec![]);
+            }
+            let blocked =
+                ["149", "150", "151"].map(|n| t.is_blocked(ip(&format!("203.0.113.{n}"))));
+            assert_eq!(blocked, [false, true, false], "ticks: {ticks}");
+        }
+    }
+
+    /// With no room for its record, a peer's word on its own claim that ended lifts nothing and is counted
+    /// as dropped, ticked or not; on one that lives, as lifted.
+    #[test]
+    fn a_word_with_no_room_on_ones_own_ended_claim_is_counted_as_dropped() {
+        for (at, want) in [(T0 + S, [1, 0]), (T0 + 61 * S, [0, 1])] {
+            for ticked in [false, true] {
+                let mut t = table(1, 64);
+                let mut c = peer_claim(2, "203.0.113.146", T0);
+                c.expires_ms = Some(T0 + 60 * S);
+                assert_eq!(t.adopt(c.clone(), true, T0), Adoption::Enforced);
+                let unseen: Vec<ClaimId> = (0..MAX_PEER_RETRACTIONS)
+                    .map(|n| format!("unseen-{n}"))
+                    .collect();
+                t.retract(3, &unseen, T0);
+                if ticked {
+                    t.tick(at);
+                }
+                t.retract(2, &[c.id()], at);
+                assert_eq!(t.peer_retraction_overflow, want, "{at} {ticked}");
+                t.tick(at);
+                assert!(!t.is_blocked(ip("203.0.113.146")));
+            }
+        }
+    }
+
+    /// The same where the peer has used its whole share of known claims: the copy that ended takes no
+    /// room from the claim sent again, ticked or not.
+    #[test]
+    fn an_ended_claim_takes_no_room_from_itself_sent_again() {
+        let seen = [false, true].map(|ticked| {
+            let mut t = table(1, 64);
+            let mut c = peer_claim(2, "203.0.113.142", T0);
+            c.expires_ms = Some(T0 + 60 * S);
+            assert_eq!(t.adopt(c.clone(), true, T0), Adoption::Enforced);
+            let share = Envelope {
+                max_known: 1,
+                ..*t.envelope(2)
+            };
+            assert!(t.configure_peers(share, HashMap::new(), Quorum::OFF, T0));
+            if ticked {
+                t.tick(T0 + 61 * S);
+            }
+            t.set_clock_offset(-(30 * S as i64));
+            let again = t.adopt(c, true, T0 + 61 * S);
+            let outcomes = t.take_outcomes().0.len();
+            (again, t.known(), t.known_of(2), t.refused_count, outcomes)
+        });
+        assert_eq!(seen[0], seen[1], "before the tick, after it");
+        assert_eq!(seen[0], (Adoption::Enforced, 1, 1, 0, 1));
+    }
+
+    /// A peer's claim whose target is protected no more blocks at once where a slot is free, also one
+    /// that a claim which ran out still holds; where none is, it waits for a tick.
+    #[test]
+    fn a_target_no_longer_protected_is_blocked_before_the_next_tick() {
+        let minute = Duration::from_secs(60);
+        for (first_ends, max_ttl, blocked) in [
+            (Some(T0 + 60 * S), POLICY.max, true),
+            (Some(T0 + 500 * S), POLICY.max, false),
+            // The local cap ends its lease here while it lives elsewhere.
+            (Some(T0 + 500 * S), minute, true),
+            (None, minute, true),
+        ] {
+            let mut t = table(1, 64);
+            let one = Envelope {
+                max_active: 1,
+                max_ttl,
+                ..*t.envelope(2)
+            };
+            assert!(t.configure_peers(one, HashMap::new(), Quorum::OFF, T0));
+            let mut first = peer_claim(2, "203.0.113.143", T0);
+            first.expires_ms = first_ends;
+            assert_eq!(t.adopt(first, true, T0), Adoption::Enforced);
+            let late = peer_claim(2, "203.0.113.144", T0);
+            let _ = t.adopt(late, false, T0);
+            assert_eq!(t.recheck(|_| true, T0 + 61 * S), vec![]);
+            assert_eq!(t.is_blocked(ip("203.0.113.144")), blocked);
+            assert_eq!(t.lift(ip("203.0.113.144"), T0 + 61 * S).is_ok(), blocked);
+        }
+    }
+
     /// ADR-0003: an operator lift of a peer claim is kept FORGET_GRACE past the claim's end, so
     /// a wall-clock step back within it does not bring the resent claim back. The claim ends
     /// within the cap, so no lease record holds it: the lift alone does.
@@ -9080,7 +9365,10 @@ mod tests {
                         h.claim.issuer == 2 && h.net == *net
                     });
                     for net in TARGETS.iter().map(|t| ip(t)) {
-                        let (was, is) = (calm.is_blocked(net), hears.is_blocked(net));
+                        // An entry whose claims ran out since the last tick blocks for no one: what the
+                        // peer takes back may settle its target sooner than the tick does.
+                        let blocks = |x: &BlockTable<FakeLists>| x.is_blocked(net) && x.wanted(&net, now);
+                        let (was, is) = (blocks(&calm), blocks(&hears));
                         prop_assert!(
                             was == is || (is && theirs(&net)),
                             "{} after step {} {:?}: blocked {} without the peer, {} with",
@@ -9893,6 +10181,255 @@ mod source_mode_tests {
                 "ticked {ticked}, running {running}"
             );
             assert_eq!(t.support_reasons, 1 + usize::from(running));
+        }
+    }
+
+    /// When the node ticks decides nothing but when an ended block leaves the kernel: of two
+    /// nodes with one history, one ticking before every step and one only now and then, each
+    /// answers every event, retraction, ban and lift alike, and after a tick of both they hold,
+    /// observe, offer and would save the same.
+    mod ticks {
+        use super::*;
+        use proptest::prelude::*;
+
+        const TARGETS: &[&str] = &[
+            "203.0.113.1",
+            "203.0.113.2",
+            "203.0.113.0/24",
+            "2001:db8::1",
+        ];
+        const SOURCES: &[&str] = &["ids", "crowdsec"];
+
+        #[derive(Clone, Debug)]
+        enum Op {
+            Signal(usize, Option<u8>, usize, Option<u64>),
+            Retract(usize, u8, usize),
+            Ban(usize),
+            Lift(usize),
+            FlushDetector,
+            FlushAll,
+            /// Peer 2 sends an earlier claim again.
+            PeerAgain(usize),
+            /// A claim of peer 2 arrives with this many seconds left: fewer than a lease has, which
+            /// starts when a waiting claim is admitted, so at a tick.
+            Peer(usize, u64),
+            /// A peer takes back every claim of peer 2 on the target: peer 2, or one that may not.
+            PeerRetract(u64, usize),
+            Protect(usize),
+            Switch(usize, bool),
+            Pass(u64),
+            Tick,
+        }
+
+        fn op() -> BoxedStrategy<Op> {
+            let t = || 0..TARGETS.len();
+            let s = || 0..SOURCES.len();
+            let ttl = || prop_oneof![2 => (1..4u64).prop_map(Some), 2 => (1..900u64).prop_map(Some), 1 => Just(None)];
+            prop_oneof![
+                8 => (s(), prop::option::weighted(0.8, 0..12u8), t(), ttl())
+                    .prop_map(|(s, e, t, ttl)| Op::Signal(s, e, t, ttl)),
+                3 => (s(), 0..12u8, t()).prop_map(|(s, e, t)| Op::Retract(s, e, t)),
+                1 => t().prop_map(Op::Ban),
+                1 => t().prop_map(Op::Lift),
+                1 => Just(Op::FlushDetector),
+                3 => (t(), prop_oneof![1..4u64, 1..500u64]).prop_map(|(t, ttl)| Op::Peer(t, ttl)),
+                1 => Just(Op::FlushAll),
+                2 => (0..40usize).prop_map(Op::PeerAgain),
+                2 => (prop_oneof![3 => Just(2u64), 1 => Just(3)], t()).prop_map(|(by, t)| Op::PeerRetract(by, t)),
+                1 => t().prop_map(Op::Protect),
+                1 => (s(), any::<bool>()).prop_map(|(s, drop)| Op::Switch(s, drop)),
+                5 => prop_oneof![6 => 0..3_000u64, 2 => 0..400_000u64, 1 => 0..50 * 3_600_000u64].prop_map(Op::Pass),
+                1 => Just(Op::Tick),
+            ]
+            .boxed()
+        }
+
+        /// One node and what its host protects.
+        struct Node {
+            t: BlockTable<SmModeLists>,
+            never: HashSet<IpNet>,
+        }
+
+        impl Node {
+            fn new() -> Self {
+                Node {
+                    t: sm_moded(),
+                    never: HashSet::new(),
+                }
+            }
+
+            fn step(&mut self, op: &Op, now: u64, peers: &[(usize, Claim)]) -> String {
+                let t = &mut self.t;
+                match op {
+                    // The node refuses these before the table is asked.
+                    Op::Signal(_, _, i, _) | Op::Ban(i)
+                        if self.never.contains(&sm_net(TARGETS[*i])) =>
+                    {
+                        "protected".into()
+                    }
+                    Op::Signal(s, event, i, ttl) => {
+                        let id = event.map(|e| e.to_string());
+                        let event = id.as_deref().map(|id| (SOURCES[*s], id));
+                        let ttl = ttl.map(Duration::from_secs);
+                        let net = sm_net(TARGETS[*i]);
+                        match t.detect_from(net, "test", now, Some(SOURCES[*s]), event, ttl) {
+                            Detected::Duplicate => "duplicate".into(),
+                            Detected::Added(a) => {
+                                format!("added {:?} new {}", a.ttl, a.new)
+                            }
+                            Detected::Refused(why) => why.to_string(),
+                        }
+                    }
+                    Op::Retract(s, event, i) => {
+                        let net = sm_net(TARGETS[*i]);
+                        let r = t.retract_detection(SOURCES[*s], &event.to_string(), net, now);
+                        r.label().into()
+                    }
+                    Op::Ban(i) => t
+                        .add_local(sm_net(TARGETS[*i]), ClaimKind::Operator, "op", now)
+                        .map_or_else(|why| format!("{why:?}"), |a| a.claim.id()),
+                    Op::Lift(i) => match t.lift(sm_net(TARGETS[*i]), now) {
+                        Ok(l) => format!("{} lifted, {} for the mesh", l.claims, l.retracted.len()),
+                        Err(why) => format!("{why:?}"),
+                    },
+                    Op::FlushDetector | Op::FlushAll => {
+                        let (released, l) = if matches!(op, Op::FlushAll) {
+                            t.flush_all(now)
+                        } else {
+                            t.flush_detector(now)
+                        };
+                        format!(
+                            "released {released:?}, {} lifted, {} for the mesh",
+                            l.claims,
+                            l.retracted.len()
+                        )
+                    }
+                    Op::Peer(..) | Op::PeerAgain(_) => {
+                        let sent = match op {
+                            Op::PeerAgain(n) => peers.get(n % peers.len().max(1)),
+                            _ => peers.last(),
+                        };
+                        let Some((_, claim)) = sent else {
+                            return String::new();
+                        };
+                        let allowed = !self.never.contains(&claim.net().unwrap());
+                        format!("{:?}", t.adopt(claim.clone(), allowed, now))
+                    }
+                    Op::PeerRetract(by, i) => {
+                        let of = peers.iter().filter(|(t, _)| t == i);
+                        let ids: Vec<ClaimId> = of.map(|(_, c)| c.id()).collect();
+                        format!("unblocked {:?}", t.retract(*by, &ids, now))
+                    }
+                    Op::Protect(i) => {
+                        let net = sm_net(TARGETS[*i]);
+                        if !self.never.remove(&net) {
+                            self.never.insert(net);
+                        }
+                        let never = self.never.clone();
+                        format!("{:?}", t.recheck_suspending(|n| !never.contains(&n), now))
+                    }
+                    Op::Switch(s, drop) => {
+                        let mode = if *drop {
+                            SourceMode::Drop
+                        } else {
+                            SourceMode::Observe
+                        };
+                        format!(
+                            "{:?}",
+                            t.switch_source_modes(&[(SOURCES[*s].into(), mode)], now)
+                        )
+                    }
+                    Op::Pass(_) | Op::Tick => String::new(),
+                }
+            }
+
+            /// Everything a tick may leave different, after one.
+            fn state(&mut self, now: u64, peers: &[(usize, Claim)]) -> Vec<String> {
+                self.t.tick(now);
+                let mut entries: Vec<String> = self
+                    .t
+                    .lists
+                    .sm_entries
+                    .iter()
+                    .map(|e| format!("{e:?}"))
+                    .collect();
+                entries.sort();
+                let offers: Vec<_> = TARGETS
+                    .iter()
+                    .map(|n| {
+                        // Without an own claim there is nothing to withhold: the mark a peer's
+                        // claim keeps alive is set again by the next own one.
+                        let own = !self.t.own_standing(sm_net(n), now).is_empty();
+                        let withholds = own && self.t.withholds(sm_net(n));
+                        (self.t.offers_own(sm_net(n), now), withholds)
+                    })
+                    .collect();
+                let mut ids = self.t.digest_ids_of(2, now);
+                ids.sort();
+                let mut saved = self.t.take_persisted(now);
+                // What was taken back after its own end takes nothing back, however long its
+                // record is kept.
+                let live = |id: &ClaimId| {
+                    let mut of = peers.iter().map(|(_, c)| c);
+                    of.any(|c| c.live_at(now) && c.id() == *id)
+                };
+                saved.operator_lifts.retain(|(id, _)| live(id));
+                saved.retracted.retain(|(id, _)| live(id));
+                saved.peer_ends.clear();
+                // Compared above.
+                saved.withheld.clear();
+                // An own claim is issued again when its last dropping reason ends, which only a
+                // tick sees: its id differs, not what it holds nor until when.
+                let mut own: Vec<_> = std::mem::take(&mut saved.claims)
+                    .into_iter()
+                    .map(|c| (c.target, format!("{:?}", c.kind), c.expires_ms))
+                    .collect();
+                own.sort();
+                vec![
+                    format!("entries {entries:?}"),
+                    format!("offers {offers:?}"),
+                    format!("own {own:?}"),
+                    format!("peer {ids:?}"),
+                    format!("reasons {}", self.t.support_reasons),
+                    format!("saved {saved:?}"),
+                ]
+            }
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: std::env::var("SOKOL_FUZZ_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(2048),
+                max_shrink_iters: 20_000,
+                ..ProptestConfig::default()
+            })]
+            #[test]
+            fn when_the_node_ticks_changes_no_answer(ops in prop::collection::vec(op(), 1..40)) {
+                let (mut often, mut rarely) = (Node::new(), Node::new());
+                let mut peers: Vec<(usize, Claim)> = Vec::new();
+                let mut now = SM_T0;
+                for (n, op) in ops.iter().enumerate() {
+                    match op {
+                        Op::Pass(ms) => now += ms,
+                        Op::Peer(i, ttl) => peers.push((*i, Claim {
+                            issuer: 2,
+                            kind: ClaimKind::Detector,
+                            target: TARGETS[*i].into(),
+                            issued_ms: now,
+                            expires_ms: Some(now + ttl * SM_S),
+                            reason: "peer".into(),
+                        })),
+                        _ => {}
+                    }
+                    often.t.tick(now);
+                    let (a, b) = (often.step(op, now, &peers), rarely.step(op, now, &peers));
+                    prop_assert_eq!(a, b, "step {} {:?}: ticked, not", n, op);
+                    if matches!(op, Op::Tick) || n + 1 == ops.len() {
+                        for (a, b) in often.state(now, &peers).into_iter().zip(rarely.state(now, &peers)) {
+                            prop_assert_eq!(a, b, "after step {} {:?}: ticked, not", n, op);
+                        }
+                    }
+                }
+            }
         }
     }
 
