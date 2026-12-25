@@ -432,6 +432,9 @@
   "an_early_clock_at_a_restart_gives_no_strike_or_event_back_its_spent_hours": [
    "orchestrator/src/block_table.rs:f28c5a0263f2c37be80269c2c8fa353f05237eeec4f8ea41a6cc1dd83a16fa9d"
   ],
+  "an_ended_claim_is_one_not_held_before_the_tick_too": [
+   "orchestrator/src/block_table.rs:173898bcc731540fc55dc33ebb0e0e5217d77de042be60a91d36ffab0913e2a0"
+  ],
   "an_envelope_stamped_after_a_restart_passes_the_fence_even_if_seen_before": [
    "orchestrator/src/p2p.rs:c96fd2cf9c40a3109ddafb9ed68450de10f90279bd9384bf975e6b975d18cd21"
   ],
@@ -781,7 +784,7 @@
    "orchestrator/src/bin/interdict-ctl.rs:974c97b7e6a7d044707b875bfe5f5a29c49ca5c8568b1029667b265bcc747e45"
   ],
   "when_the_node_ticks_changes_no_answer": [
-   "orchestrator/src/block_table.rs:a1f0d018995d1871b8b63bb4d2672ca5aed2730d5ed5939db051d2d76d36561a"
+   "orchestrator/src/block_table.rs:5dfd9e83ddeb463643dd2cc3bdc9c808089fff514beb54273fb235e0ddabb92f"
   ],
   "wire_string_and_atom_bounds_apply_before_serde_allocates": [
    "orchestrator/src/state_input.rs:bd58394d6d611264e81035d9574a0cd3c02e7fd07986f505b7245845b91fdfdb"
@@ -1080,16 +1083,16 @@
    "orchestrator/src/bin/interdict-fastnetmon-notify.rs:d6fb7febb1f077ebc2d3ddd89f5d51488990316e31bc3c745363225647a55cd6"
   ],
   "a_restart_at_any_moment_changes_no_later_answer": [
-   "orchestrator/src/block_table.rs:61e9f356e76d429ef68fadae19c3f82a0e8f3dd0c8d850a5eff98b1b9c26cfb5"
+   "orchestrator/src/block_table.rs:c1cbef5384ad6b85c6699281bde1ca8f9087c56c5d66c5e8687a0a0ae061f644"
   ],
   "a_restart_keeps_the_count_of_repeated_blocks_for_its_24_hours": [
    "orchestrator/src/block_table.rs:a487ce97f6503ed4bb76a97dd64985285302756ea55cb70ec964ea6399429b8b"
   ],
   "a_restart_keeps_which_target_is_forgotten_next": [
-   "orchestrator/src/block_table.rs:cc7e23eeebda08d2634a04f67ec107b45fabd38985530657f9376c11465c0a53"
+   "orchestrator/src/block_table.rs:d404f45ac38c70ca0b4747509b60c6ca79aff4ec84fa6c159f191d417779b826"
   ],
   "a_restart_with_an_early_clock_changes_no_later_answer": [
-   "orchestrator/src/block_table.rs:ac5672e3f40d824cd724a0b5d1fe2939bbb101c3ed858cd734c1d56c5a568485"
+   "orchestrator/src/block_table.rs:ba5debb324c285cc507f0c3da278fa50d377b8c27d1770aee081a9b53ed7dbba"
   ],
   "a_restarted_node_refuses_envelopes_stamped_before_its_start": [
    "orchestrator/src/p2p.rs:f91a213969d0b20275c8079072ab71b60a9a7eb8efb2d5c422d82db799b34af0"
@@ -1125,7 +1128,7 @@
    "common/src/audit_log.rs:42eb57ace54d762d0ca26586b64923832f72ce447c2fc48444d9845a0e94d6d3"
   ],
   "a_settled_digest_differs_for_no_clock_and_no_delay_the_mesh_admits": [
-   "orchestrator/src/block_table.rs:5dbb9a52046154d61d3bc8b4066bdc68773f4ed059a39828927499b761359cc7"
+   "orchestrator/src/block_table.rs:e693a39439f5d4a7889ada37afc20e3162e59e457869e65c39760e984025d4c5"
   ],
   "a_settled_digest_shows_a_lost_claim_and_a_lost_retraction_until_they_nearly_end": [
    "orchestrator/src/block_table.rs:ed5205e987c8de99b20ddd14f3c4ea9018a5acc2d59a2ee297468b15f129ef85"
@@ -1213,6 +1216,9 @@
   ],
   "an_early_clock_at_a_restart_gives_no_strike_or_event_back_its_spent_hours": [
    "orchestrator/src/block_table.rs:0745321a4efbbf2e5e6994ed6b0de915176d8e2af5c6923d0f0bf2adae48356d"
+  ],
+  "an_ended_claim_is_one_not_held_before_the_tick_too": [
+   "orchestrator/src/block_table.rs:0153c8e7463fc1b920414005fb1344c939d4df2b1875ec1ab9203038b32a10a9"
   ],
   "an_envelope_stamped_after_a_restart_passes_the_fence_even_if_seen_before": [
    "orchestrator/src/p2p.rs:c96fd2cf9c40a3109ddafb9ed68450de10f90279bd9384bf975e6b975d18cd21"
@@ -1563,7 +1569,7 @@
    "orchestrator/src/bin/interdict-ctl.rs:974c97b7e6a7d044707b875bfe5f5a29c49ca5c8568b1029667b265bcc747e45"
   ],
   "when_the_node_ticks_changes_no_answer": [
-   "orchestrator/src/block_table.rs:7414c318672048fba6f53bbc451ae05abcb15fa336452953f30bf5e568c1aeb2"
+   "orchestrator/src/block_table.rs:22269ac1fb811c57ca75646bf6b5758106a83d566d092f31ad067abd4d012b38"
   ],
   "wire_string_and_atom_bounds_apply_before_serde_allocates": [
    "orchestrator/src/state_input.rs:bd58394d6d611264e81035d9574a0cd3c02e7fd07986f505b7245845b91fdfdb"
@@ -1634,7 +1640,7 @@
   "REPLAY-R3": "1f04c8b987da830b6afa13428b1656feef6739a183a09404f0df217d008220e9",
   "REPLAY-R4": "bb2d3f4652da56b0befb8519d7d801846f84dc2a64896daf4c4e81dcff227335",
   "REPLAY-R5": "788b4a929d447258b489af1b5630bf962549c1f86af71891f9596b45825d87c5",
-  "REPLAY-R6": "e872d8c7918eefe236a8faa0fb5840e9e83d18be4aa15adc25b05599d7c68712",
+  "REPLAY-R6": "37f7f1162105af4e1890457b6ef2c3696fe8e467be8ba8448227a75a04c8082a",
   "SHUTDOWN-S1": "6a960099f5b3793873bf3bc984ca7a30a5bc2d2860eaaabfa2e4353e4e9e9572",
   "SHUTDOWN-S2": "d24fa7452ea4ae396a6d22aedea82b3df72530dabefb0df14245c19ac3c12047",
   "STATE-B1": "e3188cdc76877f41b8b4b473065f1e21226ab1ca0cac51ae576804b860bba21f",
@@ -2168,6 +2174,7 @@
     "a_reason_that_ran_out_holds_nothing_before_the_tick_either",
     "a_reason_that_ran_out_takes_no_slot_from_a_live_one",
     "a_recorded_unban_of_a_peers_block_is_replayed",
+    "an_ended_claim_is_one_not_held_before_the_tick_too",
     "an_honest_log_replays_without_a_mismatch",
     "when_the_node_ticks_changes_no_answer"
    ]
@@ -2798,6 +2805,9 @@
   ],
   "an_early_clock_at_a_restart_gives_no_strike_or_event_back_its_spent_hours": [
    "orchestrator/src/block_table.rs:ebe2bf6efe0c2cd71c8cf0782222cd2642b140c25e2a92cb4ec1fc9aa6c026af"
+  ],
+  "an_ended_claim_is_one_not_held_before_the_tick_too": [
+   "orchestrator/src/block_table.rs:9ae90e48611067eb826334e1346d37d9f1e96745d89b1fcf836bd481e0f40c78"
   ],
   "an_envelope_stamped_after_a_restart_passes_the_fence_even_if_seen_before": [
    "orchestrator/src/p2p.rs:4f4568a8a45b2417c3e8b9fdfce42983cf7185d58ed2fca701b4355f4e939ad2"
