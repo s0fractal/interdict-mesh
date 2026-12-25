@@ -173,8 +173,13 @@ def at_commit(rev: str, path: str) -> bytes:
 def taken_back(base: dict, head: dict) -> list:
     """What the active pins of `base` held and those of `head` do not: a row, a witness, a statement or a body dropped
     or changed, and the checker, its signers or the build that decides how witnesses run. What `head` only adds is none."""
+    gone = [f"the manifest's {field} is gone" for field in sorted(base) if not isinstance(head.get(field), type(base[field]))]
+    if gone:
+        return gone
     found = pin.compare(base, head, "base")[0]
     found += [f"witness {w} is no longer pinned" for w in sorted(base["witnesses"]) if w not in head["witnesses"]]
+    found += [f"what witness {w} reaches is no longer pinned" for w in sorted(base.get(pin.CLOSURES) or {})
+              if w not in head[pin.CLOSURES]]
     for field, what in ((pin.TRUST, "the trust root"), (pin.BUILD, "the build configuration")):
         old, new = base.get(field) or {}, head.get(field) or {}
         found += [f"{what} changed: {k}" for k in sorted(set(old) | set(new)) if old.get(k) != new.get(k)]

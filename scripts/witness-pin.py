@@ -1070,6 +1070,13 @@ def compare(pinned: dict, now: dict, who: str) -> tuple[list[str], list[str]]:
         for w, where in closures.items():
             if w in now[CLOSURES] and now[CLOSURES][w] != where and now["witnesses"].get(w) == pinned["witnesses"].get(w):
                 problems.append(f"witness {w} changed: its attributes or a test item it reaches are not the ones the {who} pinned")
+    # A pin the manifest leaves out is compared with nothing: said here, and refused where nothing may stand unpinned.
+    # Without it a change could drop a witness's closure and weaken the helper it reaches, and no check saw either.
+    for w in sorted(now["witnesses"]):
+        if w not in pinned["witnesses"]:
+            notes.append(f"witness {w}: its body is not pinned yet")
+        if closures is not None and w not in closures:
+            notes.append(f"witness {w}: its attributes and the test items it reaches are not pinned yet")
     for rid in sorted(set(now[ROWS]) - set(pinned.get(ROWS, {}))):
         notes.append(f"{rid}: new invariant row, not pinned yet")
     for rid, pin in pinned.get(CONTRACTS, {}).items():
