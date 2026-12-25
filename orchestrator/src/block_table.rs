@@ -7163,6 +7163,54 @@ mod tests {
         assert!(!t.is_blocked(ip("203.0.113.145")));
     }
 
+    /// A peer's word on another peer's claim that lives moves nothing: the block stands, no record of it
+    /// takes the peers' room, and where that room is full it is not counted as one dropped.
+    #[test]
+    fn a_word_on_anothers_live_claim_takes_no_room() {
+        for full in [false, true] {
+            let mut t = table(1, 64);
+            let c = peer_claim(2, "203.0.113.147", T0);
+            assert_eq!(t.adopt(c.clone(), true, T0), Adoption::Enforced);
+            let held = if full { MAX_PEER_RETRACTIONS } else { 0 };
+            let unseen: Vec<ClaimId> = (0..held).map(|n| format!("unseen-{n}")).collect();
+            t.retract(3, &unseen, T0);
+            assert_eq!(t.retract(3, &[c.id()], T0 + S), vec![]);
+            assert!(t.is_blocked(ip("203.0.113.147")));
+            assert_eq!(t.retractions.len(), held);
+            assert_eq!(t.peer_retraction_overflow, [0, 0]);
+        }
+    }
+
+    /// Claims that find no slot at a tick keep their turn for a later one, and one that ended while it
+    /// waited takes no slot from the live one behind it, also before a tick has counted it ended.
+    #[test]
+    fn what_waits_keeps_its_turn_and_what_ended_waiting_takes_no_slot() {
+        let ends = |target, s: u64| {
+            let mut c = peer_claim(2, target, T0);
+            c.expires_ms = Some(T0 + s * S);
+            c
+        };
+        for ticks in [false, true] {
+            let mut t = table(1, 64);
+            one_slot(&mut t, 2, T0);
+            let first = ends("203.0.113.148", 60);
+            assert_eq!(t.adopt(first, true, T0), Adoption::Enforced);
+            for (target, s) in [("203.0.113.149", 50), ("203.0.113.150", 500)] {
+                assert_eq!(t.adopt(ends(target, s), true, T0), Adoption::Held("quota"));
+            }
+            let _ = t.adopt(ends("203.0.113.151", 500), false, T0);
+            if ticks {
+                t.tick(T0 + S);
+                t.tick(T0 + 61 * S);
+            } else {
+                assert_eq!(t.recheck(|_| true, T0 + 61 * S), vec![]);
+            }
+            let blocked =
+                ["149", "150", "151"].map(|n| t.is_blocked(ip(&format!("203.0.113.{n}"))));
+            assert_eq!(blocked, [false, true, false], "ticks: {ticks}");
+        }
+    }
+
     /// With no room for its record, a peer's word on its own claim that ended lifts nothing and is counted
     /// as dropped, ticked or not; on one that lives, as lifted.
     #[test]
