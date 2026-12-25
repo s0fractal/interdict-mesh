@@ -13,10 +13,10 @@
  },
  "closures_v4": {
   "ContractStore.test_a_carried_acceptance_without_a_verifying_signature_is_refused": [
-   "scripts/test_contract_store.py:c9b4511d175f75d2ce831090e9c753d5fac988acd7be48f94bca330011b79c05"
+   "scripts/test_contract_store.py:d1c230fe76464661b92834434eeeeaa02c0e7ab66c1645a4d4b3a159c02ca483"
   ],
   "ContractStore.test_a_real_signature_over_a_manifest_that_pins_another_version_is_refused": [
-   "scripts/test_contract_store.py:99116875b8ae024dc798a1ebdfa7e28bc6611241e002ed747e64f099888e562a"
+   "scripts/test_contract_store.py:048ffc0f456ac82b2606bb4f231f765b40bf8dfe8e3bc6e19a5160f2b73889fd"
   ],
   "Monitoring.test_a_renamed_label_value_an_alert_selects_fails": [
    "scripts/test_check_monitoring.py:353e6f4af0e82b91869c5ab6a40aa33aff64bc30cb4fecb2bf67c6b97cc2c6a3"
@@ -37,25 +37,25 @@
    "scripts/test_suricata_recovery.py:8a1405ff79b1694750c358edc543a8bb14068dffb5f533870b3da4009c810044"
   ],
   "StoreContracts.test_a_contract_moved_to_the_agent_tier_is_refused_without_the_owner_signature": [
-   "scripts/test_witness_pin.py:1a29c78e0d65dc58c0877c41fea31dfc5431dfad6679cac688099d06ac7a0016"
+   "scripts/test_witness_pin.py:0d6f847585212b13e26f93c55228c8bac0aef3bf685043a9b753d8f1f27b10f2"
   ],
   "StoreContracts.test_a_forked_lineage_is_refused": [
-   "scripts/test_witness_pin.py:ea8df8fd1d751d7514a50cf2a6b8349dfc0a6c6a8eee35c41866f0b120ce0104"
+   "scripts/test_witness_pin.py:f124419d086ee208a72ab0b5a296599d78c1c9d8799ec27bf13965eb1120434f"
   ],
   "StoreContracts.test_a_later_version_naming_another_replaced_statement_is_refused": [
-   "scripts/test_witness_pin.py:4bf696a22a44fb99dd578b9491b8bae19465efa91126a88c081284fb7281a7f3"
+   "scripts/test_witness_pin.py:7fc6517e9ad5432e8d9faf1dedf7d3e93252f3488b63bc00f1309a65468c3b4a"
   ],
   "StoreContracts.test_a_later_version_without_its_reason_is_refused": [
-   "scripts/test_witness_pin.py:4cfad96f3cce43e7481038e02f06ab1a08423c3f190c2dcbfe8864cf64ce2e5a"
+   "scripts/test_witness_pin.py:566fc598b9effe78a54228176b6a24853ba5f920bfca628e19632621b90088a6"
   ],
   "StoreContracts.test_a_new_leaf_version_waits_for_the_owner_signature": [
-   "scripts/test_witness_pin.py:573f566b739a6cbe3bc54ccc9e1178f537ad512982a1fae0b1dc737b4d770094"
+   "scripts/test_witness_pin.py:4d83e162379f68e4abe22c744f8caba5c737d27dac6e182e5c4c1b28eebcfc2c"
   ],
   "StoreContracts.test_a_retired_contract_drops_its_row_only_with_the_owner_signature": [
-   "scripts/test_witness_pin.py:b91a31bbdcc6e65c693190baa200d4b3c543f0ae7fff49a5f7cda300f5cd2c90"
+   "scripts/test_witness_pin.py:88f07234d75be0fe49bd7e492ea066686e91f41c8d9ef93955c2d559769440c5"
   ],
   "StoreContracts.test_a_row_edited_by_hand_is_refused_and_regenerate_restores_it": [
-   "scripts/test_witness_pin.py:ce45776df50e48327ea1f575a21f889cc7b3d80401e0b3c8002b4910445eb251"
+   "scripts/test_witness_pin.py:157b81b3db5ac5ffdc80932e4812418164f88c20f7867de7d345566c64087d7b"
   ],
   "StreamTests.test_zero_pacing_fails_before_lapi_or_ipc_requests": [
    "scripts/test_crowdsec_stream.py:bd784fdf1b1e15f30862d44c2bf0368ebf6a56941758bc3763f1177ff3292863"
@@ -1573,7 +1573,7 @@
   },
   "scripts/witness-pin.py": {
    "executable": true,
-   "sha256": "ac70aeb67af656694f29cea2c2530f60c01e56d06e67b12413f906ccd702fb11"
+   "sha256": "94534d9c216ee662426cebde31680bc1527c51b7b240f82a30984a8ce8fc1a4a"
   }
  },
  "witnesses": {
