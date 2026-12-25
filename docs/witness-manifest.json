@@ -37,25 +37,25 @@
    "scripts/test_suricata_recovery.py:8a1405ff79b1694750c358edc543a8bb14068dffb5f533870b3da4009c810044"
   ],
   "StoreContracts.test_a_contract_moved_to_the_agent_tier_is_refused_without_the_owner_signature": [
-   "scripts/test_witness_pin.py:0d6f847585212b13e26f93c55228c8bac0aef3bf685043a9b753d8f1f27b10f2"
+   "scripts/test_witness_pin.py:4624b494f03593088e8e17e0582565d8248454945d020e9717146efeee9a34bb"
   ],
   "StoreContracts.test_a_forked_lineage_is_refused": [
-   "scripts/test_witness_pin.py:f124419d086ee208a72ab0b5a296599d78c1c9d8799ec27bf13965eb1120434f"
+   "scripts/test_witness_pin.py:c95ba0bec26f751d3775324d89276d767da3f898f069d2c1e21c8e217317b1b2"
   ],
   "StoreContracts.test_a_later_version_naming_another_replaced_statement_is_refused": [
-   "scripts/test_witness_pin.py:7fc6517e9ad5432e8d9faf1dedf7d3e93252f3488b63bc00f1309a65468c3b4a"
+   "scripts/test_witness_pin.py:ca182b76fb11129f4da3a90339cc062850213754c195cdf0d69ec74ee9298d33"
   ],
   "StoreContracts.test_a_later_version_without_its_reason_is_refused": [
-   "scripts/test_witness_pin.py:566fc598b9effe78a54228176b6a24853ba5f920bfca628e19632621b90088a6"
+   "scripts/test_witness_pin.py:ca569a72c7bb7318c390fb5a0505dcd4437a3f3463eb582f48807de1f85e0541"
   ],
   "StoreContracts.test_a_new_leaf_version_waits_for_the_owner_signature": [
-   "scripts/test_witness_pin.py:4d83e162379f68e4abe22c744f8caba5c737d27dac6e182e5c4c1b28eebcfc2c"
+   "scripts/test_witness_pin.py:51f30aab3d5a7bef2f3241105f8403c0e8cbee984baa134822ac7d821115bedb"
   ],
   "StoreContracts.test_a_retired_contract_drops_its_row_only_with_the_owner_signature": [
-   "scripts/test_witness_pin.py:88f07234d75be0fe49bd7e492ea066686e91f41c8d9ef93955c2d559769440c5"
+   "scripts/test_witness_pin.py:0f6eb79e52f9a27db02223fc1905bacd8f674e7228484e4c1b1c0a16a771daaa"
   ],
   "StoreContracts.test_a_row_edited_by_hand_is_refused_and_regenerate_restores_it": [
-   "scripts/test_witness_pin.py:157b81b3db5ac5ffdc80932e4812418164f88c20f7867de7d345566c64087d7b"
+   "scripts/test_witness_pin.py:d72285b9a4267dd741ffa151032da23f31b0bc331403379ad9f3c84d2dfcdc01"
   ],
   "StreamTests.test_zero_pacing_fails_before_lapi_or_ipc_requests": [
    "scripts/test_crowdsec_stream.py:bd784fdf1b1e15f30862d44c2bf0368ebf6a56941758bc3763f1177ff3292863"
@@ -780,6 +780,791 @@
   "unread_and_invalid_lists_stay_unknown_then_recover": [
    "orchestrator/src/bin/interdict-ctl.rs:974c97b7e6a7d044707b875bfe5f5a29c49ca5c8568b1029667b265bcc747e45"
   ],
+  "when_the_node_ticks_changes_no_answer": [
+   "orchestrator/src/block_table.rs:a1f0d018995d1871b8b63bb4d2672ca5aed2730d5ed5939db051d2d76d36561a"
+  ],
+  "wire_string_and_atom_bounds_apply_before_serde_allocates": [
+   "orchestrator/src/state_input.rs:bd58394d6d611264e81035d9574a0cd3c02e7fd07986f505b7245845b91fdfdb"
+  ]
+ },
+ "closures_v5": {
+  "ContractStore.test_a_carried_acceptance_without_a_verifying_signature_is_refused": [
+   "scripts/test_contract_store.py:d1c230fe76464661b92834434eeeeaa02c0e7ab66c1645a4d4b3a159c02ca483"
+  ],
+  "ContractStore.test_a_real_signature_over_a_manifest_that_pins_another_version_is_refused": [
+   "scripts/test_contract_store.py:048ffc0f456ac82b2606bb4f231f765b40bf8dfe8e3bc6e19a5160f2b73889fd"
+  ],
+  "Monitoring.test_a_renamed_label_value_an_alert_selects_fails": [
+   "scripts/test_check_monitoring.py:353e6f4af0e82b91869c5ab6a40aa33aff64bc30cb4fecb2bf67c6b97cc2c6a3"
+  ],
+  "Monitoring.test_a_renamed_metric_fails": [
+   "scripts/test_check_monitoring.py:a3933b87c83ebbdbaa03956cc314e83ab60c66f5f7f8021f412866adfd52cfe0"
+  ],
+  "ProtectionTypes.test_a_new_reason_requires_a_source_role_decision": [
+   "scripts/test_protection_types.py:4db9efe0c99cc72bd3eb1cb364ebe34b7d740b9d6bf95d58e91b5778117e36e2"
+  ],
+  "ProtectionTypes.test_production_diagnostic_strings_cannot_construct_protection": [
+   "scripts/test_protection_types.py:c0b9b8b04f6aa651208aed9586454d7d9cbb3ff55afdeb9ef071b200963cc973"
+  ],
+  "RecoveryTests.test_cooldown_diagnostics_aggregate_across_batches_without_losing_counts": [
+   "scripts/test_suricata_recovery.py:ed9ae97be41586fa8e954ff284a195f63fee6b66a825e99151d89d20a8018808"
+  ],
+  "RecoveryTests.test_invalid_forwarding_age_leaves_cursor_and_ipc_untouched": [
+   "scripts/test_suricata_recovery.py:8a1405ff79b1694750c358edc543a8bb14068dffb5f533870b3da4009c810044"
+  ],
+  "StoreContracts.test_a_contract_moved_to_the_agent_tier_is_refused_without_the_owner_signature": [
+   "scripts/test_witness_pin.py:4624b494f03593088e8e17e0582565d8248454945d020e9717146efeee9a34bb"
+  ],
+  "StoreContracts.test_a_forked_lineage_is_refused": [
+   "scripts/test_witness_pin.py:c95ba0bec26f751d3775324d89276d767da3f898f069d2c1e21c8e217317b1b2"
+  ],
+  "StoreContracts.test_a_later_version_naming_another_replaced_statement_is_refused": [
+   "scripts/test_witness_pin.py:ca182b76fb11129f4da3a90339cc062850213754c195cdf0d69ec74ee9298d33"
+  ],
+  "StoreContracts.test_a_later_version_without_its_reason_is_refused": [
+   "scripts/test_witness_pin.py:ca569a72c7bb7318c390fb5a0505dcd4437a3f3463eb582f48807de1f85e0541"
+  ],
+  "StoreContracts.test_a_new_leaf_version_waits_for_the_owner_signature": [
+   "scripts/test_witness_pin.py:51f30aab3d5a7bef2f3241105f8403c0e8cbee984baa134822ac7d821115bedb"
+  ],
+  "StoreContracts.test_a_retired_contract_drops_its_row_only_with_the_owner_signature": [
+   "scripts/test_witness_pin.py:0f6eb79e52f9a27db02223fc1905bacd8f674e7228484e4c1b1c0a16a771daaa"
+  ],
+  "StoreContracts.test_a_row_edited_by_hand_is_refused_and_regenerate_restores_it": [
+   "scripts/test_witness_pin.py:d72285b9a4267dd741ffa151032da23f31b0bc331403379ad9f3c84d2dfcdc01"
+  ],
+  "StreamTests.test_zero_pacing_fails_before_lapi_or_ipc_requests": [
+   "scripts/test_crowdsec_stream.py:bd784fdf1b1e15f30862d44c2bf0368ebf6a56941758bc3763f1177ff3292863"
+  ],
+  "a_ban_racing_a_protection_change_does_not_block_the_protected_address": [
+   "orchestrator/src/control_exec.rs:cf61d7310ab22eecd8650961caa6b5171ad22a403198ce5b4db25e4481ad0e7e"
+  ],
+  "a_block_restored_twice_by_a_clock_far_behind_ends_within_its_length": [
+   "orchestrator/src/block_table.rs:8bdc1bac2df669bfd86ad76a9c55d43007adbe1dc67c29c38ddb56f23538acdf"
+  ],
+  "a_block_shortened_while_protected_stays_suspended_until_the_target_is_allowed": [
+   "orchestrator/src/block_table.rs:c5b0c907820c08ef22636936984122b3aa75af3c5c25c1bace7a6f1aee135a41"
+  ],
+  "a_bound_node_authenticates_only_from_its_address": [
+   "orchestrator/src/p2p.rs:7b21a2a415827e09386efb824b70c4060168ec23163ec608f27d95e1cbd28f12"
+  ],
+  "a_byte_budget_counts_whitespace_and_refuses_a_growing_stream": [
+   "orchestrator/src/state_input.rs:bf0cb85d269bdc7a60458f84b667958308bed36838a599e221475e0f75a25003"
+  ],
+  "a_capacity_refusal_is_not_reported_as_a_protected_target": [
+   "orchestrator/src/ipc.rs:8a7dfc77d4d8c7aab96a765daed1f0b03d2bc4b44758dd8a9cd23967fa050e39"
+  ],
+  "a_capacity_refusal_preserves_retraction_intent_for_retry": [
+   "orchestrator/src/block_table.rs:7d272e86af7d3071c85c89f75f3cf292a66559835f3143b2ab415a0ac9786f74"
+  ],
+  "a_claim_its_issuer_took_back_holds_no_share_here": [
+   "orchestrator/src/block_table.rs:17846b15a6ff25d4c9043777fe7441bb6a8586907863a92905b68969c2dd8e09"
+  ],
+  "a_clients_vector_cannot_choose_the_shown_tier_or_ip": [
+   "orchestrator/src/bin/monitor.rs:0ea32a12276c390c34b36207823d61e45c11c0198010edf85da851ac1da64e35"
+  ],
+  "a_clock_set_back_while_a_claim_is_held_costs_one_snapshot": [
+   "orchestrator/src/block_table.rs:ad407902232150f808c89bce7d91a74f44b7640aa61f0581d48b9086813259e9"
+  ],
+  "a_clock_that_starts_at_1970_gives_no_strike_or_event_back_its_spent_hours": [
+   "orchestrator/src/block_table.rs:10e903a473f9a681a678423baed920116648516ba55557caca0e864975ce24a1"
+  ],
+  "a_closed_owner_refuses_late_child_registration": [
+   "orchestrator/src/shutdown.rs:84e81edb505c5ba52d22bfa39e2127510728ff1955bdc37d469b9ccb5a3abb4e"
+  ],
+  "a_command_applied_without_a_reply_has_an_unknown_outcome": [
+   "orchestrator/src/bin/interdict-ctl.rs:2922814c98837cdbd4f2c32d65c293d96473824934892420c2cf72a65561bb7f"
+  ],
+  "a_cursor_is_replaced_not_rewritten_in_place_whatever_its_name": [
+   "orchestrator/src/bin/interdict-suricata.rs:a7f88a5b4afc1f1bdbf3ccb625d8a9ef8cabca8f7ca3d5365bfbbd56641cf83a"
+  ],
+  "a_damaged_cursor_rereads_the_log_instead_of_skipping_it": [
+   "orchestrator/src/bin/interdict-suricata.rs:3832e164db07661ae855fe0de5cc06ba0ca17cc78969ab2689b93e021b153897"
+  ],
+  "a_defense_reports_the_operators_base_flags": [
+   "orchestrator/src/defense.rs:58e3ad662d34425646b4d9da245b638faba604ca21b793d34c3fef57f381bf91"
+  ],
+  "a_detection_after_a_same_instant_retraction_is_enforced": [
+   "orchestrator/src/block_table.rs:f9fbb40b49bd33c807a429996c2d4796f17a24fb2e2e9091168dfe2bea073f13"
+  ],
+  "a_detection_racing_a_protection_change_is_refused": [
+   "orchestrator/src/main.rs:329150878411d2d0486faa4d30606abe634e620955661c8033d004423d493603"
+  ],
+  "a_detection_refused_at_capacity_leaves_no_event_and_no_strike": [
+   "orchestrator/src/block_table.rs:347515a62a6e7b50fe3dca18ea287ec0173b9235791e2b33f965bff0306a8da9"
+  ],
+  "a_detector_block_is_not_reported_as_a_trap_tier": [
+   "orchestrator/src/main.rs:c14e0b75dd324d1a53d98f242a79d91115c0c574369e914aad8f9d26dd42a500"
+  ],
+  "a_drop_reason_has_a_metric_label_exactly_when_the_xdp_program_drops_with_it": [
+   "common/src/lib.rs:92d557b0913fbcd6c08af0437d238d48f0c80a0f32b855f7d5a0eefb58b88569"
+  ],
+  "a_dropping_reason_that_ran_out_does_not_make_the_next_one_drop": [
+   "orchestrator/src/block_table.rs:7cfce1c047840a14128d0e11dc2d281c77194257b2f7575ff7ea7771d4d97aa1"
+  ],
+  "a_failed_loss_notice_retains_its_count_until_recovery": [
+   "orchestrator/src/main.rs:cd605d372be3f5876e885be80612d7a761f90188b1c2c6190aa8458aafde654f"
+  ],
+  "a_failed_restore_keeps_the_node_degraded_until_the_loss_is_accepted": [
+   "orchestrator/src/state_store.rs:9f1f65dbe91263ff77d33934d7d3efb51e7c59955573b4c6ed8c1038ac307396"
+  ],
+  "a_failed_stats_read_keeps_the_last_counters_and_is_counted": [
+   "orchestrator/src/metrics.rs:0846dd5b98b86c1eddb66e8aa6824c23f80d0726f0d2a1915190a003b2758829"
+  ],
+  "a_file_over_the_writer_byte_budget_is_refused_without_reading_or_replacing_it": [
+   "orchestrator/src/state_store.rs:c14b437c8035fea4f1e6d8fa7384c0b2194daa6a5b5776f9bfcc665c9fd563d9"
+  ],
+  "a_flush_of_many_own_claims_is_retracted_in_frames_a_peer_accepts": [
+   "orchestrator/src/control_exec.rs:a2e7caec0d74bfdd687830b5b078afd4002d43a2dfd9712bda39960d027f18f5"
+  ],
+  "a_flush_records_real_queue_overflow_without_a_following_record": [
+   "orchestrator/src/main.rs:2d9f1b92f93dfed5eecfb8a9cd1ceed455779627b81d06e9b1ff1158dcdb4d32"
+  ],
+  "a_frame_at_the_edge_of_the_skew_window_is_not_accepted_twice": [
+   "orchestrator/src/p2p.rs:3624b06fe7c1f4631834ef9671d1d38c2ace954f27151d96e5d24ba6a926eb48"
+  ],
+  "a_frame_fresh_at_the_edge_of_the_window_is_still_remembered": [
+   "common/src/replay.rs:dbf56bc2931e8ddc7b15ee4bafa06c2dfbf72438da78bbee0eb563e5bd2996b4"
+  ],
+  "a_frame_splits_into_its_header_payload_and_signature": [
+   "common/src/wire.rs:3a398cd3b2a5324f53b335af8ca49d6efc8cfdfc0e5a125250623ae7fc607b55"
+  ],
+  "a_full_ipv6_owned_profile_fits_the_rib_budget": [
+   "orchestrator/src/flowspec.rs:c59804c7b2d9988727f8720fa8336a27d114f2f83e3612a8416d2114a8c3b085"
+  ],
+  "a_full_queue_drops_the_oldest_and_counts_it": [
+   "orchestrator/src/delivery.rs:4f7ea92ae11254b3ef064bb847a15b745f9f67a0c0b934fa78c8dc0a072a5d12"
+  ],
+  "a_full_restore_merges_into_what_it_holds_and_drops_only_new_entries": [
+   "orchestrator/src/block_table.rs:3a64ed4c4ce2658235eb39190b30f11c532b9d47093b9fe8ed0b4995f3f6f190"
+  ],
+  "a_full_retractor_set_preserves_support_until_its_owner_fits": [
+   "orchestrator/src/block_table.rs:936d84a64508cb854413e95dc8e8b1dde6fb42c4f18a38393a46f96aeea0a568"
+  ],
+  "a_gap_alone_prevents_a_successful_cli_result": [
+   "orchestrator/src/replay.rs:38b19b37eb108d04883abf0ea9a92663d900c850b6763cbcf3ed45ba51dac989"
+  ],
+  "a_handshake_relayed_by_another_peer_does_not_take_over_its_delivery": [
+   "orchestrator/src/p2p.rs:9a319ee149a073111ea8481350662486480a661d533572b0b1ce6cecc653aafd"
+  ],
+  "a_handshake_without_features_still_parses": [
+   "orchestrator/src/p2p.rs:f57f7f6c8458c39a9d9f0d1b21b2c1b28b3d46ab22cfb1e03ddbb486af0b837f"
+  ],
+  "a_head_for_zero_records_of_a_pruned_log_is_not_confirmed": [
+   "common/src/audit_log.rs:1e0adee46d439e9594f3b72f66cbf9dc5f3932157a563e154cf483eac17f795a"
+  ],
+  "a_kept_operator_ban_is_not_answered_as_a_refusal": [
+   "orchestrator/src/control_exec.rs:97f377a89d95d1a200bce09d00b6a756990f66a58816fe853d05c7f7e7871fb1"
+  ],
+  "a_kernel_drop_is_not_reported_as_a_trap_tier": [
+   "orchestrator/src/kernel_events.rs:b08f11871b662281f9e5ff4c0d110fbecb2c9cfb828a994c3db5ec952322446b"
+  ],
+  "a_lease_is_capped_by_its_first_record_and_kept_for_the_grace": [
+   "common/src/lease.rs:275cda8758802feca8e25d8805083f841b0a6792426bf1c06fc4fb7715e65826"
+  ],
+  "a_lift_is_not_undone_by_a_step_back_within_forget_grace": [
+   "orchestrator/src/block_table.rs:490b5bd91b9d61e64c8b2948ecd3295cdd447a55edeb6718623b7ab8e3aa0e7e"
+  ],
+  "a_lifted_retraction_is_on_disk_before_it_is_answered": [
+   "orchestrator/src/ipc.rs:995fc943f94909ba0103bedf641089ef48df97f383ecdd50e401ea61405c2b4c"
+  ],
+  "a_line_sent_before_the_request_does_not_retire_it": [
+   "orchestrator/src/delivery.rs:e43be58d312e5219d9055c8ea86e71664b0befe357d2470a097bba97c44d9b53"
+  ],
+  "a_list_reply_reports_its_total_and_refuses_malformed_targets": [
+   "orchestrator/src/bin/interdict-ctl.rs:1256ea70915cebc8f3a16f37474ddfe39f93f2ec360d2563e6f2353935e85658"
+  ],
+  "a_live_heartbeat_cannot_make_failed_ban_readback_fresh": [
+   "orchestrator/src/bin/interdict-ctl.rs:9d69d1bb1f486e3d919ba051f1a920290d123537f0126acf5ac84a3763c1a05c"
+  ],
+  "a_malformed_header_flood_above_the_threshold_is_an_attack_in_every_mode": [
+   "orchestrator/src/defense.rs:90f43feaa20be173130ba9ac25c95cb277c956572b350c631befd5e330ce2d9a"
+  ],
+  "a_mapped_and_a_plain_address_of_one_host_share_a_cooldown": [
+   "orchestrator/src/bin/interdict-suricata.rs:1ff1949f999d4c1d34249573034682d32bee0890e5953af194629de10bdfdc4f"
+  ],
+  "a_matching_diagnostic_cannot_redirect_a_signal_to_its_destination": [
+   "orchestrator/src/signal.rs:f54113d985b6c4ab679a1791b791c04f4faa42e0e45bccba3d1e1c4833f87a59"
+  ],
+  "a_node_that_comes_up_within_the_budget_still_gets_the_report": [
+   "orchestrator/src/bin/interdict-fastnetmon-notify.rs:cfd0fc1736e30df388fe54ba42c1b3ccbf2f9e37e0e1cda74a20a0768c08c708"
+  ],
+  "a_node_that_never_answers_makes_the_hook_fail_within_its_budget_without_claiming_delivery": [
+   "orchestrator/src/bin/interdict-fastnetmon-notify.rs:b9a8b46f57a37998a1a9bcf70ebbebe91c45e4c366fda94a243d0f4daf4eae9f"
+  ],
+  "a_node_that_records_the_report_makes_the_hook_report_delivery_and_exit_zero": [
+   "orchestrator/src/bin/interdict-fastnetmon-notify.rs:4e4f0eac008e5fae3b3cf5c54683130efa2e806a3dc6ae68e82cfd78a8260e42"
+  ],
+  "a_non_canonical_statement_file_fails_the_check": [
+   "orchestrator/src/audit_anchor.rs:442b688b2e9345313a863493775fc537955b77c128d7c78867a12e83381a0b0c"
+  ],
+  "a_not_yet_durable_confirmation_keeps_its_warning": [
+   "orchestrator/src/bin/interdict-ctl.rs:39b637f2dc98592784da73b6df413034488bc872f4db9946af6c1d001def6dd7"
+  ],
+  "a_one_slot_peer_cannot_deny_this_nodes_own_detections_by_volume": [
+   "orchestrator/src/block_table.rs:59e8851de405d43a8435fcc9e2d6a8b38e8fe88bbf129fbb248ba0c5beb7384f"
+  ],
+  "a_partially_reproduced_audit_is_not_a_successful_cli_result": [
+   "orchestrator/src/replay.rs:8c346fdfc0f29e1f8fa9f5f6ae324318ac1acfa5087facb8c206f408fe953985"
+  ],
+  "a_peer_beyond_its_known_claims_share_is_refused_alone": [
+   "orchestrator/src/block_table.rs:f1ab0679da64321dc6494537a45d2398207d9141e943d8587de3184e5410bb81"
+  ],
+  "a_peer_claim_its_issuer_took_back_gets_no_second_lease_after_a_restart": [
+   "orchestrator/src/block_table.rs:158f7e09e6453c1f0a3dda4e111dcd2ef51e1bef0250953876af0a2e45d6e0e2"
+  ],
+  "a_peer_claim_racing_a_protection_change_is_not_enforced": [
+   "orchestrator/src/mesh_dispatch.rs:3a105e21a2029efe3cd18358c1efd9a7bfae73936532872a098eaab5797c4a05"
+  ],
+  "a_peer_reason_cannot_frame_extra_operator_telemetry_lines": [
+   "orchestrator/src/mesh_dispatch.rs:4b736d409903e659382e63f56a306755fb3451c1da27fbfc66c5d0a9595306ef"
+  ],
+  "a_peer_whose_clock_is_behind_is_fenced_off_only_just_after_the_start": [
+   "orchestrator/src/p2p.rs:daaa0b034652153c11eb1421ddc27c26ba7f6eaa9a7e9aa86bff8e4607bf5239"
+  ],
+  "a_peers_audit_head_is_witnessed_once_per_interval": [
+   "orchestrator/src/mesh_dispatch.rs:201d11104242b6a3ac134859854c8c7c563dce058a04b015a67f8d92bbbf1d3e"
+  ],
+  "a_peers_share_frees_exactly_as_its_claims_end": [
+   "orchestrator/src/block_table.rs:dce9e637edb5f3efcbb29f1d57231ecfdebc472673d36df8a1d0d7190eeea56e"
+  ],
+  "a_peers_witness_confirms_the_log_and_exposes_a_recomputed_rewrite": [
+   "orchestrator/src/audit_witness.rs:14ab215b7f2920f951ccdfadb24f94741a13736dd861d5d9d6809c872d143039"
+  ],
+  "a_permanent_redetection_after_a_same_instant_retraction_is_enforced": [
+   "orchestrator/src/block_table.rs:8c2fda9aace6a631c18c1a07a5935aa79c2a24ed393eb13f0af69e53293376ce"
+  ],
+  "a_plain_lift_needs_no_free_claim_slot": [
+   "orchestrator/src/block_table.rs:2c23272c5b5929a5b2f447f2ac7e6b97e59e9d86e572980ba2a08ac1270652d0"
+  ],
+  "a_read_error_preserves_completed_alerts_and_unfinished_bytes": [
+   "orchestrator/src/bin/interdict-suricata.rs:8784072b0de13fb3d19c0cfe57e7360be1cebd59fa392e25ff3f6c38e421d990"
+  ],
+  "a_real_source_ttl_survives_reason_decoys": [
+   "orchestrator/src/replay.rs:0fe2103b32974bbc7901f729041b79b868882a1e999b408a4ad8c9b37f8abcd7"
+  ],
+  "a_reason_that_ran_out_holds_nothing_before_the_tick_either": [
+   "orchestrator/src/block_table.rs:19c6ba37e7a2af5563bd7e922abde389af710260372b0b2fb157c547fb380b8c"
+  ],
+  "a_reason_that_ran_out_takes_no_slot_from_a_live_one": [
+   "orchestrator/src/replay.rs:3e2c56b3c50133c3331f9b8bd34c0acc05f1b02f7fd3e05f024e285becd5d9ef"
+  ],
+  "a_recorded_unban_of_a_peers_block_is_replayed": [
+   "orchestrator/src/replay.rs:1dafef4220f7e19093ba80cdbd9eda9a7969953f21abd51bd8d542c18683fd24"
+  ],
+  "a_refused_share_reload_answers_error_and_keeps_trust_then_can_be_retried": [
+   "orchestrator/src/control_exec.rs:939a1f35e3182d43f28e57415b9060b1034b1e4d5901ed13a023cf0d12bf45c8"
+  ],
+  "a_reload_at_the_held_known_claims_bound_applies_and_ignores_own_claims": [
+   "orchestrator/src/block_table.rs:618edcf63304a6d2c0b7936c7be5763f8e8b58b9ee060de7d978fc05e8581640"
+  ],
+  "a_reload_below_held_known_claims_keeps_the_previous_envelopes": [
+   "orchestrator/src/block_table.rs:4b69d3e4aec42dd393d4e0886b27adbc1063d7cc134b9a6a5a5af81c63567a2a"
+  ],
+  "a_reload_stops_broadcasts_to_a_revoked_or_moved_node_at_once": [
+   "orchestrator/src/control_exec.rs:9f5926a4dab0f34a6da1e36de923a7e84fb20362695d094ba356b1f8906b6ffd"
+  ],
+  "a_reload_that_moves_a_node_closes_its_connection": [
+   "orchestrator/src/p2p.rs:2433cc36abcc50c340c71474ebe2b9cd72c3f45c9cea6b247ab557f535d7552e"
+  ],
+  "a_remaining_reason_with_the_same_end_keeps_the_block_unchanged": [
+   "orchestrator/src/block_table.rs:96081fceff9e422d8a514edb8d1091dfba498d340dbf0d6ba206a7aadd46069a"
+  ],
+  "a_repeated_key_inside_a_path_is_rejected_and_authorizes_no_withdrawal": [
+   "orchestrator/src/flowspec.rs:0222f5e1dcfc67cfb3d9be0679c9dfee3c450c05aada804eb342f5a24e15a382"
+  ],
+  "a_repeated_rib_key_cannot_hide_a_foreign_path_from_the_round": [
+   "orchestrator/src/flowspec.rs:13da8c41831739679d6dcce14de29d231b2f74fc446af403109e48b42587cb4c"
+  ],
+  "a_report_the_node_rejects_is_not_called_delivered": [
+   "orchestrator/src/bin/interdict-fastnetmon-notify.rs:d6fb7febb1f077ebc2d3ddd89f5d51488990316e31bc3c745363225647a55cd6"
+  ],
+  "a_restart_at_any_moment_changes_no_later_answer": [
+   "orchestrator/src/block_table.rs:61e9f356e76d429ef68fadae19c3f82a0e8f3dd0c8d850a5eff98b1b9c26cfb5"
+  ],
+  "a_restart_keeps_the_count_of_repeated_blocks_for_its_24_hours": [
+   "orchestrator/src/block_table.rs:a487ce97f6503ed4bb76a97dd64985285302756ea55cb70ec964ea6399429b8b"
+  ],
+  "a_restart_keeps_which_target_is_forgotten_next": [
+   "orchestrator/src/block_table.rs:cc7e23eeebda08d2634a04f67ec107b45fabd38985530657f9376c11465c0a53"
+  ],
+  "a_restart_with_an_early_clock_changes_no_later_answer": [
+   "orchestrator/src/block_table.rs:ac5672e3f40d824cd724a0b5d1fe2939bbb101c3ed858cd734c1d56c5a568485"
+  ],
+  "a_restarted_node_refuses_envelopes_stamped_before_its_start": [
+   "orchestrator/src/p2p.rs:f91a213969d0b20275c8079072ab71b60a9a7eb8efb2d5c422d82db799b34af0"
+  ],
+  "a_restore_keeps_every_bounded_table_within_its_runtime_bound": [
+   "orchestrator/src/block_table.rs:1543af7147136e1bdad4f15ab735a19a659c16bbcaf230d5f99147899bf7b859"
+  ],
+  "a_retraction_answers_lifted_only_when_nothing_else_blocks_the_target": [
+   "orchestrator/src/ipc.rs:1a4b71f4c7112f61761ee7bbe5db6163ac49b25202c365cd29209355e3e70bdc"
+  ],
+  "a_retraction_at_the_claims_exact_end_finds_nothing_standing": [
+   "orchestrator/src/block_table.rs:ba1814761c006c48a7fee5244c5fd8db95f475b58ad4e77755235af08e7f8b62"
+  ],
+  "a_retraction_capacity_refusal_is_a_final_refusal_not_a_recorded_effect": [
+   "orchestrator/src/delivery.rs:a534171c3bc058991fca76be023aa626f8acf6dc733f5c36d0f45fb19b023968"
+  ],
+  "a_retraction_capacity_refusal_is_not_an_ipc_success": [
+   "orchestrator/src/main.rs:046251dd7210e6bb505b9b47fbf31185f5c52e6fde6b80c2d244aa800023bf50"
+  ],
+  "a_retraction_is_packed_into_full_frames_within_the_budget": [
+   "orchestrator/src/mesh_sync.rs:fe4b4ceeff92b165770cbdb7b280f104f3c31875f378a384f138c4679d40a889"
+  ],
+  "a_retraction_while_the_target_is_protected_takes_its_claim_back_mesh_wide": [
+   "orchestrator/src/block_table.rs:6c904d0b310556a3fd6086c36a81b50fb03a7c4200c583b723af1b562a83d70d"
+  ],
+  "a_save_replaces_the_state_file_atomically_whatever_its_name": [
+   "orchestrator/src/state_store.rs:32cb1c9f935ccd4be6c425fdb98c01b32c8ee5ce2c0cc42b8daf8a76ea8504e3"
+  ],
+  "a_scan_keeps_the_open_file_identity_and_initial_complete_prefix": [
+   "common/src/audit_log.rs:cb8bbf90a951dde535620cb0bbfe731af9eb7c11361e48efdb9811d5abbac965"
+  ],
+  "a_sealed_segment_cannot_grow_while_consumers_scan_it": [
+   "common/src/audit_log.rs:42eb57ace54d762d0ca26586b64923832f72ce447c2fc48444d9845a0e94d6d3"
+  ],
+  "a_settled_digest_differs_for_no_clock_and_no_delay_the_mesh_admits": [
+   "orchestrator/src/block_table.rs:5dbb9a52046154d61d3bc8b4066bdc68773f4ed059a39828927499b761359cc7"
+  ],
+  "a_settled_digest_shows_a_lost_claim_and_a_lost_retraction_until_they_nearly_end": [
+   "orchestrator/src/block_table.rs:ed5205e987c8de99b20ddd14f3c4ea9018a5acc2d59a2ee297468b15f129ef85"
+  ],
+  "a_shortened_block_stays_blocked_until_the_remaining_reason_ends": [
+   "orchestrator/src/block_table.rs:fe921025f89cde36f403c4a4bb92336b4efd1bea55b9c6aba3220bfe939782a0"
+  ],
+  "a_shortening_capacity_refusal_keeps_both_event_supports": [
+   "orchestrator/src/block_table.rs:f8cc980605fefe1ee4b1679ff7024ae41fdd867f15262ef40b066ce39d3e82ab"
+  ],
+  "a_signature_is_verified_without_holding_the_replay_lock": [
+   "orchestrator/src/p2p.rs:a1c9d4c18127ca1dab91fb749ece0ecb8100f4b1d94e33c72bd1ce6351995f98"
+  ],
+  "a_statement_file_named_for_another_statement_fails_the_check": [
+   "orchestrator/src/audit_anchor.rs:9b5c64a37a223f687c1bf044212355df77830ed09a3417625637ac7d45c5050c"
+  ],
+  "a_statement_is_one_exact_line_and_parses_back": [
+   "orchestrator/src/audit_anchor.rs:7cc25c52fc2903776b089f642d8183052a1f8e13c5585ee8e15826dbf8da3375"
+  ],
+  "a_statement_is_written_once_and_never_rewritten": [
+   "orchestrator/src/audit_anchor.rs:ebee8e9e863cea91243e64a5186534925dc01a7318ed092814d9b9db7e4c8df9"
+  ],
+  "a_storm_threshold_outside_zero_to_one_is_refused": [
+   "orchestrator/src/cluster_state.rs:73e1c0bbeea362878f39754ed13ec8460289150936a1ace7072f8e708a3298e6"
+  ],
+  "a_storm_threshold_outside_zero_to_one_is_refused_at_startup": [
+   "orchestrator/src/main.rs:986b539589a9e53edc0bf3a79bd9ddca80f3259cc9692babe46b218477b06992"
+  ],
+  "a_superseded_or_lifted_own_claim_leaves_the_table_and_the_state_file": [
+   "orchestrator/src/block_table.rs:f898907b2c63ff78625f10d19c524e794633d22ed7932a775c844a6aa1cb7074"
+  ],
+  "a_surplus_answer_does_not_settle_the_next_signal": [
+   "orchestrator/src/delivery.rs:4bb6dcbfb034cd13b085089af40d0eb2ded2149a853e6a33476fea39672ad772"
+  ],
+  "a_timed_out_call_is_killed": [
+   "orchestrator/src/flowspec.rs:d135e45306bf5162c1c9785b3bbcae41740cc8d890ebbec24ad47fbf84cce709"
+  ],
+  "a_timed_out_cleanup_worker_is_cancelled_and_joined": [
+   "orchestrator/src/shutdown.rs:6d5256bc2838170be9f6297e41eef63c66c142a621647aca685903e04a6a0e8d"
+  ],
+  "a_torn_or_non_text_tail_never_certifies_a_complete_replay": [
+   "orchestrator/src/replay.rs:a9567e10a9bdb51339eff50910223997bb7e87b0e1c5b8bb0a122a5efc16f2f4"
+  ],
+  "a_trickling_client_cannot_hold_a_trap_slot_past_the_session_deadline": [
+   "orchestrator/src/bin/trident_trap.rs:070303e69f46ca90efde8f0547eb249586a388e285ed6328bdd89a10d5353fb4"
+  ],
+  "a_used_lease_is_not_renewed_by_a_step_back_within_forget_grace_and_a_resend": [
+   "orchestrator/src/block_table.rs:635829340ba58c4269d158ad7536f428a82966fa4df99bcaba0f01f6908a5612"
+  ],
+  "a_vector_cannot_choose_the_operator_tier_or_supply_header_fields": [
+   "orchestrator/src/bin/interdict-ctl.rs:5ddf34903d1aeba56d6dde1ed0315b7b12aa4b962da7f388f03e47147c0944e1"
+  ],
+  "a_wait_for_the_table_does_not_shorten_a_peer_claims_lease": [
+   "orchestrator/src/mesh_dispatch.rs:983e42c783bde8539c2aec6f215652685d0c39961c7e1e36c4eb712333f104d6"
+  ],
+  "a_waiting_detection_records_a_time_not_before_the_table_moved_on": [
+   "orchestrator/src/main.rs:3b575ebf169a4d0b73c19483ac782279b3fab7109ff53002f1382bf08c6e245d"
+  ],
+  "a_wanted_block_not_yet_written_still_blocks": [
+   "orchestrator/src/block_table.rs:5071997633ef627d46b3416f4e20025efdd4c4a8da1cb32ff11c82d9d18b09a9"
+  ],
+  "a_witnessed_head_exposes_a_recomputed_rewrite_that_the_chain_alone_accepts": [
+   "common/src/audit_log.rs:d3ac2b7bdcc61c278d5ed513eb4967e62724fd02a8d32f28a7ad6795d86ffe92"
+  ],
+  "a_written_command_timeout_is_unknown_and_has_a_fixed_deadline": [
+   "orchestrator/src/bin/interdict-ctl.rs:42a8ca5874840b2b511124563b816efd53098d3cd25d895e58cd3f50a228453d"
+  ],
+  "a_wrong_retraction_outcome_remains_a_mismatch": [
+   "orchestrator/src/replay.rs:c2d90a4b58f269f0af7e36dba4851c8ef0b64968f8cd98a42e17995aaa4b1d2b"
+  ],
+  "a_zero_sequence_segment_cannot_replace_the_genesis_chain": [
+   "common/src/audit_log.rs:9347cb4c715cb4907303e250487b6dd046f2342bc24a80646ae9236f7a809066"
+  ],
+  "alert_ids_keep_increasing_past_the_alert_cap": [
+   "orchestrator/src/bin/interdict-ctl.rs:c77f626a414eb4cb3dbc3dfa94214a3f9c2a6ec8323f7c1d1618b94e576ec264"
+  ],
+  "an_accepted_envelope_is_refused_again_after_a_purge_and_a_step_back": [
+   "orchestrator/src/p2p.rs:c14a778a262fb0036fedf59e386736d68786c2236ee655295fddddb6e347cb97"
+  ],
+  "an_adapter_cannot_be_counted_under_a_source_of_this_node": [
+   "orchestrator/src/ipc.rs:3d248d5536051e8791cf547a257c9165780ca1b90db50850bec4381d0ce13687"
+  ],
+  "an_authenticated_connection_survives_a_replayed_frame": [
+   "orchestrator/src/p2p.rs:621581789642b138adeb1066b36bb5ab2b76a10ed6ad87792a5f722c1dff1358"
+  ],
+  "an_early_clock_at_a_restart_gives_no_strike_or_event_back_its_spent_hours": [
+   "orchestrator/src/block_table.rs:0745321a4efbbf2e5e6994ed6b0de915176d8e2af5c6923d0f0bf2adae48356d"
+  ],
+  "an_envelope_stamped_after_a_restart_passes_the_fence_even_if_seen_before": [
+   "orchestrator/src/p2p.rs:c96fd2cf9c40a3109ddafb9ed68450de10f90279bd9384bf975e6b975d18cd21"
+  ],
+  "an_event_still_held_needs_no_new_retraction_storage": [
+   "orchestrator/src/block_table.rs:7fcd561990c3378bd4adbba2a5167480ae1e2a2eb35a9e59ca830cf99a1861cd"
+  ],
+  "an_existing_record_can_accept_its_owner_at_the_global_capacity": [
+   "orchestrator/src/block_table.rs:e4b80554c5774423d62fad2e083f1a421e4df1ffca058b1a2969cbb1e1b00ede"
+  ],
+  "an_explicit_large_peer_share_can_exhaust_the_shared_peer_budget": [
+   "orchestrator/src/block_table.rs:bd652fa02b012a09855fccbd779b2742b8d14fa5b90935e2e23900956cf09193"
+  ],
+  "an_honest_log_replays_without_a_mismatch": [
+   "orchestrator/src/replay.rs:e9eec233a995e04264efd9ed3550f26df141a425eb74a708c8a21347e188ec88"
+  ],
+  "an_overflowing_call_is_reaped_before_return_and_a_later_call_works": [
+   "orchestrator/src/flowspec.rs:4717207b7c22107e6a5166a92ca3c1b652e7aff6e7d4e490b0c66d4a2aea63b7"
+  ],
+  "an_overlong_line_gets_one_error_and_runs_no_command": [
+   "orchestrator/src/control.rs:6cad46286443b6c5af7a422c878d0a07bd481618b751d817c29cb665182ec282"
+  ],
+  "an_overlong_saved_reason_is_refused_and_the_original_bytes_are_kept": [
+   "orchestrator/src/state_store.rs:63e8dde050b32f711a2dfb8b32d39cfebd79a0993044eb0f8a995b9ded9601cb"
+  ],
+  "an_oversized_valid_empty_rib_is_unavailable_not_observed_absence": [
+   "orchestrator/src/flowspec.rs:560869326fa919292b0d8c5ba15c306b63b87686dbc5c5ba3dad0488b3bf0403"
+  ],
+  "an_unauthenticated_connection_cannot_buy_more_than_one_verification": [
+   "orchestrator/src/p2p.rs:4602b5117fb75e2a5b3775a8c2dde4a7a386bbf1004a47a9ec08b33c9291b568"
+  ],
+  "an_uncapped_peer_claim_is_not_revived_past_the_cap_by_a_small_step_back": [
+   "orchestrator/src/block_table.rs:4467be38199fa08c66ab59efabd48933e9cb3d9bc3180592b191d720bc6e21de"
+  ],
+  "an_unreadable_state_file_is_kept_aside_and_survives_the_next_save": [
+   "orchestrator/src/state_store.rs:6fd98e7527587ee178d8914c940898581ac9949e14c7eba931c53cdf9e4d69f9"
+  ],
+  "an_unterminated_ack_does_not_retire_the_signal": [
+   "orchestrator/src/delivery.rs:d28eaf9036333924f39c712a354951ef98ca4ade0f37be1479ffdfee72e239f7"
+  ],
+  "an_unverified_capacity_refusal_fences_dependent_replay_until_a_fresh_start": [
+   "orchestrator/src/replay.rs:850f506dd37fed9ef0c0ef2bae2a47062d9e1af06ae3643ada4d51b43e2dd6ab"
+  ],
+  "attack_drop_reasons_above_the_threshold_count": [
+   "orchestrator/src/defense.rs:f98f8ffde858e343dca9419447dd063e1d2246a15ef78344a2f9cec730624beb"
+  ],
+  "attacker_bytes_reach_trap_telemetry_only_as_terminal_vector_text": [
+   "orchestrator/src/bin/trident_trap.rs:61f4f57bd3aa4bb0f9dfdf46eb9b4739479b244d129c00a79c26ec2c68216fca"
+  ],
+  "ban_readback_age_is_independent_of_heartbeat_and_wall_time": [
+   "orchestrator/src/bin/interdict-ctl.rs:2d91e6a52ef215d79f1cd4603713e9f30aaf75ff3fe8c4a0e1d58aba11c710c6"
+  ],
+  "both_command_pipes_can_fill_their_exact_budgets_without_deadlock": [
+   "orchestrator/src/flowspec.rs:3620149a1c488eeee386578a8200151aba5fccaa4724c0798608c257dc21a4d7"
+  ],
+  "chain_consumers_validate_the_next_segment_before_offering_it": [
+   "common/src/audit_log.rs:c2204bbcdbbac1e325fd44c4a32e7aee4c720f6d93957fc59dd65db129b85c3f"
+  ],
+  "child_handlers_are_joined_with_their_listener": [
+   "orchestrator/src/shutdown.rs:a801c8a1b1aeabceb9111e67d2a97a0928ffdafa521894c7a56939e203cbc844"
+  ],
+  "cli_forwarding_age_accepts_zero_and_normal_intervals_but_rejects_bad_numbers": [
+   "orchestrator/src/bin/interdict-suricata.rs:c006245e469d3334c384ef40382174a23b20d1984edb0c9ae67239cdbe1acfc2"
+  ],
+  "cli_pacing_accepts_positive_u32_bounds_and_zero_poll_interval": [
+   "orchestrator/src/bin/interdict-crowdsec.rs:e28da64ccfb4a4ea97e9451f64521aac70d46b847e4d9e1a57632a08e7f218e8"
+  ],
+  "cli_rejects_unrepresentable_forwarding_age_before_startup": [
+   "orchestrator/src/bin/interdict-suricata.rs:68bb47973a7e0de8bb00215935146ad211461ae1df83ceb8d8fbd277cba0c589"
+  ],
+  "cli_rejects_zero_ipc_pacing_before_startup": [
+   "orchestrator/src/bin/interdict-crowdsec.rs:7012fb4a8e2fb242b47b8761aefd723670e0b34d9e04a0d75d0eb9fd52aeb0f6"
+  ],
+  "cli_totals_and_omission_markers_agree_with_the_complete_input": [
+   "orchestrator/src/replay.rs:953c2f04d14f4fe286923a4c8c7ce2f1444b031b698c068bd07bfb5e7a8c30de"
+  ],
+  "client_logs_cannot_supply_replay_authority": [
+   "orchestrator/src/main.rs:0380caecb5260a1ded9a8b11889e9d1511bbeb1e5bae2f2210b246c7cfb9f30f"
+  ],
+  "concurrent_reloads_leave_table_and_registry_on_one_trust_store": [
+   "orchestrator/src/control_exec.rs:52c612d973f7881bf82455e7379a4334190e5aa53be2e83cf13a411adabcd032"
+  ],
+  "control_outcomes_require_an_exact_bounded_complete_reply": [
+   "orchestrator/src/bin/interdict-ctl.rs:20f03166d3fc8ec9092e91ed44abba1e8c52af60917b6937c9e651925638faed"
+  ],
+  "detected_truncation_fences_offsets_from_previous_contents": [
+   "orchestrator/src/bin/interdict-suricata.rs:fb7c95d5ab958de2d04a37a4b47ec46fc5af92b1ff05d92fffa5767d68456de2"
+  ],
+  "disconnected_final_sync_records_real_queue_overflow": [
+   "orchestrator/src/main.rs:04e01e8b9bf089cb6bd6d88fe18a6d47139274b2f6fc06dc4c763436326a91c8"
+  ],
+  "drop_untrusted_unregisters_and_names_revoked_and_moved_nodes": [
+   "orchestrator/src/p2p.rs:4566892796d7957856670e14c2cb3fc58f4443e4265c1b7d1b73ce799d77601c"
+  ],
+  "drops_just_below_the_threshold_are_not_an_attack": [
+   "orchestrator/src/defense.rs:fb94f34ff39dca20d7bd250e796f663f6265bb6bff0a8fe75bd9fb9a7d647a20"
+  ],
+  "drops_only_storm_mode_adds_above_the_threshold_are_not_an_attack": [
+   "orchestrator/src/defense.rs:ceb4688538ddae60567b07b9247d80d4620db36a87c17d98026fc5802870c263"
+  ],
+  "each_issuer_counts_apart_and_the_label_set_is_bounded": [
+   "orchestrator/src/detections.rs:33868a8ff31cef15b4e44f5c3f609bd31603a8f3403b92f0fbd50fdcbcc52302"
+  ],
+  "each_peer_gets_the_one_digest_it_understands": [
+   "orchestrator/src/main.rs:82ac3e5c14929f63d35d508aca5eeddf94335ff5e75f5629d1e82cfc330e802d"
+  ],
+  "every_gate_refusal_has_one_counted_policy_reason": [
+   "orchestrator/src/bin/interdict-suricata.rs:b28a774a9f9982984247b6981aa5deb3229f834992b9f4204bfd5d1d25c2640e"
+  ],
+  "excessive_command_stderr_is_a_bounded_diagnostic": [
+   "orchestrator/src/flowspec.rs:824cb167c9cb08b21cc40ad792b755022e1ab8511bc7d20da688f1ddcd311aa3"
+  ],
+  "excessive_command_stdout_is_refused_not_an_accepted_write": [
+   "orchestrator/src/flowspec.rs:f141cafbc7b18d11524b28cf81f39ef151ced760312bddfd46428ea258732af8"
+  ],
+  "explicit_audit_gaps_fence_dependent_decisions": [
+   "orchestrator/src/replay.rs:9e21b8e73901907ba354f66e5c36758ecd645275905c6b28ad1623efe7763d65"
+  ],
+  "failed_install_does_not_erase_the_selected_resume_anchor": [
+   "orchestrator/src/bin/interdict-suricata.rs:132578262596dd9ed547861128d21da014ea79e26c05714c9afd45d84b671444"
+  ],
+  "feature_commands_reach_only_peers_that_announced_the_feature": [
+   "orchestrator/src/p2p.rs:53542a4d48c5fa7bee72964ce80dc78d4a2f8ca87f8989f020dc97fb7b56486b"
+  ],
+  "foreign_build_diagnostics_cannot_grow_with_each_run": [
+   "orchestrator/src/replay.rs:c4fa12791981d72f051612bf163ca89b475d682b87c528170bbcda089c1d394c"
+  ],
+  "forwarding_budget_ages_exactly_and_future_timestamps_cannot_enlarge_it": [
+   "orchestrator/src/bin/interdict-suricata.rs:8747ef7b52cfa79049bca1951e59a9040aa46a605c598a4489ff42fea31330ce"
+  ],
+  "forwarding_expiry_is_counted_loss_not_an_ack_and_spends_flush_budget": [
+   "orchestrator/src/delivery.rs:4ada861a6c52d203fd0ec4328b2979ebc061db62f7a186bbfb2d79a45b18cf66"
+  ],
+  "frames_of_other_protocol_versions_are_named": [
+   "orchestrator/src/p2p.rs:7b200032b78569abaee1a5ac380aaf077d428149e390896b6a89b425ccc95bef"
+  ],
+  "free_text_reason_is_not_a_field_namespace": [
+   "orchestrator/src/replay.rs:b303542406cf7c58cbc139e017e38b1848948225d4ec8203c766d5529170f9c6"
+  ],
+  "gate_capacity_refusal_keeps_live_cooldowns_and_releases_only_expired_slots": [
+   "orchestrator/src/bin/interdict-suricata.rs:30aeb7f5952213bf969768b8e406f1ce13ae0b133bfe0a8b1120cd094ffc207a"
+  ],
+  "gate_cooldown_memory_has_a_hard_bound_without_eviction": [
+   "orchestrator/src/bin/interdict-suricata.rs:44ec65ce9c75ae26e61bafccfe5c8d38e991704bdd011f444f9b153c8c0c9dcf"
+  ],
+  "gate_generated_history_preserves_cooldown_and_bounded_unique_memory": [
+   "orchestrator/src/bin/interdict-suricata.rs:d4d8c26afb90d83f7f867340cb45dcebc1b09eb90c71dda632a27da76baf9d93"
+  ],
+  "gate_rate_refusal_does_not_start_cooldown_and_zero_policies_are_defined": [
+   "orchestrator/src/bin/interdict-suricata.rs:7b8cce875156fc3c10ec156d6bb91a7dd92aaef27aa1320e1eff52886484a6b8"
+  ],
+  "gate_refusal_counters_saturate_independently": [
+   "orchestrator/src/bin/interdict-suricata.rs:2ec28ed47a540145d41ec3d8e620dd86cdee5bb1e2eeb116d7f7f94c574cc439"
+  ],
+  "generated_reasons_preserve_fields_and_bytes": [
+   "orchestrator/src/replay.rs:c2af272d65e062db31f7d17cd6ea5d4948ecdfaf9c8d013f8cef048507cd1820"
+  ],
+  "idle_sync_records_real_queue_overflow_without_a_following_record": [
+   "orchestrator/src/main.rs:53827f0bb7a2cfbac925c5ae3f6deb20a333d243da1c243667301d38909cd6a4"
+  ],
+  "invalid_freshness_input_does_not_evict_or_create_a_deadline": [
+   "orchestrator/src/delivery.rs:6e8e8e06473726a71d303f857ce6820ac3f562b7ca832f9c44a4bd71de75402a"
+  ],
+  "invalid_input_cannot_evict_a_queued_signal": [
+   "orchestrator/src/delivery.rs:b139c14df420a01ad5c14aefcc070c6f918f8d49f7410a5601becc624f5fd443"
+  ],
+  "ipc_pacing_interval_does_not_round_below_the_configured_budget": [
+   "orchestrator/src/bin/interdict-crowdsec.rs:932b05d9c80fc3518675cba67c56cb3404ee62a768d33903f777c076f8cac584"
+  ],
+  "ipc_pacing_intervals_are_positive_minimal_integer_budgets": [
+   "orchestrator/src/bin/interdict-crowdsec.rs:b95a1b90e4ea239d7b657ccd54c7262a7fa678504367413dc4a7435b2787c200"
+  ],
+  "late_chain_failure_discards_the_tentative_file_replay": [
+   "orchestrator/src/replay.rs:9e6ab455993211a66f0763bac80ec855e12b5e368c6e19aebbd5b82137ea302c"
+  ],
+  "late_readback_cannot_overwrite_a_new_attempt_or_route": [
+   "orchestrator/src/bin/interdict-ctl.rs:635dd73d6f03e94dd47f24db67b3f1c07efc2e0715875f9265b25f2951ab40a6"
+  ],
+  "lease_records_stay_bounded_by_forgetting_the_first_ended_one": [
+   "orchestrator/src/block_table.rs:fc29fcf3afeea3ff17947c95b85dc7e8f0c32745a596feac112c909a5a670f27"
+  ],
+  "legacy_fixture_labels_keep_their_typed_protection_identity": [
+   "orchestrator/src/protection.rs:68ffbc0d164343120903c5fb84808033838e5664fef0d46f94769b1634b74466"
+  ],
+  "local_decision_is_audited_before_cancellable_mesh_publication": [
+   "orchestrator/src/main.rs:998c0b2b8e0a406fd0d235c862118280bd109da9aa57e1e4ae245c949e98dff2"
+  ],
+  "lost_ack_then_freshness_expiry_does_not_resend_or_undo_the_signal": [
+   "orchestrator/src/delivery.rs:feb164b56d08fd5e087c0956effbaadc6a182f938ae89ba9b7c3f1718e26c8db"
+  ],
+  "lost_answer_keeps_expiry_and_later_retry_sends_its_retraction": [
+   "orchestrator/src/delivery.rs:8461807e50c478a6d8ec29491492c7c87a40a28275b1dd905b67c40ee5d55d48"
+  ],
+  "malformed_telemetry_identity_does_not_invent_node_zero_or_one": [
+   "orchestrator/src/bin/interdict-ctl.rs:067463baf168c2d0716b773850a0d23e2a251cca16fb41c141a58e98749379f1"
+  ],
+  "matching_diagnostic_text_does_not_grant_local_source_authority": [
+   "orchestrator/src/protection.rs:28b1fad961f8c5155d717170fdc68de0a67e9073d50161f0bf99ff06be8bb48a"
+  ],
+  "maximal_writer_records_roundtrip_with_escaped_reasons_and_all_tables": [
+   "orchestrator/src/state_input.rs:40f74b977524d2897d88e0024840656377d60736fe84abcdf74a6ac172927fd4"
+  ],
+  "mesh_floors_roundtrip_within_their_bound_and_refuse_past_it": [
+   "orchestrator/src/state_input.rs:77f2f3fc0e17d53dbbacba9fc992c7fd8b708e37b34885b2457e67c195444fd6"
+  ],
+  "mismatch_examples_are_bounded_without_stopping_replay": [
+   "orchestrator/src/replay.rs:5df5b3aee8acb5911e86d90083ea41ad439b305472ffde013345510cbb4baaf5"
+  ],
+  "normal_lines_still_run_one_command_each": [
+   "orchestrator/src/control.rs:b51c3fa34ba5e6ddfca622e59390fc5d517797a9c159f8d4150958cfd1a6bce2"
+  ],
+  "one_peer_cannot_hold_more_connections_than_the_bounds_assume": [
+   "orchestrator/src/p2p.rs:0cda3ffb15f9d534528e0996d5b53b0b4e765d96934bc4ff7d458c5cf07381be"
+  ],
+  "only_local_and_home_protection_name_the_remote_destination": [
+   "orchestrator/src/protection.rs:a5cdfd314a887df13bb31164933b299957f2101095660677e1080f78e8b8edb8"
+  ],
+  "only_the_canonical_line_is_a_statement": [
+   "orchestrator/src/audit_anchor.rs:4315be5d8898b3cc908c29627c0112e35aaf23bd09584e3a3dd4201953966dda"
+  ],
+  "only_this_nodes_own_source_names_are_relabelled": [
+   "orchestrator/src/detections.rs:faa4dd88d5a249deb364834606b839026ca86397811be2d311066c1e0f77286b"
+  ],
+  "opaque_vectors_survive_the_socket_and_operator_data_api": [
+   "orchestrator/src/bin/interdict-ctl.rs:d5a33d43a13db29184a997d538108e4d95650d5cdcd9ba954bb84ed68df5cd51"
+  ],
+  "operator_lifts_past_the_bound_are_counted": [
+   "orchestrator/src/block_table.rs:17f53f2100140ca7da01bbe5bc672170fc57c82d31a150f18cdc9f9d0938de45"
+  ],
+  "operator_tiers_are_exact_fields_and_unknown_tiers_remain_unknown": [
+   "orchestrator/src/bin/interdict-ctl.rs:48e3384e1198ba74b6e8b966a42c3bbbbb280ca0765492ba0f7716dacc7b0c0e"
+  ],
+  "other_peers_connections_do_not_use_up_a_nodes_slots": [
+   "orchestrator/src/p2p.rs:f55ed6aaa7eef336f6c46169d98ff58a240da1f6f41c1f491eeb9a584a12f863"
+  ],
+  "oversized_audit_records_are_counted_and_marked_before_following_data_or_flush": [
+   "orchestrator/src/main.rs:a6d4a1c07e5f3eea61df7f90d34a16a8268b80ba3e5a74eed93078470d8850d0"
+  ],
+  "oversized_state_fields_are_refused_in_each_table": [
+   "orchestrator/src/state_input.rs:cd7fac96620cfd0548f08792db95be90846650c525b6a9e565ceb41dec67a958"
+  ],
+  "past_forget_grace_a_step_back_lets_a_resent_lease_or_lift_count_again": [
+   "orchestrator/src/block_table.rs:9e703e9ae6a8cda4cd68119449a81dd957c97b4d8d93f8edcc1cfb439ea1ed59"
+  ],
+  "peer_claims_are_counted_under_their_issuer": [
+   "orchestrator/src/mesh_dispatch.rs:a0de52b94d602a8ca954d11c1364d1d383162683359c8eea35ff8c5704c20163"
+  ],
+  "peer_claims_are_rendered_by_issuer_and_result": [
+   "orchestrator/src/metrics.rs:8574a512a7d3b153ce36032c0712441eec830b3391f5c1df19be571e22890eeb"
+  ],
+  "peer_witnesses_come_from_the_verified_pass": [
+   "orchestrator/src/audit_witness.rs:f75acef5bdd0311ee735f229d1bb306bf991a2bc3a206dd45e7b6680d069a555"
+  ],
+  "peers_file_addresses_are_parsed_and_checked": [
+   "orchestrator/src/p2p.rs:dfb7e2255fb75f420d041d0cdf85ac400f8235acf89f6a3b17f0b7ce29e25a93"
+  ],
+  "peers_together_leave_the_room_kept_for_this_nodes_own_decisions": [
+   "orchestrator/src/block_table.rs:8426a8604086284333c5f1955d3e53631c0bc87cc07c46a4e285abcabafff6a4"
+  ],
+  "pipe_byte_limits_accept_equality_and_refuse_the_next_byte": [
+   "orchestrator/src/flowspec.rs:3e8dd01f196199359ef1d19e7c0e18fd38b90f87186a465146649113e14e3b83"
+  ],
+  "producer_quiescence_keeps_shutdown_record_last": [
+   "orchestrator/src/main.rs:260b33915abf2fbf67a6563bf0ec1996cdec07d8303f4a84c20b2ed33cc21da5"
+  ],
+  "quiesce_joins_a_stalled_producer_before_final_state_and_audit": [
+   "orchestrator/src/shutdown.rs:278e2d58a4efbcb711a7b9bb9d519c4e833d825d062d270564563b76423a8eee"
+  ],
+  "rate_only_diagnostics_wait_for_the_shared_interval_and_preserve_pending_counts": [
+   "orchestrator/src/bin/interdict-suricata.rs:3c251338f5a7f35ca0e1dede5f69ef8094fd3841bd1826d772237881527311e3"
+  ],
+  "read_errors_before_a_complete_line_preserve_the_cursor_and_retry_bytes": [
+   "orchestrator/src/bin/interdict-suricata.rs:c8aee3d46f192a6bcdb65066e3a1027cfb25f533bc2ba26446b623e51d6ba572"
+  ],
+  "reason_fields_cannot_hide_a_wrong_detector_ttl": [
+   "orchestrator/src/replay.rs:1e65169ef7c63fa218c10a89c082e8d0bef87adc6e22c7b28cfc6f06c3e822db"
+  ],
+  "records_found_on_open_are_unsynced_until_the_next_sync": [
+   "common/src/audit_log.rs:bf1c53b2404152624ff5eee32b59a38bce72c307384cb717418b0118b50b765d"
+  ],
+  "refusal_diagnostics_do_not_wrap_or_reemit_saturated_totals": [
+   "orchestrator/src/bin/interdict-suricata.rs:e8a31020a29b91391c2ba4a9ca498103519e4315f806097e5eaefe37f0b8d475"
+  ],
+  "refusal_diagnostics_preserve_counts_and_space_emissions_across_batches": [
+   "orchestrator/src/bin/interdict-suricata.rs:7344ce7ce2d8452fcf0849f2192aa2313edcbe6efb20d0d39a1ede70fd0c9ba6"
+  ],
+  "restored_lease_records_keep_the_bound_and_drop_those_past_retention": [
+   "orchestrator/src/block_table.rs:ab75ec7e76f41d1c7331ce48f9a7f519381fd7c2926f4ad55525571007cdbc42"
+  ],
+  "resume_retains_its_anchor_while_the_source_is_missing": [
+   "orchestrator/src/bin/interdict-suricata.rs:0915898b1c6c14b75696ff4ced4298790b4471cca4e7fbd4603ce7c712752f7c"
+  ],
+  "retained_diagnostics_preserve_counts_and_utf8_at_the_exact_budget": [
+   "orchestrator/src/replay.rs:c84423a0d2f6de4b360c6ea78021a8298b430cde5b79208204d33111dda22166"
+  ],
+  "retained_segment_inventory_refuses_limit_plus_one": [
+   "common/src/audit_log.rs:0bc4d1df6a70841a350a4c005d3a133a09b6d7bca9f62e3514fe67ff37a3a113"
+  ],
+  "retraction_admission_reserves_every_needed_record": [
+   "orchestrator/src/block_table.rs:cf049727350a2ab0e05f32a696918e95d03132c83929b945a5ab23400d5a59fd"
+  ],
+  "saved_floors_refuse_what_the_previous_process_accepted_after_the_start": [
+   "orchestrator/src/p2p.rs:2d416db91893220e7f3d54329de076b3b7d08df7e3356e86c58f7f1e9c005087"
+  ],
+  "sequences_refuse_cardinality_and_invalid_records_without_eviction": [
+   "orchestrator/src/state_input.rs:71c376ad639e89a90efd8af781a4dcc3719669bd9a70ab12c1ac06e7dfb7f252"
+  ],
+  "shortening_or_completing_a_torn_record_during_scan_is_unverified": [
+   "common/src/audit_log.rs:5321865876c1289764bfdf9f4578abb3fe185d39d35dd0f5d36feb2600791c8a"
+  ],
+  "statements_confirm_the_log_and_expose_a_recomputed_rewrite": [
+   "orchestrator/src/audit_anchor.rs:70866e367a14dbada653f4fd2de78fb048a2f209b766d81b5d2a171e19ad27f1"
+  ],
+  "storm_drops_are_left_out_and_every_other_reason_counts": [
+   "common/src/storm.rs:8b4e3a8f4ad52525a10bc2f607e4784fa138737619035e19bb3d7dc11f9abf61"
+  ],
+  "strict_parse_drops_count_when_the_operator_set_the_flag_or_storm_only_observes": [
+   "orchestrator/src/defense.rs:61afa3089cd3ab2594aa14046379c49d2fee4a0a62771d0ce6230e7be315b030"
+  ],
+  "the_default_community_is_64512_and_the_node_id_and_is_refused_above_16_bits": [
+   "orchestrator/src/flowspec.rs:6dac9143810f8bb57d728517025da360ef6c0b8f09ef0346eaf275b360be1ddd"
+  ],
+  "the_drop_label_scan_refuses_a_reason_it_cannot_name": [
+   "common/src/lib.rs:0e877b87702ad0b2d5c08ef121991d2071c41f2c615c8cb5b2c317240f2836f8"
+  ],
+  "the_drop_label_scan_sees_a_reason_after_a_nested_call": [
+   "common/src/lib.rs:e35f413de968c156d3493091ee14e2d829c1d15f22e7e3b29011bda6d7835cb0"
+  ],
+  "the_first_line_the_node_sees_is_the_ack_handshake": [
+   "orchestrator/src/bin/interdict-fastnetmon-notify.rs:daf82d84ab5ce25c82442a26b916543c761b0201afd471785905011010c376f5"
+  ],
+  "the_floor_refuses_purged_timestamps_and_those_before_the_start": [
+   "common/src/replay.rs:d6943fc09beb9c8a82a35cd33f2b36b7e782f1df6e5534bca57a06d9f863b98b"
+  ],
+  "the_startup_warning_names_exactly_the_unbound_peers": [
+   "orchestrator/src/main.rs:22275c4fec538e30442c874ffd30470e121590aaa3178461109cd81de9b2eec8"
+  ],
+  "the_xdp_program_drops_unparsable_headers_in_strict_mode_with_their_own_reason": [
+   "common/src/lib.rs:d74601be08a09023b1b60a0a763da4a2e5c21bf0aebf8ddd5953b61487043253"
+  ],
+  "the_xdp_program_writes_every_field_of_a_drop_event_before_submitting_it": [
+   "common/src/lib.rs:68897c6a745a2ca29a55e14cd02e4ef146adde6287475893e9222ad0ea017182"
+  ],
+  "unknown_reply_keeps_the_obligation_and_a_later_ack_retires_it": [
+   "orchestrator/src/delivery.rs:7e0f42ef55fcc97da5420a1a5d7ef1a5defec9e08ef157cac8480d91ddf14a14"
+  ],
+  "unread_and_invalid_lists_stay_unknown_then_recover": [
+   "orchestrator/src/bin/interdict-ctl.rs:974c97b7e6a7d044707b875bfe5f5a29c49ca5c8568b1029667b265bcc747e45"
+  ],
+  "when_the_node_ticks_changes_no_answer": [
+   "orchestrator/src/block_table.rs:7414c318672048fba6f53bbc451ae05abcb15fa336452953f30bf5e568c1aeb2"
+  ],
   "wire_string_and_atom_bounds_apply_before_serde_allocates": [
    "orchestrator/src/state_input.rs:bd58394d6d611264e81035d9574a0cd3c02e7fd07986f505b7245845b91fdfdb"
   ]
@@ -849,7 +1634,7 @@
   "REPLAY-R3": "1f04c8b987da830b6afa13428b1656feef6739a183a09404f0df217d008220e9",
   "REPLAY-R4": "bb2d3f4652da56b0befb8519d7d801846f84dc2a64896daf4c4e81dcff227335",
   "REPLAY-R5": "788b4a929d447258b489af1b5630bf962549c1f86af71891f9596b45825d87c5",
-  "REPLAY-R6": "6ebdbaa3fb0cef30fdf3cf1d4238da676963f1960b6061d0390099ca88d990a2",
+  "REPLAY-R6": "e872d8c7918eefe236a8faa0fb5840e9e83d18be4aa15adc25b05599d7c68712",
   "SHUTDOWN-S1": "6a960099f5b3793873bf3bc984ca7a30a5bc2d2860eaaabfa2e4353e4e9e9572",
   "SHUTDOWN-S2": "d24fa7452ea4ae396a6d22aedea82b3df72530dabefb0df14245c19ac3c12047",
   "STATE-B1": "e3188cdc76877f41b8b4b473065f1e21226ab1ca0cac51ae576804b860bba21f",
@@ -1383,7 +2168,8 @@
     "a_reason_that_ran_out_holds_nothing_before_the_tick_either",
     "a_reason_that_ran_out_takes_no_slot_from_a_live_one",
     "a_recorded_unban_of_a_peers_block_is_replayed",
-    "an_honest_log_replays_without_a_mismatch"
+    "an_honest_log_replays_without_a_mismatch",
+    "when_the_node_ticks_changes_no_answer"
    ]
   },
   "SHUTDOWN-S1": {
@@ -1583,7 +2369,7 @@
   },
   "scripts/witness-pin.py": {
    "executable": true,
-   "sha256": "94534d9c216ee662426cebde31680bc1527c51b7b240f82a30984a8ce8fc1a4a"
+   "sha256": "3d25be62d145d221e998587fb21b47c164d8914da387df9927cc4d300a7793a8"
   }
  },
  "witnesses": {
@@ -2360,6 +3146,9 @@
   ],
   "unread_and_invalid_lists_stay_unknown_then_recover": [
    "orchestrator/src/bin/interdict-ctl.rs:fdd46cdaab9d2ab37c7be7b8049384c49404f3167d933ff102cb55c830b4fa30"
+  ],
+  "when_the_node_ticks_changes_no_answer": [
+   "orchestrator/src/block_table.rs:c936d2afb2e59aa8e3e898954031170fe433f1e1825a886dabda1de3ef3e1338"
   ],
   "wire_string_and_atom_bounds_apply_before_serde_allocates": [
    "orchestrator/src/state_input.rs:f323d0f1a2dc3df69d710be71a29758f4e25a4c1ff18ef65ba75dfe975b3d00f"

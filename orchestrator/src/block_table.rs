@@ -9931,7 +9931,7 @@ mod source_mode_tests {
             Tick,
         }
 
-        fn op() -> impl Strategy<Value = Op> {
+        fn op() -> BoxedStrategy<Op> {
             let t = || 0..TARGETS.len();
             let s = || 0..SOURCES.len();
             let ttl = || prop_oneof![2 => (1..4u64).prop_map(Some), 2 => (1..900u64).prop_map(Some), 1 => Just(None)];
@@ -9949,6 +9949,7 @@ mod source_mode_tests {
                 5 => prop_oneof![6 => 0..3_000u64, 2 => 0..400_000u64, 1 => 0..50 * 3_600_000u64].prop_map(Op::Pass),
                 1 => Just(Op::Tick),
             ]
+            .boxed()
         }
 
         /// One node and what its host protects.
@@ -10074,9 +10075,10 @@ mod source_mode_tests {
                 saved.operator_lifts.retain(|(id, _)| live(id));
                 saved.retracted.clear();
                 saved.peer_ends.clear();
-                saved.withheld.clear(); // compared above
-                                        // An own claim is issued again when its last dropping reason ends, which only a
-                                        // tick sees: its id differs, not what it holds nor until when.
+                // Compared above.
+                saved.withheld.clear();
+                // An own claim is issued again when its last dropping reason ends, which only a
+                // tick sees: its id differs, not what it holds nor until when.
                 let mut own: Vec<_> = std::mem::take(&mut saved.claims)
                     .into_iter()
                     .map(|c| (c.target, format!("{:?}", c.kind), c.expires_ms))
