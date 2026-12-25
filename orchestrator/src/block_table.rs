@@ -2820,11 +2820,12 @@ impl<B: Blocklist> BlockTable<B> {
         lifted
     }
 
-    fn lift_ids(&mut self, ids: Vec<ClaimId>) -> Lifted {
+    fn lift_ids(&mut self, ids: Vec<ClaimId>, now_ms: u64) -> Lifted {
         let mut out = Lifted::default();
         for id in ids {
-            // A dead one holds nothing here or anywhere: no record is spent on it.
-            let Some(h) = self.claims.get(&id).filter(|h| !h.dead()) else {
+            // A dead one holds nothing here or anywhere, buried by a tick yet or not: no record
+            // is spent on it, and it does not count as lifted.
+            let Some(h) = self.claims.get(&id).filter(|h| h.live(now_ms)) else {
                 continue;
             };
             if h.claim.kind == ClaimKind::Operator {
@@ -2910,7 +2911,7 @@ impl<B: Blocklist> BlockTable<B> {
         if let Some(list) = self.support.remove(&net) {
             self.support_reasons = self.support_reasons.saturating_sub(list.len());
         }
-        let lifted = self.lift_ids(liftable);
+        let lifted = self.lift_ids(liftable, now_ms);
         self.settle(vec![net], now_ms);
         Ok(lifted)
     }
@@ -2942,7 +2943,7 @@ impl<B: Blocklist> BlockTable<B> {
             .collect();
         self.support.clear();
         self.support_reasons = 0;
-        let lifted = self.lift_ids(ids);
+        let lifted = self.lift_ids(ids, now_ms);
         (self.settle(nets, now_ms), lifted)
     }
 
@@ -2960,7 +2961,7 @@ impl<B: Blocklist> BlockTable<B> {
             .collect();
         self.support.clear();
         self.support_reasons = 0;
-        let lifted = self.lift_ids(ids);
+        let lifted = self.lift_ids(ids, now_ms);
         (self.settle(nets, now_ms), lifted)
     }
 
@@ -9888,6 +9889,239 @@ mod source_mode_tests {
                 "ticked {ticked}"
             );
             assert_eq!(t.support_reasons, 1, "ticked {ticked}");
+        }
+    }
+
+    /// When the node ticks decides nothing but when an ended block leaves the kernel: of two
+    /// nodes with one history, one ticking before every step and one only now and then, each
+    /// answers every event, retraction, ban and lift alike, and after a tick of both they hold,
+    /// observe, offer and would save the same.
+    mod ticks {
+        use super::*;
+        use proptest::prelude::*;
+
+        const TARGETS: &[&str] = &[
+            "203.0.113.1",
+            "203.0.113.2",
+            "203.0.113.0/24",
+            "2001:db8::1",
+        ];
+        const SOURCES: &[&str] = &["ids", "crowdsec"];
+
+        #[derive(Clone, Debug)]
+        enum Op {
+            Signal(usize, Option<u8>, usize, Option<u64>),
+            Retract(usize, u8, usize),
+            Ban(usize),
+            Lift(usize),
+            FlushDetector,
+            /// A claim of peer 2 arrives with this many seconds left: fewer than a lease has, which
+            /// starts when a waiting claim is admitted, so at a tick.
+            Peer(usize, u64),
+            /// Peer 2 takes back every claim on the target.
+            PeerRetract(usize),
+            Protect(usize),
+            Switch(usize, bool),
+            Pass(u64),
+            Tick,
+        }
+
+        fn op() -> impl Strategy<Value = Op> {
+            let t = || 0..TARGETS.len();
+            let s = || 0..SOURCES.len();
+            let ttl = || prop_oneof![2 => (1..4u64).prop_map(Some), 2 => (1..900u64).prop_map(Some), 1 => Just(None)];
+            prop_oneof![
+                8 => (s(), prop::option::weighted(0.8, 0..12u8), t(), ttl())
+                    .prop_map(|(s, e, t, ttl)| Op::Signal(s, e, t, ttl)),
+                3 => (s(), 0..12u8, t()).prop_map(|(s, e, t)| Op::Retract(s, e, t)),
+                1 => t().prop_map(Op::Ban),
+                1 => t().prop_map(Op::Lift),
+                1 => Just(Op::FlushDetector),
+                3 => (t(), prop_oneof![1..4u64, 1..500u64]).prop_map(|(t, ttl)| Op::Peer(t, ttl)),
+                1 => t().prop_map(Op::PeerRetract),
+                1 => t().prop_map(Op::Protect),
+                1 => (s(), any::<bool>()).prop_map(|(s, drop)| Op::Switch(s, drop)),
+                5 => prop_oneof![6 => 0..3_000u64, 2 => 0..400_000u64, 1 => 0..50 * 3_600_000u64].prop_map(Op::Pass),
+                1 => Just(Op::Tick),
+            ]
+        }
+
+        /// One node and what its host protects.
+        struct Node {
+            t: BlockTable<SmModeLists>,
+            never: HashSet<IpNet>,
+        }
+
+        impl Node {
+            fn new() -> Self {
+                Node {
+                    t: sm_moded(),
+                    never: HashSet::new(),
+                }
+            }
+
+            fn step(&mut self, op: &Op, now: u64, peers: &[(usize, Claim)]) -> String {
+                let t = &mut self.t;
+                match op {
+                    // The node refuses these before the table is asked.
+                    Op::Signal(_, _, i, _) | Op::Ban(i)
+                        if self.never.contains(&sm_net(TARGETS[*i])) =>
+                    {
+                        "protected".into()
+                    }
+                    Op::Signal(s, event, i, ttl) => {
+                        let id = event.map(|e| e.to_string());
+                        let event = id.as_deref().map(|id| (SOURCES[*s], id));
+                        let ttl = ttl.map(Duration::from_secs);
+                        let net = sm_net(TARGETS[*i]);
+                        match t.detect_from(net, "test", now, Some(SOURCES[*s]), event, ttl) {
+                            Detected::Duplicate => "duplicate".into(),
+                            Detected::Added(a) => {
+                                format!("added {:?} new {}", a.ttl, a.new)
+                            }
+                            Detected::Refused(why) => why.to_string(),
+                        }
+                    }
+                    Op::Retract(s, event, i) => {
+                        let net = sm_net(TARGETS[*i]);
+                        let r = t.retract_detection(SOURCES[*s], &event.to_string(), net, now);
+                        r.label().into()
+                    }
+                    Op::Ban(i) => t
+                        .add_local(sm_net(TARGETS[*i]), ClaimKind::Operator, "op", now)
+                        .map_or_else(|why| format!("{why:?}"), |a| a.claim.id()),
+                    Op::Lift(i) => match t.lift(sm_net(TARGETS[*i]), now) {
+                        Ok(l) => format!("{} lifted", l.claims),
+                        Err(why) => format!("{why:?}"),
+                    },
+                    Op::FlushDetector => {
+                        t.flush_detector(now);
+                        String::new()
+                    }
+                    Op::Peer(..) => {
+                        let claim = peers.last().unwrap().1.clone();
+                        let allowed = !self.never.contains(&claim.net().unwrap());
+                        t.adopt(claim, allowed, now);
+                        String::new()
+                    }
+                    Op::PeerRetract(i) => {
+                        let of = peers.iter().filter(|(t, _)| t == i);
+                        let ids: Vec<ClaimId> = of.map(|(_, c)| c.id()).collect();
+                        t.retract(2, &ids, now);
+                        String::new()
+                    }
+                    Op::Protect(i) => {
+                        let net = sm_net(TARGETS[*i]);
+                        if !self.never.remove(&net) {
+                            self.never.insert(net);
+                        }
+                        let never = self.never.clone();
+                        t.recheck(|n| !never.contains(&n), now);
+                        // A peer's claim that waited meanwhile is admitted by a tick, no sooner.
+                        t.tick(now);
+                        String::new()
+                    }
+                    Op::Switch(s, drop) => {
+                        let mode = if *drop {
+                            SourceMode::Drop
+                        } else {
+                            SourceMode::Observe
+                        };
+                        format!(
+                            "{:?}",
+                            t.switch_source_modes(&[(SOURCES[*s].into(), mode)], now)
+                        )
+                    }
+                    Op::Pass(_) | Op::Tick => String::new(),
+                }
+            }
+
+            /// Everything a tick may leave different, after one.
+            fn state(&mut self, now: u64, peers: &[(usize, Claim)]) -> Vec<String> {
+                self.t.tick(now);
+                let mut entries: Vec<String> = self
+                    .t
+                    .lists
+                    .sm_entries
+                    .iter()
+                    .map(|e| format!("{e:?}"))
+                    .collect();
+                entries.sort();
+                let offers: Vec<_> = TARGETS
+                    .iter()
+                    .map(|n| {
+                        // Without an own claim there is nothing to withhold: the mark a peer's
+                        // claim keeps alive is set again by the next own one.
+                        let own = !self.t.own_standing(sm_net(n), now).is_empty();
+                        let withholds = own && self.t.withholds(sm_net(n));
+                        (self.t.offers_own(sm_net(n), now), withholds)
+                    })
+                    .collect();
+                let mut ids = self.t.digest_ids_of(2, now);
+                ids.sort();
+                let mut saved = self.t.take_persisted(now);
+                // What was taken back after its own end takes nothing back, however long its
+                // record is kept.
+                let live = |id: &ClaimId| {
+                    let mut of = peers.iter().map(|(_, c)| c);
+                    of.any(|c| c.live_at(now) && c.id() == *id)
+                };
+                saved.operator_lifts.retain(|(id, _)| live(id));
+                saved.retracted.clear();
+                saved.peer_ends.clear();
+                saved.withheld.clear(); // compared above
+                                        // An own claim is issued again when its last dropping reason ends, which only a
+                                        // tick sees: its id differs, not what it holds nor until when.
+                let mut own: Vec<_> = std::mem::take(&mut saved.claims)
+                    .into_iter()
+                    .map(|c| (c.target, format!("{:?}", c.kind), c.expires_ms))
+                    .collect();
+                own.sort();
+                vec![
+                    format!("entries {entries:?}"),
+                    format!("offers {offers:?}"),
+                    format!("own {own:?}"),
+                    format!("peer {ids:?}"),
+                    format!("reasons {}", self.t.support_reasons),
+                    format!("saved {saved:?}"),
+                ]
+            }
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                cases: std::env::var("SOKOL_FUZZ_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(2048),
+                max_shrink_iters: 20_000,
+                ..ProptestConfig::default()
+            })]
+            #[test]
+            fn when_the_node_ticks_changes_no_answer(ops in prop::collection::vec(op(), 1..40)) {
+                let (mut often, mut rarely) = (Node::new(), Node::new());
+                let mut peers: Vec<(usize, Claim)> = Vec::new();
+                let mut now = SM_T0;
+                for (n, op) in ops.iter().enumerate() {
+                    match op {
+                        Op::Pass(ms) => now += ms,
+                        Op::Peer(i, ttl) => peers.push((*i, Claim {
+                            issuer: 2,
+                            kind: ClaimKind::Detector,
+                            target: TARGETS[*i].into(),
+                            issued_ms: now,
+                            expires_ms: Some(now + ttl * SM_S),
+                            reason: "peer".into(),
+                        })),
+                        _ => {}
+                    }
+                    often.t.tick(now);
+                    let (a, b) = (often.step(op, now, &peers), rarely.step(op, now, &peers));
+                    prop_assert_eq!(a, b, "step {} {:?}: ticked, not", n, op);
+                    if matches!(op, Op::Tick) || n + 1 == ops.len() {
+                        for (a, b) in often.state(now, &peers).into_iter().zip(rarely.state(now, &peers)) {
+                            prop_assert_eq!(a, b, "after step {} {:?}: ticked, not", n, op);
+                        }
+                    }
+                }
+            }
         }
     }
 
