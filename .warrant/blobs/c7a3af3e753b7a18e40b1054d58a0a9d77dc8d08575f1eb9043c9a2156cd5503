@@ -1,0 +1,77 @@
+# G1 / NODE-R6 — a clean table can have unsaved strikes
+
+Reproduced at #197 (9454e1b2a3764c3c74a24a85971279c9da60dec7) and main (0f678554510426e07c965cce46ff9f4f9084fb13). Line numbers below refer to main.
+
+1. At MAX_SUPPORT_REASONS a new target can have a 600 s detector claim without a support entry. Save it. Two id-less detections at +1 s and +2 s with the normal test policy merge into the claim. Both increment the strike count. Neither changes support (orchestrator/src/block_table.rs 2183–2185, 2620–2626), records an event or creates a claim. BlockTable::strike (1727–1736) leaves dirty false. At +3 s the periodic save skips this table and normal shutdown can confirm the prior generation (orchestrator/src/main.rs 915, 989–991, 2840). At +601 s the same next detection gets 240 s uninterrupted and 60 s after restore. No clock change, crash or failed write is required.
+2. A tick just past 24 h removes the strike without dirtying the table (3179–3180). With the last file saved at +120 s, a restart one hour behind restores the forgotten count. The next TTL is 60 s uninterrupted and 120 s restarted. This second case needs the clock offset. The early-clock property takes a fresh snapshot unconditionally (9571).
+
+Both assertions failed in a macOS Rust harness using the indicated revisions' BlockTable, FakeLists and state parser, with the file writer for case 1. The cases model the clean-table decision with no concurrent submitter. They do not run the Linux process. Both passed in an isolated control that marked the table dirty in strike and when tick shortened the strikes map.
+
+## Reproduction
+
+Insert the tests below into the tests module of orchestrator/src/block_table.rs before fn table. In a disposable Linux checkout run the following with an empty private temporary directory for the state file.
+
+    TMPDIR="$(mktemp -d)" cargo test --locked --release -p orchestrator --lib --bins g1_clean_restart -- --nocapture
+
+```rust
+    #[test]
+    fn g1_clean_restart_at_support_limit() {
+        let n = MAX_SUPPORT_REASONS / MAX_SUPPORT_PER_TARGET;
+        let mut t = table(1, n + 1);
+        let target = ip("2001:db8::1");
+        let long = Some(Duration::from_secs(600));
+        for i in 0..n {
+            let net = net_of(i);
+            for j in 0..MAX_SUPPORT_PER_TARGET {
+                let id = format!("{i}-{j}");
+                assert!(matches!(t.detect(net, "test", T0, Some(("ids", &id)), long), Detected::Added(_)));
+            }
+        }
+        assert_eq!(t.support_reasons, MAX_SUPPORT_REASONS);
+        assert!(matches!(t.detect(target, "test", T0, None, long), Detected::Added(_)));
+        assert!(!t.support.contains_key(&target));
+        let path = std::env::temp_dir().join("support.json");
+        crate::state_store::save_state(&path, &t.take_persisted(T0)).unwrap();
+        assert!(!t.strikes.contains_key(&target));
+        assert!(!t.dirty());
+        let Detected::Added(a) = t.detect(target, "test", T0 + S, None, None) else {panic!()};
+        assert!(!a.new);
+        let Detected::Added(b) = t.detect(target, "test", T0 + 2*S, None, None) else {panic!()};
+        assert!(!b.new);
+        t.tick(T0 + 3*S);
+        assert_eq!(t.strikes[&target].count,2);
+        eprintln!("after coalescing: reasons={} strikes={} dirty={}",t.support_reasons,t.strikes[&target].count,t.dirty());
+        if t.dirty() {crate::state_store::save_state(&path, &t.take_persisted(T0+3*S)).unwrap();}
+        let file = std::fs::read(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let mut r = table(1,n+1);
+        r.restore(crate::state_input::parse(file.as_slice()).unwrap(), |_| true, T0+3*S);
+        let later = T0 + 601*S;
+        let repeat = |x: &mut BlockTable<FakeLists>| {
+            x.tick(later);
+            let Detected::Added(a) = x.detect(target, "test", later, None, None) else {panic!()};
+            a.ttl.unwrap().as_secs()
+        };
+        assert_eq!(repeat(&mut t),repeat(&mut r), "steady vs clean restart");
+    }
+
+    #[test]
+    fn g1_clean_restart_after_expiry() {
+        let mut t = table(1,64);
+        let addr = "203.0.113.9";
+        detect(&mut t,addr,T0);
+        t.tick(T0+120*S);
+        let mut file = serde_json::to_vec(&t.take_persisted(T0+120*S)).unwrap();
+        let now = T0 + ms(STRIKE_MEMORY) + S;
+        t.tick(now);
+        assert_eq!(t.strike_memory().0,0);
+        eprintln!("after expiry: dirty={}",t.dirty());
+        if t.dirty() {file=serde_json::to_vec(&t.take_persisted(now)).unwrap();}
+        let mut r = table(1,64);
+        let boot = now-3600*S;
+        r.restore(crate::state_input::parse(file.as_slice()).unwrap(), |_| true, boot);
+        r.tick(boot);
+        assert_eq!(detect(&mut t,addr,now).expires_ms.unwrap()-now,
+                   detect(&mut r,addr,boot).expires_ms.unwrap()-boot,"steady vs early restart");
+    }
+```
