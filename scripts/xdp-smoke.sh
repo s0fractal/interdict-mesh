@@ -76,6 +76,9 @@ check() {
     fi
 }
 
+# The interface is there and carries no program: one that `ip` cannot show proves nothing.
+no_xdp_left() { local link; link=$(ip -d link show "$HOST_IF") && ! grep -q 'prog/xdp' <<<"$link"; }
+
 ping_from() {
     ip netns exec "$NS" ping -c 2 -W 1 -I "$1" "$HOST_IP" >/dev/null 2>&1
 }
@@ -768,8 +771,7 @@ s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); f = s.makefile("rw")
 f.write("BAN_IP:%s\n" % sys.argv[2]); f.flush(); f.readline()
 PY
 kill -9 "$ORCH_PID"; wait "$ORCH_PID" 2>/dev/null || true; ORCH_PID=""
-check "a killed node leaves no XDP program on the interface" \
-    bash -c "! ip -d link show $HOST_IF | grep -q 'prog/xdp'"
+check "a killed node leaves no XDP program on the interface" no_xdp_left
 STATE_FILE=$LAST_STATE start_orchestrator
 check "an operator ban answered OK survives SIGKILL right after the answer" \
     xdp_drop "$KILL_BAN" 2
@@ -850,8 +852,7 @@ check "the corrupt state bytes are kept aside" test "$(cat "$LAST_STATE.corrupt"
 check "ACCEPT_STATE_LOSS is answered" bash -c "printf 'ACCEPT_STATE_LOSS\\n' | nc -U -q1 '$WORK/control.sock' | grep -q '^OK state loss accepted'"
 check "after ACCEPT_STATE_LOSS the node is healthy again" wait_metric interdict_state_healthy 1
 stop_orchestrator
-check "a stopped node leaves no XDP program on the interface (traffic passes unfiltered)" \
-    bash -c "! ip -d link show $HOST_IF | grep -q 'prog/xdp'"
+check "a stopped node leaves no XDP program on the interface (traffic passes unfiltered)" no_xdp_left
 TRAP_PROTECTED=10.231.0.8; TRAP_OPEN=10.231.0.10
 ip netns exec "$NS" ip addr add "$TRAP_PROTECTED/24" dev "$PEER_IF"
 ip netns exec "$NS" ip addr add "$TRAP_OPEN/24" dev "$PEER_IF"
