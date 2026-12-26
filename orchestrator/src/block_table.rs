@@ -2454,13 +2454,23 @@ impl<B: Blocklist> BlockTable<B> {
     }
 
     /// Writes the retraction record of `id`, new or held, and keeps `own_records`. The caller has
-    /// found the room.
+    /// found the room. An own record is saved: a change of it, also of its end alone, which a peer's
+    /// retraction of the same claim moves, marks the table changed.
     fn record_retraction(&mut self, id: &ClaimId, write: impl FnOnce(&mut Retraction)) {
+        let node = self.node_id;
+        let saved = |r: &Retraction| {
+            r.own(node)
+                .then(|| (r.operator, r.by_nodes.contains(&node), r.forget_ms))
+        };
         let r = self.retractions.entry(id.clone()).or_default();
-        let was = r.own(self.node_id);
+        let was = saved(r);
         write(r);
-        if !was && r.own(self.node_id) {
+        let is = saved(r);
+        if was.is_none() && is.is_some() {
             self.own_records += 1;
+        }
+        if was != is {
+            self.dirty = true;
         }
     }
 
@@ -3167,17 +3177,22 @@ impl<B: Blocklist> BlockTable<B> {
         touched.extend(self.admit_waiting(issuers, now_ms));
         // A forgotten record must not leave its target's kernel entry stale.
         let (claims, node, own_records) = (&self.claims, self.node_id, &mut self.own_records);
+        let mut saved_forgotten = false;
         self.retractions.retain(|id, r| {
             // The same bound as a lease record (`lease_kept`): LEASE-C1.
             let keep = lease_kept(r.forget_ms, now_ms);
             if !keep {
                 *own_records = own_records.saturating_sub(usize::from(r.own(node)));
+                saved_forgotten |= r.own(node);
                 if let Some(h) = claims.get(id) {
                     touched.push(h.net);
                 }
             }
             keep
         });
+        if saved_forgotten {
+            self.dirty = true;
+        }
         let before = self.lease_ends.len();
         self.lease_ends
             .retain(|_, (_, expires)| lease_kept(*expires, now_ms));
@@ -10493,30 +10508,58 @@ mod source_mode_tests {
             }
         }
 
+        /// What `op` brings before the node acts: time, or a claim of peer 2.
+        fn arrive(op: &Op, now: &mut u64, peers: &mut Vec<(usize, Claim)>) {
+            match op {
+                Op::Pass(ms) => *now += ms,
+                Op::Peer(i, ttl) => peers.push((
+                    *i,
+                    Claim {
+                        issuer: 2,
+                        kind: ClaimKind::Detector,
+                        target: TARGETS[*i].into(),
+                        issued_ms: *now,
+                        expires_ms: Some(*now + ttl * SM_S),
+                        reason: "peer".into(),
+                    },
+                )),
+                _ => {}
+            }
+        }
+
         proptest! {
             #![proptest_config(ProptestConfig {
                 cases: std::env::var("SOKOL_FUZZ_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(2048),
                 max_shrink_iters: 20_000,
                 ..ProptestConfig::default()
             })]
+            /// Whatever changes what the state file would hold marks the table changed: the node
+            /// writes the file for nothing else, so a restart loses a change left unmarked.
+            #[test]
+            fn no_change_to_what_is_saved_is_left_unmarked(ops in prop::collection::vec(op(), 1..40)) {
+                let mut node = Node::new();
+                let mut peers: Vec<(usize, Claim)> = Vec::new();
+                let mut now = SM_T0;
+                for (n, op) in ops.iter().enumerate() {
+                    arrive(op, &mut now, &mut peers);
+                    let before = node.t.take_persisted(now);
+                    if matches!(op, Op::Pass(_) | Op::Tick) {
+                        node.t.tick(now);
+                    }
+                    node.step(op, now, &peers);
+                    if !node.t.dirty() {
+                        prop_assert_eq!(before, node.t.take_persisted(now), "step {} {:?}", n, op);
+                    }
+                }
+            }
+
             #[test]
             fn when_the_node_ticks_changes_no_answer(ops in prop::collection::vec(op(), 1..40)) {
                 let (mut often, mut rarely) = (Node::new(), Node::new());
                 let mut peers: Vec<(usize, Claim)> = Vec::new();
                 let mut now = SM_T0;
                 for (n, op) in ops.iter().enumerate() {
-                    match op {
-                        Op::Pass(ms) => now += ms,
-                        Op::Peer(i, ttl) => peers.push((*i, Claim {
-                            issuer: 2,
-                            kind: ClaimKind::Detector,
-                            target: TARGETS[*i].into(),
-                            issued_ms: now,
-                            expires_ms: Some(now + ttl * SM_S),
-                            reason: "peer".into(),
-                        })),
-                        _ => {}
-                    }
+                    arrive(op, &mut now, &mut peers);
                     often.t.tick(now);
                     let (a, b) = (often.step(op, now, &peers), rarely.step(op, now, &peers));
                     prop_assert_eq!(a, b, "step {} {:?}: ticked, not", n, op);

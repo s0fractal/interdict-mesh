@@ -1463,6 +1463,9 @@
   "mismatch_examples_are_bounded_without_stopping_replay": [
    "orchestrator/src/replay.rs:5df5b3aee8acb5911e86d90083ea41ad439b305472ffde013345510cbb4baaf5"
   ],
+  "no_change_to_what_is_saved_is_left_unmarked": [
+   "orchestrator/src/block_table.rs:c5931404c39859e82fee05d7a9bc694449296458fc570c80f27e52e92f7ef305"
+  ],
   "normal_lines_still_run_one_command_each": [
    "orchestrator/src/control.rs:b51c3fa34ba5e6ddfca622e59390fc5d517797a9c159f8d4150958cfd1a6bce2"
   ],
@@ -1605,7 +1608,7 @@
    "orchestrator/src/bin/interdict-ctl.rs:974c97b7e6a7d044707b875bfe5f5a29c49ca5c8568b1029667b265bcc747e45"
   ],
   "when_the_node_ticks_changes_no_answer": [
-   "orchestrator/src/block_table.rs:c4b9d1dc0c373fbbb18a93f5468536428b6a435974eca1faf776cb5d5b970c54"
+   "orchestrator/src/block_table.rs:a5d8aa4a3fb76ec67fb46be3ebe0c56af431f99185fdb0500d87ba4e9a560595"
   ],
   "wire_string_and_atom_bounds_apply_before_serde_allocates": [
    "orchestrator/src/state_input.rs:bd58394d6d611264e81035d9574a0cd3c02e7fd07986f505b7245845b91fdfdb"
@@ -1659,7 +1662,7 @@
   "NODE-R3": "6bc493d4833e065f76afd7220c0b75626526bbe27304af80f14f87260c23749d",
   "NODE-R4": "a2bb25b940f3fb9312de911af734020951df834b853e0ed16e3223258ef999d1",
   "NODE-R5": "fdfae09b473f0678f8632af81a147798fa78e350ba738ced4825ee31c87b5ca3",
-  "NODE-R6": "8b68b2184280c303018768e102455a7e9da2bf47b94c43cc632b9781a5fd7bb8",
+  "NODE-R6": "a4eacc300b78e9ba3b2caf705d7f62b802bc178853ae357151b3835b54e7bec9",
   "OPERATOR-A1": "1e19e52ae92cdaec0b283d50e03a9180d57df44d3c287fbc69438059b0f5ee28",
   "OPERATOR-R1": "4fb5cf803122c3b74595133391c474136bba8bf1e07e8f8e1827062c7803c51f",
   "OPERATOR-T1": "a0cbc9cdaacce7dffd89bfc127b811ea4f2e9f216aadcbcf913d49d2d99425bd",
@@ -2072,7 +2075,8 @@
     "a_restart_with_an_early_clock_changes_no_later_answer",
     "a_stopping_node_renews_the_times_it_saves",
     "a_stopping_node_writes_its_state_again_where_nothing_changed",
-    "an_early_clock_at_a_restart_gives_no_strike_or_event_back_its_spent_hours"
+    "an_early_clock_at_a_restart_gives_no_strike_or_event_back_its_spent_hours",
+    "no_change_to_what_is_saved_is_left_unmarked"
    ]
   },
   "OPERATOR-A1": {
@@ -3084,6 +3088,9 @@
   "mismatch_examples_are_bounded_without_stopping_replay": [
    "orchestrator/src/replay.rs:65f38ae11e1d8e638323631bcf8ebbe7936ffa9fd75aaa0159fb4eae8eca3107"
   ],
+  "no_change_to_what_is_saved_is_left_unmarked": [
+   "orchestrator/src/block_table.rs:47646445e01f57afbe1b1fe2e3e2cc24a2a5878ab7e2012dc29bd3537c43641b"
+  ],
   "normal_lines_still_run_one_command_each": [
    "orchestrator/src/control.rs:a63c87233a8174b0d69b33c64c9448328a2fb18bbb048fbc947061cb1d811111"
   ],
@@ -3226,7 +3233,7 @@
    "orchestrator/src/bin/interdict-ctl.rs:fdd46cdaab9d2ab37c7be7b8049384c49404f3167d933ff102cb55c830b4fa30"
   ],
   "when_the_node_ticks_changes_no_answer": [
-   "orchestrator/src/block_table.rs:c936d2afb2e59aa8e3e898954031170fe433f1e1825a886dabda1de3ef3e1338"
+   "orchestrator/src/block_table.rs:245cd30d5a219352fec4a21b24efdf2c6f22d5fa56c2a4f6f49063a4a91cd74c"
   ],
   "wire_string_and_atom_bounds_apply_before_serde_allocates": [
    "orchestrator/src/state_input.rs:f323d0f1a2dc3df69d710be71a29758f4e25a4c1ff18ef65ba75dfe975b3d00f"
