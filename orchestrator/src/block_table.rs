@@ -1589,16 +1589,23 @@ impl<B: Blocklist> BlockTable<B> {
     /// Whether this (source, event id) was recorded within EVENT_MEMORY. Forgets older events
     /// first; records nothing.
     fn event_seen(&mut self, source: &str, event: &str, now_ms: u64) -> bool {
+        self.forget_old_events(now_ms);
+        self.events.contains_key(&event_key(source, event))
+    }
+
+    /// Forgets the events past EVENT_MEMORY. The state file drops them too: a restart by an early
+    /// clock would remember them as long as they had left when the file was written.
+    fn forget_old_events(&mut self, now_ms: u64) {
         while let Some(&(key, seen)) = self.event_order.front() {
             if age_ms(seen, now_ms) <= ms(EVENT_MEMORY) {
                 break;
             }
             self.event_order.pop_front();
+            self.dirty = true;
             if self.events.get(&key) == Some(&seen) {
                 self.events.remove(&key);
             }
         }
-        self.events.contains_key(&event_key(source, event))
     }
 
     /// Records an event the table acted on, making room in MAX_EVENTS by forgetting the oldest.
@@ -1732,6 +1739,7 @@ impl<B: Blocklist> BlockTable<B> {
             .map_or(0, |s| s.count);
         let count = had.saturating_add(1);
         self.remember_strikes(net, count, past(now_ms));
+        self.dirty = true;
         count
     }
 
@@ -2446,13 +2454,23 @@ impl<B: Blocklist> BlockTable<B> {
     }
 
     /// Writes the retraction record of `id`, new or held, and keeps `own_records`. The caller has
-    /// found the room.
+    /// found the room. An own record is saved: a change of it, also of its end alone, which a peer's
+    /// retraction of the same claim moves, marks the table changed.
     fn record_retraction(&mut self, id: &ClaimId, write: impl FnOnce(&mut Retraction)) {
+        let node = self.node_id;
+        let saved = |r: &Retraction| {
+            r.own(node)
+                .then(|| (r.operator, r.by_nodes.contains(&node), r.forget_ms))
+        };
         let r = self.retractions.entry(id.clone()).or_default();
-        let was = r.own(self.node_id);
+        let was = saved(r);
         write(r);
-        if !was && r.own(self.node_id) {
+        let is = saved(r);
+        if was.is_none() && is.is_some() {
             self.own_records += 1;
+        }
+        if was != is {
+            self.dirty = true;
         }
     }
 
@@ -3159,25 +3177,35 @@ impl<B: Blocklist> BlockTable<B> {
         touched.extend(self.admit_waiting(issuers, now_ms));
         // A forgotten record must not leave its target's kernel entry stale.
         let (claims, node, own_records) = (&self.claims, self.node_id, &mut self.own_records);
+        let mut saved_forgotten = false;
         self.retractions.retain(|id, r| {
             // The same bound as a lease record (`lease_kept`): LEASE-C1.
             let keep = lease_kept(r.forget_ms, now_ms);
             if !keep {
                 *own_records = own_records.saturating_sub(usize::from(r.own(node)));
+                saved_forgotten |= r.own(node);
                 if let Some(h) = claims.get(id) {
                     touched.push(h.net);
                 }
             }
             keep
         });
+        if saved_forgotten {
+            self.dirty = true;
+        }
         let before = self.lease_ends.len();
         self.lease_ends
             .retain(|_, (_, expires)| lease_kept(*expires, now_ms));
         if self.lease_ends.len() != before {
             self.dirty = true;
         }
+        self.forget_old_events(now_ms);
+        let before = self.strikes.len();
         self.strikes
             .retain(|_, s| age_ms(s.last, now_ms) <= ms(STRIKE_MEMORY));
+        if self.strikes.len() != before {
+            self.dirty = true;
+        }
         while let Some(&(net, turn)) = self.strike_order.front() {
             if self.strikes.get(&net).map(|s| s.turn) == Some(turn) {
                 break;
@@ -3425,6 +3453,16 @@ impl<B: Blocklist> BlockTable<B> {
     /// Whether the durable part changed since the last [`Self::take_persisted`].
     pub fn dirty(&self) -> bool {
         self.dirty
+    }
+
+    /// Before a stopping node's last write: what is remembered for a time counts as changed, so
+    /// the file says how long it has left now and not at the last change, hours ago perhaps. A
+    /// clock that reads early at the next start (no RTC, ADR-0017) has only that to go by. A table
+    /// that remembers nothing writes nothing: a file kept aside unread is not papered over.
+    pub fn renew_times(&mut self) {
+        if !(self.events.is_empty() && self.strikes.is_empty() && self.support.is_empty()) {
+            self.dirty = true;
+        }
     }
 
     /// The durable part in the order the state file keeps it. The node itself takes it unsorted
@@ -9024,6 +9062,80 @@ mod tests {
         assert_eq!(ttl(&mut r, last + 300 * S), 60 * S);
     }
 
+    /// A repeat counts on disk also where nothing else changes: a longer block stands, the detector
+    /// names no event, and the memory of reasons is full (antigravity, dbec28047cec).
+    #[test]
+    fn a_repeat_with_no_room_for_its_reason_is_still_saved() {
+        let mut t = table(1, 64);
+        t.support_reasons = MAX_SUPPORT_REASONS;
+        let long = signal(&mut t, "ids", "1", "203.0.113.9", T0, Some(600)).unwrap();
+        let mut file = t.take_persisted(T0);
+        for repeat in 1..=2 {
+            let now = T0 + repeat * S;
+            assert_eq!(
+                detect(&mut t, "203.0.113.9", now).id(),
+                long.claim.id(),
+                "the longer block stands"
+            );
+            assert!(t.support.is_empty(), "no room for a reason");
+            if t.dirty() {
+                file = t.take_persisted(now);
+            }
+        }
+        let mut r = table(1, 64);
+        r.restore(file, |_| true, T0 + 3 * S);
+        let later = T0 + 700 * S;
+        for (t, which) in [(&mut t, "steady"), (&mut r, "restarted")] {
+            t.tick(later);
+            let end = detect(t, "203.0.113.9", later).expires_ms.unwrap();
+            assert_eq!(end - later, 240 * S, "the third of its count, {which}");
+        }
+    }
+
+    /// What the node forgets after its 24 h leaves the file too, at the tick and to the millisecond;
+    /// otherwise a start by an early clock would remember it for a day more.
+    #[test]
+    fn a_count_and_an_event_past_their_day_leave_the_state_file() {
+        let day = ms(STRIKE_MEMORY);
+        let mut struck = table(1, 64);
+        struck.strike(ip("203.0.113.9"), T0);
+        let mut told = table(1, 64);
+        assert!(told.first_sighting("ids", "1", T0));
+        for (mut t, what) in [(struck, "a count"), (told, "an event")] {
+            assert!(t.dirty(), "{what}");
+            t.take_persisted(T0);
+            t.tick(T0 + day);
+            assert!(!t.dirty(), "{what} is kept for its day");
+            t.tick(T0 + day + 1);
+            assert!(t.dirty(), "{what} is forgotten");
+            let left = t.take_persisted(T0 + day + 1);
+            assert!(left.strikes.is_empty() && left.events.is_empty());
+            t.tick(T0 + day + 2);
+            assert!(!t.dirty(), "once");
+        }
+    }
+
+    /// A stopping node writes what it remembers for a time again, whichever kind it is; one that
+    /// remembers nothing writes nothing.
+    #[test]
+    fn a_stopping_node_renews_the_times_it_saves() {
+        let mut t = table(1, 64);
+        t.renew_times();
+        assert!(!t.dirty(), "nothing is remembered");
+        let mut struck = table(1, 64);
+        struck.strike(ip("203.0.113.9"), T0);
+        let mut told = table(1, 64);
+        assert!(told.first_sighting("ids", "1", T0));
+        let mut held = table(1, 64);
+        held.note_support(ip("203.0.113.9"), None, Some(T0 + 60 * S));
+        for (mut t, what) in [(struck, "a count"), (told, "an event"), (held, "a reason")] {
+            t.take_persisted(T0);
+            assert!(!t.dirty());
+            t.renew_times();
+            assert!(t.dirty(), "{what}");
+        }
+    }
+
     /// A file written long after the last strike: what was over of its 24 h then is over, also
     /// when the clock at the restart reads earlier than the write (Codex on #197).
     #[test]
@@ -10396,30 +10508,58 @@ mod source_mode_tests {
             }
         }
 
+        /// What `op` brings before the node acts: time, or a claim of peer 2.
+        fn arrive(op: &Op, now: &mut u64, peers: &mut Vec<(usize, Claim)>) {
+            match op {
+                Op::Pass(ms) => *now += ms,
+                Op::Peer(i, ttl) => peers.push((
+                    *i,
+                    Claim {
+                        issuer: 2,
+                        kind: ClaimKind::Detector,
+                        target: TARGETS[*i].into(),
+                        issued_ms: *now,
+                        expires_ms: Some(*now + ttl * SM_S),
+                        reason: "peer".into(),
+                    },
+                )),
+                _ => {}
+            }
+        }
+
         proptest! {
             #![proptest_config(ProptestConfig {
                 cases: std::env::var("SOKOL_FUZZ_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(2048),
                 max_shrink_iters: 20_000,
                 ..ProptestConfig::default()
             })]
+            /// Whatever changes what the state file would hold marks the table changed: the node
+            /// writes the file for nothing else, so a restart loses a change left unmarked.
+            #[test]
+            fn no_change_to_what_is_saved_is_left_unmarked(ops in prop::collection::vec(op(), 1..40)) {
+                let mut node = Node::new();
+                let mut peers: Vec<(usize, Claim)> = Vec::new();
+                let mut now = SM_T0;
+                for (n, op) in ops.iter().enumerate() {
+                    arrive(op, &mut now, &mut peers);
+                    let before = node.t.take_persisted(now);
+                    if matches!(op, Op::Pass(_) | Op::Tick) {
+                        node.t.tick(now);
+                    }
+                    node.step(op, now, &peers);
+                    if !node.t.dirty() {
+                        prop_assert_eq!(before, node.t.take_persisted(now), "step {} {:?}", n, op);
+                    }
+                }
+            }
+
             #[test]
             fn when_the_node_ticks_changes_no_answer(ops in prop::collection::vec(op(), 1..40)) {
                 let (mut often, mut rarely) = (Node::new(), Node::new());
                 let mut peers: Vec<(usize, Claim)> = Vec::new();
                 let mut now = SM_T0;
                 for (n, op) in ops.iter().enumerate() {
-                    match op {
-                        Op::Pass(ms) => now += ms,
-                        Op::Peer(i, ttl) => peers.push((*i, Claim {
-                            issuer: 2,
-                            kind: ClaimKind::Detector,
-                            target: TARGETS[*i].into(),
-                            issued_ms: now,
-                            expires_ms: Some(now + ttl * SM_S),
-                            reason: "peer".into(),
-                        })),
-                        _ => {}
-                    }
+                    arrive(op, &mut now, &mut peers);
                     often.t.tick(now);
                     let (a, b) = (often.step(op, now, &peers), rarely.step(op, now, &peers));
                     prop_assert_eq!(a, b, "step {} {:?}: ticked, not", n, op);
