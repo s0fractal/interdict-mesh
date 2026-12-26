@@ -62,6 +62,8 @@ reaches() { in_ns "$1" ping -c 1 -W 1 -I "$2" "$3" >/dev/null 2>&1; }   # reache
 fails_to_reach() { ! in_ns "$1" ping -c 2 -i 0.3 -W 1 -I "$2" "$3" >/dev/null 2>&1; }
 audit() { "$MON" --dump "$WORK/$1/audit.log" 2>/dev/null; }
 has() { local dump; dump=$(audit "$1") && grep -aqF -- "$2" <<<"$dump"; }
+# lacks <node> <text>: its log was read whole and holds no such text; a log nobody could read shows nothing.
+lacks() { local dump; dump=$(audit "$1") && ! grep -aqF -- "$2" <<<"$dump"; }
 wait_for() {   # wait_for <seconds> <command...>
     local until=$((SECONDS + $1)); shift
     while [ "$SECONDS" -lt "$until" ]; do "$@" && return 0; sleep 0.5; done
@@ -171,7 +173,7 @@ for i in 0 1 2; do
     check "observe: $a, signalled by $SOURCE, still reaches the sensor" reaches attack "$a" "${ADDR[sensor]}"
     in_ns attack ping -c 3 -i 0.3 -W 1 -I "$a" "${ADDR[sensor]}" >/dev/null 2>&1 || true
 done
-check "observe: no claim of $SOURCE reached the core" bash -c "! '$MON' --dump '$WORK/core/audit.log' | grep -aq 'MESH_BLOCK'"
+check "observe: no claim of $SOURCE reached the core" lacks core MESH_BLOCK
 outcomes_in() { for i in 0 1 2; do grep -q 'Mode:observe' <<<"$(outcome_of "${ATTACKERS[$i]}")" || return 1; done; }
 check "observe: each block ended with an outcome in observe" wait_for $((TTL * 3)) outcomes_in
 say "$(outcome_of "${ATTACKERS[0]}")"
@@ -235,7 +237,8 @@ check "back in observe: $c2 reaches the core" reaches client "$c2" "${ADDR[core]
 c3=10.251.0.40
 signal fp-2 "$c3" "stand false positive"
 check "back in observe: a new signal on $c3 passes at the sensor" reaches client "$c3" "${ADDR[sensor]}"
-check "back in observe: its claim stays off the mesh" bash -c "sleep 2; ! '$MON' --dump '$WORK/core/audit.log' | grep -aq 'MESH_BLOCK_V4|IP:$c3|'"
+sleep 2
+check "back in observe: its claim stays off the mesh" lacks core "MESH_BLOCK_V4|IP:$c3|"
 
 # ---------------------------------------------------------------- the brake again
 step "The brake again: an ELIGIBLE verdict after the challenge does not drop before a new brake"

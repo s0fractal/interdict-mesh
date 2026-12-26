@@ -23,7 +23,7 @@ use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
-use common::audit_log::{rotated_segments, verify_chain, AuditReader, ChainVerifyError};
+use common::audit_log::{verify_chain, AuditReader, ChainVerifyError};
 use common::audit_record::{Kind, Record};
 use orchestrator::limits::{CORRECTION_HORIZON_MS, FLUSH_WINDOW_MS, MAX_ENDS, MAX_FLUSHES};
 
@@ -240,21 +240,16 @@ fn summarize<'a>(records: impl Iterator<Item = &'a str>) -> Vec<(String, CauseSt
 
 /// `monitor --outcomes [path]`: what the node's blocks did, by the decision behind them, over
 /// the whole retained audit chain. Evidence for reviewing detectors and TTLs, not a verdict.
+/// A log that is not there or whose chain is broken is said, never shown as fewer blocks.
 fn outcomes(path: &str) -> ! {
-    let mut files: Vec<std::path::PathBuf> = rotated_segments(Path::new(path))
-        .map(|segs| segs.into_iter().map(|(_, p)| p).collect())
-        .unwrap_or_default();
-    files.push(Path::new(path).to_path_buf());
-    let mut texts = Vec::new();
-    for file in &files {
-        let Ok(mut reader) = AuditReader::open(file) else {
-            continue;
-        };
-        while let Ok(Some(r)) = reader.next_record() {
-            texts.push(String::from_utf8_lossy(&r.payload).into_owned());
+    let records = match chain_records(path) {
+        Ok(records) => records,
+        Err(why) => {
+            eprintln!("no outcomes: {why}");
+            std::process::exit(1);
         }
-    }
-    let rows = summarize(texts.iter().map(String::as_str));
+    };
+    let rows = summarize(records.iter().map(|(_, text)| text.as_str()));
     println!(
         "{:>7} {:>9} {:>11} {:>9}  cause",
         "blocks", "idle %", "packets", "median s"
@@ -949,13 +944,25 @@ fn regret_report(args: &[String]) -> ! {
 
 fn main() -> io::Result<()> {
     let args: Vec<String> = std::env::args().collect();
-    match args.get(1).map(String::as_str) {
-        Some("--verify") => verify(args.get(2).map(String::as_str).unwrap_or(DB_FILE)),
-        Some("--dump") => dump(args.get(2).map(String::as_str).unwrap_or(DB_FILE)),
-        Some("--outcomes") => outcomes(args.get(2).map(String::as_str).unwrap_or(DB_FILE)),
-        Some("--regret") => regret_report(&args),
-        Some("--shadow-verdicts") => shadow_verdicts(&args),
-        _ => {}
+    let given: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
+    match given.as_slice() {
+        [] => {} // the live view below
+        ["--verify"] => verify(DB_FILE),
+        ["--verify", path] => verify(path),
+        ["--dump"] => dump(DB_FILE),
+        ["--dump", path] => dump(path),
+        ["--outcomes"] => outcomes(DB_FILE),
+        ["--outcomes", path] => outcomes(path),
+        ["--regret", ..] => regret_report(&args),
+        ["--shadow-verdicts", ..] => shadow_verdicts(&args),
+        // A mistyped option, or a path alone, opened the live view of this node's own log.
+        _ => {
+            eprintln!(
+                "usage: monitor [--verify | --dump | --outcomes | --regret | --shadow-verdicts [AUDIT_LOG]]; \
+                 without arguments, the live view of {DB_FILE}"
+            );
+            std::process::exit(2);
+        }
     }
 
     let mut reader: Option<Reader> = None;

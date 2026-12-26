@@ -1606,16 +1606,16 @@
     {
       "path": "orchestrator/src/bin/monitor.rs",
       "fn": "main",
-      "value": "2, 2, 2, 78, 8, 2",
+      "value": "2, 78, 8, 2",
       "category": "cli-display",
-      "reason": "The width of a line, and the latest events shown; the pause between two pictures; and the place of an argument"
+      "reason": "The exit code of a refused command line; the width of a line, the latest events shown, and the pause between two pictures"
     },
     {
       "path": "orchestrator/src/bin/monitor.rs",
       "fn": "outcomes",
-      "value": "2, 100.0, 1",
+      "value": "1, 2, 100.0, 1",
       "category": "cli-display",
-      "reason": "Per cent, of at least one block, and the middle of a list"
+      "reason": "The exit code of a log that does not read; per cent, of at least one block, and the middle of a list"
     },
     {
       "path": "orchestrator/src/bin/monitor.rs",
