@@ -1589,16 +1589,23 @@ impl<B: Blocklist> BlockTable<B> {
     /// Whether this (source, event id) was recorded within EVENT_MEMORY. Forgets older events
     /// first; records nothing.
     fn event_seen(&mut self, source: &str, event: &str, now_ms: u64) -> bool {
+        self.forget_old_events(now_ms);
+        self.events.contains_key(&event_key(source, event))
+    }
+
+    /// Forgets the events past EVENT_MEMORY. The state file drops them too: a restart by an early
+    /// clock would remember them as long as they had left when the file was written.
+    fn forget_old_events(&mut self, now_ms: u64) {
         while let Some(&(key, seen)) = self.event_order.front() {
             if age_ms(seen, now_ms) <= ms(EVENT_MEMORY) {
                 break;
             }
             self.event_order.pop_front();
+            self.dirty = true;
             if self.events.get(&key) == Some(&seen) {
                 self.events.remove(&key);
             }
         }
-        self.events.contains_key(&event_key(source, event))
     }
 
     /// Records an event the table acted on, making room in MAX_EVENTS by forgetting the oldest.
@@ -1732,6 +1739,7 @@ impl<B: Blocklist> BlockTable<B> {
             .map_or(0, |s| s.count);
         let count = had.saturating_add(1);
         self.remember_strikes(net, count, past(now_ms));
+        self.dirty = true;
         count
     }
 
@@ -3176,8 +3184,13 @@ impl<B: Blocklist> BlockTable<B> {
         if self.lease_ends.len() != before {
             self.dirty = true;
         }
+        self.forget_old_events(now_ms);
+        let before = self.strikes.len();
         self.strikes
             .retain(|_, s| age_ms(s.last, now_ms) <= ms(STRIKE_MEMORY));
+        if self.strikes.len() != before {
+            self.dirty = true;
+        }
         while let Some(&(net, turn)) = self.strike_order.front() {
             if self.strikes.get(&net).map(|s| s.turn) == Some(turn) {
                 break;
@@ -3425,6 +3438,16 @@ impl<B: Blocklist> BlockTable<B> {
     /// Whether the durable part changed since the last [`Self::take_persisted`].
     pub fn dirty(&self) -> bool {
         self.dirty
+    }
+
+    /// Before a stopping node's last write: what is remembered for a time counts as changed, so
+    /// the file says how long it has left now and not at the last change, hours ago perhaps. A
+    /// clock that reads early at the next start (no RTC, ADR-0017) has only that to go by. A table
+    /// that remembers nothing writes nothing: a file kept aside unread is not papered over.
+    pub fn renew_times(&mut self) {
+        if !(self.events.is_empty() && self.strikes.is_empty() && self.support.is_empty()) {
+            self.dirty = true;
+        }
     }
 
     /// The durable part in the order the state file keeps it. The node itself takes it unsorted
@@ -9022,6 +9045,80 @@ mod tests {
         let mut r = table(1, 64);
         r.restore(serde_json::from_value(old).unwrap(), |_| true, last + S);
         assert_eq!(ttl(&mut r, last + 300 * S), 60 * S);
+    }
+
+    /// A repeat counts on disk also where nothing else changes: a longer block stands, the detector
+    /// names no event, and the memory of reasons is full (antigravity, dbec28047cec).
+    #[test]
+    fn a_repeat_with_no_room_for_its_reason_is_still_saved() {
+        let mut t = table(1, 64);
+        t.support_reasons = MAX_SUPPORT_REASONS;
+        let long = signal(&mut t, "ids", "1", "203.0.113.9", T0, Some(600)).unwrap();
+        let mut file = t.take_persisted(T0);
+        for repeat in 1..=2 {
+            let now = T0 + repeat * S;
+            assert_eq!(
+                detect(&mut t, "203.0.113.9", now).id(),
+                long.claim.id(),
+                "the longer block stands"
+            );
+            assert!(t.support.is_empty(), "no room for a reason");
+            if t.dirty() {
+                file = t.take_persisted(now);
+            }
+        }
+        let mut r = table(1, 64);
+        r.restore(file, |_| true, T0 + 3 * S);
+        let later = T0 + 700 * S;
+        for (t, which) in [(&mut t, "steady"), (&mut r, "restarted")] {
+            t.tick(later);
+            let end = detect(t, "203.0.113.9", later).expires_ms.unwrap();
+            assert_eq!(end - later, 240 * S, "the third of its count, {which}");
+        }
+    }
+
+    /// What the node forgets after its 24 h leaves the file too, at the tick and to the millisecond;
+    /// otherwise a start by an early clock would remember it for a day more.
+    #[test]
+    fn a_count_and_an_event_past_their_day_leave_the_state_file() {
+        let day = ms(STRIKE_MEMORY);
+        let mut struck = table(1, 64);
+        struck.strike(ip("203.0.113.9"), T0);
+        let mut told = table(1, 64);
+        assert!(told.first_sighting("ids", "1", T0));
+        for (mut t, what) in [(struck, "a count"), (told, "an event")] {
+            assert!(t.dirty(), "{what}");
+            t.take_persisted(T0);
+            t.tick(T0 + day);
+            assert!(!t.dirty(), "{what} is kept for its day");
+            t.tick(T0 + day + 1);
+            assert!(t.dirty(), "{what} is forgotten");
+            let left = t.take_persisted(T0 + day + 1);
+            assert!(left.strikes.is_empty() && left.events.is_empty());
+            t.tick(T0 + day + 2);
+            assert!(!t.dirty(), "once");
+        }
+    }
+
+    /// A stopping node writes what it remembers for a time again, whichever kind it is; one that
+    /// remembers nothing writes nothing.
+    #[test]
+    fn a_stopping_node_renews_the_times_it_saves() {
+        let mut t = table(1, 64);
+        t.renew_times();
+        assert!(!t.dirty(), "nothing is remembered");
+        let mut struck = table(1, 64);
+        struck.strike(ip("203.0.113.9"), T0);
+        let mut told = table(1, 64);
+        assert!(told.first_sighting("ids", "1", T0));
+        let mut held = table(1, 64);
+        held.note_support(ip("203.0.113.9"), None, Some(T0 + 60 * S));
+        for (mut t, what) in [(struck, "a count"), (told, "an event"), (held, "a reason")] {
+            t.take_persisted(T0);
+            assert!(!t.dirty());
+            t.renew_times();
+            assert!(t.dirty(), "{what}");
+        }
     }
 
     /// A file written long after the last strike: what was over of its 24 h then is over, also
