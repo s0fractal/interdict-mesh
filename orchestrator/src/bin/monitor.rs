@@ -228,7 +228,7 @@ fn summarize<'a>(records: impl Iterator<Item = &'a str>) -> Vec<(String, CauseSt
         s.blocks += 1;
         match dropped {
             Some(0) => s.dropped_nothing += 1,
-            Some(n) => s.packets += n,
+            Some(n) => s.packets = s.packets.saturating_add(n),
             None => s.unknown += 1,
         }
         s.seconds.push(seconds);
@@ -543,7 +543,7 @@ fn regret_counted<'a>(
                 }
                 match dropped {
                     Some(0) => s.idle += 1,
-                    Some(n) => s.packets += n,
+                    Some(n) => s.packets = s.packets.saturating_add(n),
                     None => s.unknown += 1,
                 }
                 let mut corrected = false;
@@ -1378,6 +1378,62 @@ mod tests {
             1,
             "the lift is in the window"
         );
+    }
+
+    /// Every kind of record with numbers at their bounds, in any order: the reports are made, and
+    /// a sum that no counter can hold is the widest one, not a small one.
+    #[test]
+    fn a_log_of_extreme_numbers_is_reported_without_a_wrap() {
+        const NUMBERS: [&str; 12] = [
+            "0",
+            "1",
+            "600",
+            "9223372036854775807",
+            "9223372036854775808",
+            "18446744073709551615",
+            "18446744073709551616",
+            "18446744073709552",
+            "-1",
+            "",
+            "unknown",
+            "1e9",
+        ];
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut pick = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 16) as usize % n
+        };
+        for _ in 0..2_000 {
+            let mut records = Vec::new();
+            for _ in 0..12 {
+                let kind = Kind::ALL[pick(Kind::ALL.len())];
+                let family = if kind.by_family() { "_V4" } else { "" };
+                let mut text = format!("{}{family}", kind.name());
+                if pick(3) == 0 {
+                    text = "BLOCK_OUTCOME".into();
+                }
+                text += &format!("|IP:198.51.100.{}", pick(2));
+                for field in [
+                    "Dropped", "Seconds", "Applied", "Removed", "At", "TTL", "Claims",
+                ] {
+                    if pick(5) > 0 {
+                        text += &format!("|{field}:{}", NUMBERS[pick(NUMBERS.len())]);
+                    }
+                }
+                text += "|Cause:detector: suricata: scan";
+                records.push((NUMBERS[pick(6)].parse().unwrap(), text));
+            }
+            summarize(records.iter().map(|(_, r)| r.as_str()));
+            for (_, row) in regret(records.iter().map(|(at, r)| (*at, r.as_str()))) {
+                row.shadow_counts();
+            }
+        }
+        let widest = "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:18446744073709551615|Seconds:1|Cause:detector: suricata: scan";
+        assert_eq!(summarize([widest; 2].into_iter())[0].1.packets, u64::MAX);
+        let rows = regret([(1_000, widest), (2_000, widest)].into_iter());
+        assert_eq!(rows[0].1.packets, u64::MAX);
     }
 
     /// The gate dates a correction by the event (`At:`) against the block's lifetime on the
