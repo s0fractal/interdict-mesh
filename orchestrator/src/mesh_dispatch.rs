@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use common::text::shown;
 use common::NodeTelemetry;
 use tokio::sync::mpsc;
 
@@ -52,11 +53,18 @@ pub struct WitnessStats {
 /// and the telemetry socket is line-framed: control characters are left out, so a reason
 /// cannot end this line and start forged HEARTBEAT, DB_LOG or DROP_IMMEDIATE lines.
 fn mesh_block_telemetry(node_id: u64, shown: &str, reason: &str) -> String {
-    let reason: String = reason.chars().filter(|c| !c.is_control()).collect();
+    let reason = said(reason);
     format!(
         "DB_LOG:NODE={}|TIER=MeshBlock|IP={}|VEC={}\n",
         node_id, shown, reason
     )
+}
+
+/// A peer's words as this node's log, audit and telemetry repeat them: visible characters only,
+/// as many as a reason may have bytes. Raw, a reason, a target the table refuses or an alert
+/// could write a whole line of this node's log.
+fn said(text: &str) -> String {
+    shown(text, block_table::MAX_REASON_BYTES)
 }
 
 /// A chain head as the mesh carries it: 64 lowercase hex digits.
@@ -87,8 +95,8 @@ impl<B: Blocklist + Send + 'static, M: ConfigMap + 'static> MeshDispatch<B, M> {
     pub async fn peer(&mut self, cmd: MeshCommand) {
         match cmd {
             MeshCommand::Claim { claim } => {
-                let shown = claim.target.clone();
-                let reason = claim.reason.clone();
+                let shown = said(&claim.target);
+                let reason = said(&claim.reason);
                 let issuer = claim.issuer;
                 let expires = claim.expires_ms;
                 // Time is read once the table is held: a wait for it must not shorten the lease.
@@ -297,7 +305,7 @@ impl<B: Blocklist + Send + 'static, M: ConfigMap + 'static> MeshDispatch<B, M> {
                 self.witness_stats.recorded.fetch_add(1, Ordering::Relaxed);
             }
             MeshCommand::Alert { level, message } => {
-                log::info!("[MESH ALERT {:?}] {}", level, message);
+                log::info!("[MESH ALERT {:?}] {}", level, said(&message));
             }
             telemetry @ MeshCommand::Telemetry { .. } => {
                 if let Some(record) = telemetry.telemetry_record() {
@@ -496,6 +504,53 @@ mod tests {
             issued_ms: now,
             expires_ms: Some(now + 60_000),
             reason: "peer detector".into(),
+        }
+    }
+
+    /// What this node logged while the tests of this process ran.
+    struct Log(Mutex<Vec<String>>);
+    impl log::Log for Log {
+        fn enabled(&self, _: &log::Metadata) -> bool {
+            true
+        }
+        fn log(&self, record: &log::Record) {
+            self.0.lock().unwrap().push(record.args().to_string());
+        }
+        fn flush(&self) {}
+    }
+
+    /// A peer's words (a reason, a target the table refuses, an alert) end no line of this node's
+    /// log, audit or outcome and hide none, whatever became of the claim.
+    #[tokio::test]
+    async fn a_peers_words_stay_on_the_line_they_are_given() {
+        static LOG: Log = Log(Mutex::new(Vec::new()));
+        log::set_logger(&LOG).unwrap();
+        log::set_max_level(log::LevelFilter::Info);
+        const WILD: &str = "wild\n[Local Security] forged\r\u{1b}[2K\u{202e}\u{2028}end";
+        let mut n = node("peer-words", Some("198.51.100.80/32"));
+        let claim = |target: &str| Claim {
+            reason: WILD.into(),
+            ..peer_claim(target)
+        };
+        for target in ["198.51.100.81", "198.51.100.80", WILD] {
+            let claim = claim(target);
+            n.dispatch.peer(MeshCommand::Claim { claim }).await;
+        }
+        n.dispatch
+            .peer(MeshCommand::Alert {
+                level: crate::mesh_sync::AlertLevel::Info,
+                message: WILD.repeat(100),
+            })
+            .await;
+        let logged: Vec<String> = LOG.0.lock().unwrap().clone();
+        let ours: Vec<&String> = logged.iter().filter(|l| l.contains("wild")).collect();
+        let audit = n.audit();
+        let kept: Vec<&String> = audit.iter().filter(|l| l.contains("wild")).collect();
+        assert_eq!((ours.len(), kept.len()), (4, 2), "{:?} {:?}", ours, kept);
+        for line in ours.iter().chain(&kept) {
+            assert!(line.chars().all(common::text::visible), "{:?}", line);
+            assert!(line.contains("wild[Local Security] forged[2Kend"));
+            assert!(line.len() < 700, "{}", line.len());
         }
     }
 

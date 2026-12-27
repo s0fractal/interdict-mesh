@@ -163,7 +163,7 @@ fn decide(line: &str, filter: &Filter) -> Option<Alert> {
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| common::text::visible(*c))
         .take(160)
         .collect();
     let at_ms = event

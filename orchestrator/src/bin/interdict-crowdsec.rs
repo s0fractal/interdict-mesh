@@ -232,7 +232,7 @@ fn batch_from(body: &str, origins: &[String]) -> Result<Batch, String> {
             field("duration")
         )
         .chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| common::text::visible(*c))
         .take(160)
         .collect();
         // The decision id names the event: a decision replayed by `startup=true` after an

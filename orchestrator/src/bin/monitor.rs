@@ -72,7 +72,7 @@ fn read_new_events(reader: &mut Option<Reader>, events: &mut Vec<AuditEvent>) ->
         {
             let log_str = String::from_utf8_lossy(&record.payload)
                 .chars()
-                .filter(|c| !c.is_control())
+                .filter(|c| common::text::visible(*c))
                 .collect::<String>()
                 .trim()
                 .to_string();
@@ -174,7 +174,7 @@ fn dump(path: &str) -> ! {
             Ok(Some(r)) => {
                 let text: String = String::from_utf8_lossy(&r.payload)
                     .chars()
-                    .filter(|c| !c.is_control())
+                    .filter(|c| common::text::visible(*c))
                     .collect();
                 let _ = writeln!(out, "{}\t{}\t{}", r.seq, r.timestamp_ms, text);
             }

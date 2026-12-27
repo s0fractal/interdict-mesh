@@ -581,6 +581,7 @@ pub mod load;
 pub mod replay;
 pub mod shadow;
 pub mod storm;
+pub mod text;
 pub mod wire;
 
 #[cfg(feature = "std")]
