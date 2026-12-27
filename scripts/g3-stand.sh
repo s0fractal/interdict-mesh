@@ -61,9 +61,9 @@ in_ns() { local n=$1; shift; ip netns exec "g3-$n" "$@"; }
 reaches() { in_ns "$1" ping -c 1 -W 1 -I "$2" "$3" >/dev/null 2>&1; }   # reaches <ns> <from> <to>
 fails_to_reach() { ! in_ns "$1" ping -c 2 -i 0.3 -W 1 -I "$2" "$3" >/dev/null 2>&1; }
 audit() { "$MON" --dump "$WORK/$1/audit.log" 2>/dev/null; }
-has() { local dump; dump=$(audit "$1") && grep -aqF -- "$2" <<<"$dump"; }
+has() { local node=$1 text=$2 dump; dump=$(audit "$node") && grep -aqF -- "$text" <<<"$dump"; }
 # lacks <node> <text>: its log was read whole and holds no such text; a log nobody could read shows nothing.
-lacks() { local dump; dump=$(audit "$1") && ! grep -aqF -- "$2" <<<"$dump"; }
+lacks() { local node=$1 text=$2 dump; dump=$(audit "$node") && ! grep -aqF -- "$text" <<<"$dump"; }
 wait_for() {   # wait_for <seconds> <command...>
     local until=$((SECONDS + $1)); shift
     while [ "$SECONDS" -lt "$until" ]; do "$@" && return 0; sleep 0.5; done

@@ -139,8 +139,9 @@ mod tests {
         reports.apply(&parse("fastnetmon|10.0.0.1|incoming|0|unban").unwrap(), t0);
         assert_eq!(reports.active(t0), 1, "unban clears only its victim");
 
+        assert_eq!(reports.active(t0 + Duration::from_secs(599)), 1);
         assert_eq!(
-            reports.active(t0 + Duration::from_secs(601)),
+            reports.active(t0 + Duration::from_secs(600)),
             0,
             "a lost unban cannot pin the node"
         );

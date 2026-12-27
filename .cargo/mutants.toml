@@ -38,7 +38,6 @@ exclude_re = [
     # `tests/shadow_verdicts_cli.rs` (`the_monitor_binary_prints_shadow_verdicts_for_the_bridge`)
     # with `--shadow-verdicts` (ADR-0036).
     "bin/monitor.rs:\\d+:\\d+: replace main -> io::Result<\\(\\)> with Ok\\(\\(\\)\\)$",
-    "bin/monitor.rs:\\d+:\\d+: delete match arm Some\\(\"--(regret|outcomes|shadow-verdicts)\"\\) in main$",
     # The IPC handlers lock a SharedBlockTable over the kernel map (KernelBlocklist), so no unit
     # test can call them; the XDP smoke checks their replies exactly (event ids: OK ack, applied,
     # duplicate; a retraction: OK lifted, then duplicate). Their reply logic is unit-tested in

@@ -942,21 +942,45 @@ fn regret_report(args: &[String]) -> ! {
     std::process::exit(code)
 }
 
+/// What the command line asks for.
+#[derive(Debug, PartialEq, Eq)]
+enum Mode<'a> {
+    Live,
+    Verify(&'a str),
+    Dump(&'a str),
+    Outcomes(&'a str),
+    Regret,
+    ShadowVerdicts,
+}
+
+/// `None`: no mode of the monitor. A mistyped option, or a path alone, opened the live view of
+/// this node's own log.
+fn mode<'a>(given: &[&'a str]) -> Option<Mode<'a>> {
+    Some(match given {
+        [] => Mode::Live,
+        ["--verify"] => Mode::Verify(DB_FILE),
+        ["--verify", path] => Mode::Verify(path),
+        ["--dump"] => Mode::Dump(DB_FILE),
+        ["--dump", path] => Mode::Dump(path),
+        ["--outcomes"] => Mode::Outcomes(DB_FILE),
+        ["--outcomes", path] => Mode::Outcomes(path),
+        ["--regret", ..] => Mode::Regret,
+        ["--shadow-verdicts", ..] => Mode::ShadowVerdicts,
+        _ => return None,
+    })
+}
+
 fn main() -> io::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let given: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
-    match given.as_slice() {
-        [] => {} // the live view below
-        ["--verify"] => verify(DB_FILE),
-        ["--verify", path] => verify(path),
-        ["--dump"] => dump(DB_FILE),
-        ["--dump", path] => dump(path),
-        ["--outcomes"] => outcomes(DB_FILE),
-        ["--outcomes", path] => outcomes(path),
-        ["--regret", ..] => regret_report(&args),
-        ["--shadow-verdicts", ..] => shadow_verdicts(&args),
-        // A mistyped option, or a path alone, opened the live view of this node's own log.
-        _ => {
+    match mode(&given) {
+        Some(Mode::Live) => {} // below
+        Some(Mode::Verify(path)) => verify(path),
+        Some(Mode::Dump(path)) => dump(path),
+        Some(Mode::Outcomes(path)) => outcomes(path),
+        Some(Mode::Regret) => regret_report(&args),
+        Some(Mode::ShadowVerdicts) => shadow_verdicts(&args),
+        None => {
             eprintln!(
                 "usage: monitor [--verify | --dump | --outcomes | --regret | --shadow-verdicts [AUDIT_LOG]]; \
                  without arguments, the live view of {DB_FILE}"
@@ -1378,6 +1402,27 @@ mod tests {
             1,
             "the lift is in the window"
         );
+    }
+
+    #[test]
+    fn the_command_line_names_one_mode_or_none() {
+        for (given, want) in [
+            (&[][..], Some(Mode::Live)),
+            (&["--verify"], Some(Mode::Verify(DB_FILE))),
+            (&["--verify", "a.log"], Some(Mode::Verify("a.log"))),
+            (&["--dump"], Some(Mode::Dump(DB_FILE))),
+            (&["--dump", "a.log"], Some(Mode::Dump("a.log"))),
+            (&["--outcomes"], Some(Mode::Outcomes(DB_FILE))),
+            (&["--outcomes", "a.log"], Some(Mode::Outcomes("a.log"))),
+            (&["--regret"], Some(Mode::Regret)),
+            (&["--regret", "a.log", "--shadow-gate"], Some(Mode::Regret)),
+            (&["--shadow-verdicts", "a.log"], Some(Mode::ShadowVerdicts)),
+            (&["--verfiy"], None),
+            (&["a.log"], None),
+            (&["--dump", "a.log", "b.log"], None),
+        ] {
+            assert_eq!(mode(given), want, "{given:?}");
+        }
     }
 
     /// Every kind of record with numbers at their bounds, in any order: the reports are made, and
