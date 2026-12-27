@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::mesh_sync::settled;
+use common::text::shown;
 
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
@@ -1794,7 +1795,7 @@ impl<B: Blocklist> BlockTable<B> {
                     (ClaimKind::Detector, true) => "detector".to_string(),
                     (ClaimKind::Detector, false) => format!("peer {}", h.claim.issuer),
                 };
-                format!("{}: {}", who, h.claim.reason)
+                format!("{}: {}", who, shown(&h.claim.reason, MAX_REASON_BYTES))
             }
             None => "unknown".to_string(),
         }
@@ -4792,7 +4793,7 @@ mod tests {
             target: "203.0.113.60".into(),
             issued_ms: T0 - S,
             expires_ms: Some(T0 + 600 * S),
-            reason: "suricata: sid:2001219".into(),
+            reason: "suricata: \nsid:\u{1b}2001219".into(),
         };
         t.adopt(peer, true, T0);
         // A later local decision on the same target does not change who applied it.

@@ -64,7 +64,7 @@ fn report_line(args: &[String]) -> Result<String, String> {
     };
     let clean = |s: &str| -> String {
         s.chars()
-            .filter(|c| !c.is_control() && *c != '|')
+            .filter(|c| common::text::visible(*c) && *c != '|')
             .take(64)
             .collect()
     };

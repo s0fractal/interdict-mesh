@@ -599,6 +599,68 @@ mod tests {
         assert_eq!(report.exit_status(), 1);
     }
 
+    /// A run whose start and records hold numbers at their bounds is replayed or named as
+    /// insufficient; the table's clock and durations are the log's, not this node's.
+    #[test]
+    fn a_log_of_extreme_numbers_is_replayed_without_a_wrap() {
+        const NUMBERS: [&str; 12] = [
+            "0",
+            "1",
+            "600",
+            "9223372036854775807",
+            "9223372036854775808",
+            "18446744073709551615",
+            "18446744073709551616",
+            "18446744073709552",
+            "-1",
+            "",
+            "unknown",
+            "1e9",
+        ];
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut pick = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 16) as usize % n
+        };
+        let mut compared = 0;
+        for _ in 0..2_000 {
+            let bound = |n: usize| NUMBERS[n].parse().unwrap();
+            let mut lines = vec![start(bound(pick(6)), bound(pick(6)))];
+            for _ in 0..12 {
+                let kind = Kind::ALL[pick(Kind::ALL.len())];
+                let family = if kind.by_family() { "_V4" } else { "" };
+                let mut text = format!("{}{family}", kind.name());
+                if pick(12) > 0 {
+                    // Mostly the kinds that change or compare the decision state.
+                    let tags = [
+                        "DYNAMIC_BLOCK_V4",
+                        "DYNAMIC_BLOCK_V4",
+                        "DETECTOR_RETRACT",
+                        "OPERATOR_BAN_V4",
+                        "OPERATOR_UNBAN_V4",
+                        "OPERATOR_FLUSH",
+                        "OPERATOR_FLUSH_ALL",
+                    ];
+                    text = tags[pick(tags.len())].into();
+                }
+                text += &format!("|IP:198.51.100.{}", pick(2));
+                text += &format!("|Event:suricata/{}", pick(3));
+                for field in ["At", "Ttl", "TTL", "Result"] {
+                    if pick(5) > 0 {
+                        text += &format!("|{field}:{}", NUMBERS[pick(NUMBERS.len())]);
+                    }
+                }
+                text += "|Reason:suricata: scan|Enforced|Claim:new";
+                lines.push(text);
+            }
+            let report = run(&lines);
+            compared += report.reproduced + report.mismatch_count;
+        }
+        assert!(compared > 1_000, "only {compared} records were compared");
+    }
+
     #[test]
     fn foreign_build_diagnostics_cannot_grow_with_each_run() {
         let lines = (0..65)

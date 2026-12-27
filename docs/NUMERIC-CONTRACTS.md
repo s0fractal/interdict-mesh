@@ -476,8 +476,8 @@ As the code declares them (`docs/numeric-contract-exemptions.json`, held to the 
 | orchestrator/src/bin/monitor.rs | `display_fields()` | `30` | cli-display | The characters of a record shown when it has no snippet |
 | orchestrator/src/bin/monitor.rs | `dump()` | `1, 1` | exit-code | The exit status of a command that failed |
 | orchestrator/src/bin/monitor.rs | `get_ebpf_active_blocks()` | `16, 4, 8` | protocol-format | How bpftool prints a key: hexadecimal, after the prefix's length |
-| orchestrator/src/bin/monitor.rs | `main()` | `2, 2, 2, 78, 8, 2` | cli-display | The width of a line, and the latest events shown; the pause between two pictures; and the place of an argument |
-| orchestrator/src/bin/monitor.rs | `outcomes()` | `2, 100.0, 1` | cli-display | Per cent, of at least one block, and the middle of a list |
+| orchestrator/src/bin/monitor.rs | `main()` | `2, 78, 8, 2` | cli-display | The exit code of a refused command line; the width of a line, the latest events shown, and the pause between two pictures |
+| orchestrator/src/bin/monitor.rs | `outcomes()` | `1, 2, 100.0, 1` | cli-display | The exit code of a log that does not read; per cent, of at least one block, and the middle of a list |
 | orchestrator/src/bin/monitor.rs | `parse_regret_args()` | `2, 2, 3, 4` | identifier | Which argument after --shadow-gate is the share, and how many to step over |
 | orchestrator/src/bin/monitor.rs | `regret_counted()` | `1000, 1000, 1000` | time-unit | Milliseconds in a second |
 | orchestrator/src/bin/monitor.rs | `run_regret_report()` | `2, 1, 100.0, 1` | cli-display | Per cent, of at least one block; and the exit status: 1 for failed, 2 for not made |
