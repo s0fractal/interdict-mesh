@@ -320,7 +320,12 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           PR: ${{ github.event.pull_request.number }}
-        run: python3 scripts/contract-store.py weakened --base "$BASE" --pr "$PR"
+        # Both scripts are the base's: one pull request could otherwise drop a witness and the check that sees it.
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE"
+          trusted=$(mktemp -d)
+          for f in contract-store.py witness-pin.py; do git show "$BASE:scripts/$f" > "$trusted/$f"; done
+          python3 -I "$trusted/contract-store.py" --root "$PWD" weakened --base "$BASE" --pr "$PR"
 
       - name: Cited evidence exists (tests in the compiler's list, metrics, flags, ADRs, paths)
         if: matrix.policy_checks && matrix.part == 'test'
@@ -370,6 +375,7 @@ jobs:
           python3 scripts/test_witness_pin.py
           python3 scripts/test_task_inputs.py
           python3 scripts/test_contract_store.py
+          python3 scripts/test_loss_step.py
           python3 scripts/test_shadow_bridge.py
           python3 scripts/test_mode_compiler.py
           python3 scripts/test_source_challenge.py

@@ -216,7 +216,8 @@ def owner_only(signers: str) -> bool:
 def weakened(base: str, pr: int) -> int:
     """On a pull request: what it takes back of the active pins at `base` needs an accept by a second model family
     (ADR-0041). The agents' key signs any manifest, so the signature alone tells no reader that anyone else looked;
-    silence, which lets the merge gate merge an addition, never lets it merge a loss."""
+    silence, which lets the merge gate merge an addition, never lets it merge a loss. Whose key counts, who may accept and
+    of what family each is are the base's rules: a pull request that names its own accepter has none."""
     if owner_only(at_commit(base, ".github/witness-signers").decode()):
         print("ok   the base still asks the owner's signature for the active pins: that check decides")
         return 0
@@ -229,9 +230,9 @@ def weakened(base: str, pr: int) -> int:
         print("note", x)
     from warrant.engine import assess
     from warrant.store import Store
-    doc = json.loads((pin.ROOT / ".warrant/v3.json").read_text())
+    doc = json.loads(at_commit(base, ".warrant/v3.json"))
     rep = assess(Store(pin.ROOT / ".warrant").snapshot(), doc["trust"], doc["profile"])
-    families = json.loads((pin.ROOT / ".warrant/merge.json").read_text())["actor_families"]
+    families = json.loads(at_commit(base, ".warrant/merge.json"))["actor_families"]
     who = second_family(rep, pin.store_records(pin.ROOT), families, pr, pins)
     if who:
         print(f"ok   {len(lost)} taken back, accepted by {', '.join(who)}")
