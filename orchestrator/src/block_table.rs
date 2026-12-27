@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::mesh_sync::settled;
+use common::text::shown;
 
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
@@ -1589,16 +1590,23 @@ impl<B: Blocklist> BlockTable<B> {
     /// Whether this (source, event id) was recorded within EVENT_MEMORY. Forgets older events
     /// first; records nothing.
     fn event_seen(&mut self, source: &str, event: &str, now_ms: u64) -> bool {
+        self.forget_old_events(now_ms);
+        self.events.contains_key(&event_key(source, event))
+    }
+
+    /// Forgets the events past EVENT_MEMORY. The state file drops them too: a restart by an early
+    /// clock would remember them as long as they had left when the file was written.
+    fn forget_old_events(&mut self, now_ms: u64) {
         while let Some(&(key, seen)) = self.event_order.front() {
             if age_ms(seen, now_ms) <= ms(EVENT_MEMORY) {
                 break;
             }
             self.event_order.pop_front();
+            self.dirty = true;
             if self.events.get(&key) == Some(&seen) {
                 self.events.remove(&key);
             }
         }
-        self.events.contains_key(&event_key(source, event))
     }
 
     /// Records an event the table acted on, making room in MAX_EVENTS by forgetting the oldest.
@@ -1671,7 +1679,11 @@ impl<B: Blocklist> BlockTable<B> {
             }
         }
         let key = event.map(|(source, id)| event_key(source, id));
+        let told_apart = self.sources.len();
         let source = source.map_or(DEFAULT_SOURCE, |name| self.source_index(name));
+        // The file keeps the names: the last place taken by a source whose reason finds no room
+        // would otherwise go to another one after a restart.
+        self.dirty |= self.sources.len() != told_apart;
         match self.add_detection_from(net, reason, now_ms, key, source, requested) {
             Ok(added) => {
                 if let Some((source, id)) = event {
@@ -1732,6 +1744,7 @@ impl<B: Blocklist> BlockTable<B> {
             .map_or(0, |s| s.count);
         let count = had.saturating_add(1);
         self.remember_strikes(net, count, past(now_ms));
+        self.dirty = true;
         count
     }
 
@@ -1786,7 +1799,7 @@ impl<B: Blocklist> BlockTable<B> {
                     (ClaimKind::Detector, true) => "detector".to_string(),
                     (ClaimKind::Detector, false) => format!("peer {}", h.claim.issuer),
                 };
-                format!("{}: {}", who, h.claim.reason)
+                format!("{}: {}", who, shown(&h.claim.reason, MAX_REASON_BYTES))
             }
             None => "unknown".to_string(),
         }
@@ -2279,6 +2292,7 @@ impl<B: Blocklist> BlockTable<B> {
             .support_reasons
             .saturating_add(left)
             .saturating_sub(before);
+        self.dirty |= left != before;
         if empty {
             self.support.remove(&net);
         }
@@ -2446,13 +2460,23 @@ impl<B: Blocklist> BlockTable<B> {
     }
 
     /// Writes the retraction record of `id`, new or held, and keeps `own_records`. The caller has
-    /// found the room.
+    /// found the room. An own record is saved: a change of it, also of its end alone, which a peer's
+    /// retraction of the same claim moves, marks the table changed.
     fn record_retraction(&mut self, id: &ClaimId, write: impl FnOnce(&mut Retraction)) {
+        let node = self.node_id;
+        let saved = |r: &Retraction| {
+            r.own(node)
+                .then(|| (r.operator, r.by_nodes.contains(&node), r.forget_ms))
+        };
         let r = self.retractions.entry(id.clone()).or_default();
-        let was = r.own(self.node_id);
+        let was = saved(r);
         write(r);
-        if !was && r.own(self.node_id) {
+        let is = saved(r);
+        if was.is_none() && is.is_some() {
             self.own_records += 1;
+        }
+        if was != is {
+            self.dirty = true;
         }
     }
 
@@ -3120,6 +3144,7 @@ impl<B: Blocklist> BlockTable<B> {
             !list.is_empty()
         });
         self.support_reasons = reasons;
+        self.dirty |= !touched.is_empty();
         // Claims whose local end came are handled once, not on every later tick (R26-06). A peer's
         // frees its slot, even while it lives elsewhere. One whose own end came leaves the counts now,
         // whenever its turn comes to be forgotten.
@@ -3159,25 +3184,35 @@ impl<B: Blocklist> BlockTable<B> {
         touched.extend(self.admit_waiting(issuers, now_ms));
         // A forgotten record must not leave its target's kernel entry stale.
         let (claims, node, own_records) = (&self.claims, self.node_id, &mut self.own_records);
+        let mut saved_forgotten = false;
         self.retractions.retain(|id, r| {
             // The same bound as a lease record (`lease_kept`): LEASE-C1.
             let keep = lease_kept(r.forget_ms, now_ms);
             if !keep {
                 *own_records = own_records.saturating_sub(usize::from(r.own(node)));
+                saved_forgotten |= r.own(node);
                 if let Some(h) = claims.get(id) {
                     touched.push(h.net);
                 }
             }
             keep
         });
+        if saved_forgotten {
+            self.dirty = true;
+        }
         let before = self.lease_ends.len();
         self.lease_ends
             .retain(|_, (_, expires)| lease_kept(*expires, now_ms));
         if self.lease_ends.len() != before {
             self.dirty = true;
         }
+        self.forget_old_events(now_ms);
+        let before = self.strikes.len();
         self.strikes
             .retain(|_, s| age_ms(s.last, now_ms) <= ms(STRIKE_MEMORY));
+        if self.strikes.len() != before {
+            self.dirty = true;
+        }
         while let Some(&(net, turn)) = self.strike_order.front() {
             if self.strikes.get(&net).map(|s| s.turn) == Some(turn) {
                 break;
@@ -3427,6 +3462,16 @@ impl<B: Blocklist> BlockTable<B> {
         self.dirty
     }
 
+    /// Before a stopping node's last write: what is remembered for a time counts as changed, so
+    /// the file says how long it has left now and not at the last change, hours ago perhaps. A
+    /// clock that reads early at the next start (no RTC, ADR-0017) has only that to go by. A table
+    /// that remembers nothing writes nothing: a file kept aside unread is not papered over.
+    pub fn renew_times(&mut self) {
+        if !(self.events.is_empty() && self.strikes.is_empty() && self.support.is_empty()) {
+            self.dirty = true;
+        }
+    }
+
     /// The durable part in the order the state file keeps it. The node itself takes it unsorted
     /// ([`Self::take_persisted_unsorted`]) and lets the writer sort. Not `cfg(test)`: pinned
     /// witnesses reach it, and a test item they reach is part of their pins.
@@ -3545,6 +3590,8 @@ impl<B: Blocklist> BlockTable<B> {
 
     /// Restores this node's decisions after a restart. `allowed` re-checks each target against
     /// the current never-block policy (it may have changed). Returns (restored, refused).
+    /// What was over by now is left out, and the table is marked changed so that it leaves the
+    /// file too: the next start may be by an earlier clock, which would take it back.
     pub fn restore(
         &mut self,
         state: Persisted,
@@ -3582,8 +3629,10 @@ impl<B: Blocklist> BlockTable<B> {
                     restored_past(*seen),
                 ))
             })
-            .filter(|(_, seen)| age_ms(*seen, now_ms) <= ms(EVENT_MEMORY))
             .collect();
+        let read = events.len();
+        events.retain(|(_, seen)| age_ms(*seen, now_ms) <= ms(EVENT_MEMORY));
+        let mut over = events.len() != read;
         events.sort_by_key(|(_, seen)| *seen);
         let skip = events.len().saturating_sub(MAX_EVENTS);
         // The runtime bound holds from the first moment: the oldest are dropped, as
@@ -3641,6 +3690,8 @@ impl<B: Blocklist> BlockTable<B> {
                         continue;
                     }
                     self.note_support_from(net, event, until, source);
+                } else {
+                    over = true;
                 }
             }
         }
@@ -3650,7 +3701,9 @@ impl<B: Blocklist> BlockTable<B> {
                 restored_end(self, end),
                 expires.map(|e| restored_end(self, e)),
             );
-            if lease_kept(expires, now_ms) && self.lease_ends.len() < MAX_KNOWN_CLAIMS {
+            if !lease_kept(expires, now_ms) {
+                over = true;
+            } else if self.lease_ends.len() < MAX_KNOWN_CLAIMS {
                 self.lease_ends.insert(id, (end, expires));
             }
         }
@@ -3698,10 +3751,9 @@ impl<B: Blocklist> BlockTable<B> {
                 let most = saved.map_or(u64::MAX, |_| now_ms.saturating_add(whole));
                 restored_end(self, e).min(most)
             });
-            if claim.issuer != self.node_id
-                || claim.kind == ClaimKind::Static
-                || end.is_some_and(|e| e <= now_ms)
-            {
+            let ended = end.is_some_and(|e| e <= now_ms);
+            if claim.issuer != self.node_id || claim.kind == ClaimKind::Static || ended {
+                over |= ended;
                 refused += 1;
                 continue;
             }
@@ -3745,6 +3797,7 @@ impl<B: Blocklist> BlockTable<B> {
         }
         dropped.log();
         self.restore_dropped = dropped;
+        self.dirty |= over;
         self.settle(nets, now_ms);
         (restored, refused)
     }
@@ -4754,7 +4807,7 @@ mod tests {
             target: "203.0.113.60".into(),
             issued_ms: T0 - S,
             expires_ms: Some(T0 + 600 * S),
-            reason: "suricata: sid:2001219".into(),
+            reason: "suricata: \nsid:\u{1b}2001219".into(),
         };
         t.adopt(peer, true, T0);
         // A later local decision on the same target does not change who applied it.
@@ -9024,6 +9077,174 @@ mod tests {
         assert_eq!(ttl(&mut r, last + 300 * S), 60 * S);
     }
 
+    /// A repeat counts on disk also where nothing else changes: a longer block stands, the detector
+    /// names no event, and the memory of reasons is full (antigravity, dbec28047cec).
+    #[test]
+    fn a_repeat_with_no_room_for_its_reason_is_still_saved() {
+        let mut t = table(1, 64);
+        t.support_reasons = MAX_SUPPORT_REASONS;
+        let long = signal(&mut t, "ids", "1", "203.0.113.9", T0, Some(600)).unwrap();
+        let mut file = t.take_persisted(T0);
+        for repeat in 1..=2 {
+            let now = T0 + repeat * S;
+            assert_eq!(
+                detect(&mut t, "203.0.113.9", now).id(),
+                long.claim.id(),
+                "the longer block stands"
+            );
+            assert!(t.support.is_empty(), "no room for a reason");
+            if t.dirty() {
+                file = t.take_persisted(now);
+            }
+        }
+        let mut r = table(1, 64);
+        r.restore(file, |_| true, T0 + 3 * S);
+        let later = T0 + 700 * S;
+        for (t, which) in [(&mut t, "steady"), (&mut r, "restarted")] {
+            t.tick(later);
+            let end = detect(t, "203.0.113.9", later).expires_ms.unwrap();
+            assert_eq!(end - later, 240 * S, "the third of its count, {which}");
+        }
+    }
+
+    /// What the node forgets after its 24 h leaves the file too, at the tick and to the millisecond;
+    /// otherwise a start by an early clock would remember it for a day more.
+    #[test]
+    fn a_count_and_an_event_past_their_day_leave_the_state_file() {
+        let day = ms(STRIKE_MEMORY);
+        let mut struck = table(1, 64);
+        struck.strike(ip("203.0.113.9"), T0);
+        let mut told = table(1, 64);
+        assert!(told.first_sighting("ids", "1", T0));
+        for (mut t, what) in [(struck, "a count"), (told, "an event")] {
+            assert!(t.dirty(), "{what}");
+            t.take_persisted(T0);
+            t.tick(T0 + day);
+            assert!(!t.dirty(), "{what} is kept for its day");
+            t.tick(T0 + day + 1);
+            assert!(t.dirty(), "{what} is forgotten");
+            let left = t.take_persisted(T0 + day + 1);
+            assert!(left.strikes.is_empty() && left.events.is_empty());
+            t.tick(T0 + day + 2);
+            assert!(!t.dirty(), "once");
+        }
+    }
+
+    /// What a restart finds over leaves the file as well, though the node that starts remembers
+    /// none of it: the next start may be by an early clock, and would take it back (Codex on
+    /// #213). What is not over makes no write.
+    #[test]
+    fn what_a_restart_finds_over_leaves_the_state_file() {
+        let saved = |what: &str| {
+            let mut t = table(1, 64);
+            let net = ip("203.0.113.9");
+            match what {
+                "an event" => assert!(t.first_sighting("ids", "1", T0)),
+                "a reason" => t.note_support(net, None, Some(T0 + 60 * S)),
+                _ => {
+                    t.add_local(net, ClaimKind::Detector, "test", T0).unwrap();
+                }
+            }
+            let mut file = t.take_persisted(T0);
+            if what == "a block" || what == "a lease" {
+                file.support.clear();
+                file.strikes.clear();
+            }
+            if what == "a lease" {
+                let end = T0 + 60 * S;
+                file.peer_ends = vec![(file.claims.remove(0).id(), end, Some(end))];
+            }
+            file
+        };
+        for what in ["an event", "a reason", "a block", "a lease"] {
+            let restarted = |now: u64| {
+                let mut r = table(1, 64);
+                r.restore(saved(what), |_| true, now);
+                r
+            };
+            let kept = |file: &Persisted| {
+                file.events.len() + file.support.len() + file.claims.len() + file.peer_ends.len()
+            };
+            let mut soon = restarted(T0 + S);
+            // A reason taken back is noted anew, which marks the table by itself.
+            assert_eq!(soon.dirty(), what == "a reason", "{what} is not over");
+            assert_eq!(kept(&soon.take_persisted(T0 + S)), 1, "{what}");
+            let late = T0 + 40 * ms(EVENT_MEMORY);
+            let mut r = restarted(late);
+            assert!(r.dirty(), "{what} is over");
+            assert_eq!(kept(&r.take_persisted(late)), 0, "{what}");
+        }
+    }
+
+    /// A source that takes a place among the told-apart ones is saved with it, also when its
+    /// reason is not (Codex on #213): else the next source gets the place after a restart.
+    #[test]
+    fn a_source_first_heard_is_saved_though_its_reason_finds_no_room() {
+        let mut t = table(1, 64);
+        t.support_reasons = MAX_SUPPORT_REASONS;
+        signal(&mut t, "s0", "1", "203.0.113.9", T0, Some(600)).unwrap();
+        let hear = |t: &mut BlockTable<FakeLists>, name: &str| {
+            t.take_persisted(T0);
+            let ttl = Some(Duration::from_secs(10));
+            let got = t.detect_from(ip("203.0.113.9"), "test", T0 + S, Some(name), None, ttl);
+            assert!(matches!(got, Detected::Added(_)));
+            t.dirty()
+        };
+        assert!(hear(&mut t, "a"), "a new name");
+        assert!(!hear(&mut t, "a"), "a known one");
+        let names = t.take_persisted(T0 + S).sources;
+        assert_eq!(names, ["s0", "a"]);
+    }
+
+    /// A reason dropped because it ran out leaves the file, as at a tick, which finds it no more.
+    #[test]
+    fn a_reason_that_ran_out_before_a_tick_leaves_the_state_file() {
+        let mut t = table(1, 64);
+        let net = ip("203.0.113.9");
+        t.note_support(net, None, Some(T0 + S));
+        t.take_persisted(T0);
+        t.forget_ended_support(net, T0);
+        assert!(!t.dirty(), "it still runs");
+        t.forget_ended_support(net, T0 + S);
+        assert!(t.dirty(), "it ran out");
+    }
+
+    /// The end of one reason of a block that other reasons keep is saved at the tick that finds it.
+    #[test]
+    fn a_reason_over_at_a_tick_leaves_the_state_file_though_its_block_holds() {
+        let mut t = table(1, 64);
+        assert!(signal(&mut t, "a", "short", "203.0.113.9", T0, Some(2)).is_some());
+        assert!(signal(&mut t, "a", "long", "203.0.113.9", T0, Some(600)).is_some());
+        t.tick(T0);
+        t.take_persisted(T0);
+        t.tick(T0 + S);
+        assert!(!t.dirty(), "both still run");
+        t.tick(T0 + 3 * S);
+        assert_eq!(t.support_reasons, 1);
+        assert!(t.dirty(), "one is over");
+    }
+
+    /// A stopping node writes what it remembers for a time again, whichever kind it is; one that
+    /// remembers nothing writes nothing.
+    #[test]
+    fn a_stopping_node_renews_the_times_it_saves() {
+        let mut t = table(1, 64);
+        t.renew_times();
+        assert!(!t.dirty(), "nothing is remembered");
+        let mut struck = table(1, 64);
+        struck.strike(ip("203.0.113.9"), T0);
+        let mut told = table(1, 64);
+        assert!(told.first_sighting("ids", "1", T0));
+        let mut held = table(1, 64);
+        held.note_support(ip("203.0.113.9"), None, Some(T0 + 60 * S));
+        for (mut t, what) in [(struck, "a count"), (told, "an event"), (held, "a reason")] {
+            t.take_persisted(T0);
+            assert!(!t.dirty());
+            t.renew_times();
+            assert!(t.dirty(), "{what}");
+        }
+    }
+
     /// A file written long after the last strike: what was over of its 24 h then is over, also
     /// when the clock at the restart reads earlier than the write (Codex on #197).
     #[test]
@@ -10198,7 +10419,7 @@ mod source_mode_tests {
             "203.0.113.0/24",
             "2001:db8::1",
         ];
-        const SOURCES: &[&str] = &["ids", "crowdsec"];
+        const SOURCES: &[&str] = &["ids", "crowdsec", "waf"];
 
         #[derive(Clone, Debug)]
         enum Op {
@@ -10396,30 +10617,61 @@ mod source_mode_tests {
             }
         }
 
+        /// What `op` brings before the node acts: time, or a claim of peer 2.
+        fn arrive(op: &Op, now: &mut u64, peers: &mut Vec<(usize, Claim)>) {
+            match op {
+                Op::Pass(ms) => *now += ms,
+                Op::Peer(i, ttl) => peers.push((
+                    *i,
+                    Claim {
+                        issuer: 2,
+                        kind: ClaimKind::Detector,
+                        target: TARGETS[*i].into(),
+                        issued_ms: *now,
+                        expires_ms: Some(*now + ttl * SM_S),
+                        reason: "peer".into(),
+                    },
+                )),
+                _ => {}
+            }
+        }
+
         proptest! {
             #![proptest_config(ProptestConfig {
                 cases: std::env::var("SOKOL_FUZZ_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(2048),
                 max_shrink_iters: 20_000,
                 ..ProptestConfig::default()
             })]
+            /// Whatever changes what the state file would hold marks the table changed: the node
+            /// writes the file for nothing else, so a restart loses a change left unmarked.
+            #[test]
+            fn no_change_to_what_is_saved_is_left_unmarked(ops in prop::collection::vec(op(), 1..40)) {
+                let mut node = Node::new();
+                let mut peers: Vec<(usize, Claim)> = Vec::new();
+                let mut now = SM_T0;
+                for (n, op) in ops.iter().enumerate() {
+                    // Written before the time passes: what runs out meanwhile is still in the file.
+                    let mut before = node.t.take_persisted(now);
+                    arrive(op, &mut now, &mut peers);
+                    if matches!(op, Op::Pass(_) | Op::Tick) {
+                        node.t.tick(now);
+                    }
+                    node.step(op, now, &peers);
+                    if !node.t.dirty() {
+                        let after = node.t.take_persisted(now);
+                        before.saved_ms = after.saved_ms;
+                        prop_assert_eq!(before, after, "step {} {:?}", n, op);
+                    }
+                }
+            }
+
             #[test]
             fn when_the_node_ticks_changes_no_answer(ops in prop::collection::vec(op(), 1..40)) {
                 let (mut often, mut rarely) = (Node::new(), Node::new());
                 let mut peers: Vec<(usize, Claim)> = Vec::new();
                 let mut now = SM_T0;
                 for (n, op) in ops.iter().enumerate() {
-                    match op {
-                        Op::Pass(ms) => now += ms,
-                        Op::Peer(i, ttl) => peers.push((*i, Claim {
-                            issuer: 2,
-                            kind: ClaimKind::Detector,
-                            target: TARGETS[*i].into(),
-                            issued_ms: now,
-                            expires_ms: Some(now + ttl * SM_S),
-                            reason: "peer".into(),
-                        })),
-                        _ => {}
-                    }
+                    arrive(op, &mut now, &mut peers);
                     often.t.tick(now);
                     let (a, b) = (often.step(op, now, &peers), rarely.step(op, now, &peers));
                     prop_assert_eq!(a, b, "step {} {:?}: ticked, not", n, op);

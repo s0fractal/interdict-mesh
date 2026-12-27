@@ -166,7 +166,7 @@ bound is a row of [INVARIANTS.md](INVARIANTS.md); an entry cites it.
 | NC-STALE-AFTER | `crate::state_store::STALE_AFTER` | 5 | s | a change waiting for its state write | compile-time constant | a change not durable after this long makes the node DEGRADED | a bound on when it becomes durable | ADR-0013 |
 | NC-COPY-SPACING | `crate::state_store::COPY_SPACING` | 4 | times the previous copy's duration | state copies handed to the writer | compile-time constant | a copy starts at least this many times its predecessor's duration after that one started, so copies hold the table lock at most a quarter of the time | a wall-clock period between copies | ADR-0013 |
 | NC-STATE-RETRY | `crate::state_store::RETRY_AFTER` | 1 | s | a state write that failed | compile-time constant | it is tried again after this pause, or at once when a newer state is handed over, which then takes its place | that the next write succeeds: a file that stays old is reported by NC-STALE-AFTER | ADR-0013 |
-| NC-FINAL-STATE-WAIT | `orchestrator/src/main.rs:persist_now(&state_store,&blocks,Duration::from_secs(5))` | 5 | s | the last state write, at shutdown | written in the code | shutdown waits at most this long for it, and a write not confirmed by then is an error in the log | that the last decisions are on disk when the node stops: without the confirmation the file may be the previous one | R26-04 |
+| NC-FINAL-STATE-WAIT | `orchestrator/src/main.rs:persist_last(&state_store,&blocks,Duration::from_secs(5))` | 5 | s | the last state write, at shutdown | written in the code | shutdown waits at most this long for it, and a write not confirmed by then is an error in the log | that the last decisions are on disk when the node stops: without the confirmation the file may be the previous one | R26-04 |
 
 ## Audit log
 
@@ -476,8 +476,8 @@ As the code declares them (`docs/numeric-contract-exemptions.json`, held to the 
 | orchestrator/src/bin/monitor.rs | `display_fields()` | `30` | cli-display | The characters of a record shown when it has no snippet |
 | orchestrator/src/bin/monitor.rs | `dump()` | `1, 1` | exit-code | The exit status of a command that failed |
 | orchestrator/src/bin/monitor.rs | `get_ebpf_active_blocks()` | `16, 4, 8` | protocol-format | How bpftool prints a key: hexadecimal, after the prefix's length |
-| orchestrator/src/bin/monitor.rs | `main()` | `2, 2, 2, 78, 8, 2` | cli-display | The width of a line, and the latest events shown; the pause between two pictures; and the place of an argument |
-| orchestrator/src/bin/monitor.rs | `outcomes()` | `2, 100.0, 1` | cli-display | Per cent, of at least one block, and the middle of a list |
+| orchestrator/src/bin/monitor.rs | `main()` | `2, 78, 8, 2` | cli-display | The exit code of a refused command line; the width of a line, the latest events shown, and the pause between two pictures |
+| orchestrator/src/bin/monitor.rs | `outcomes()` | `1, 2, 100.0, 1` | cli-display | The exit code of a log that does not read; per cent, of at least one block, and the middle of a list |
 | orchestrator/src/bin/monitor.rs | `parse_regret_args()` | `2, 2, 3, 4` | identifier | Which argument after --shadow-gate is the share, and how many to step over |
 | orchestrator/src/bin/monitor.rs | `regret_counted()` | `1000, 1000, 1000` | time-unit | Milliseconds in a second |
 | orchestrator/src/bin/monitor.rs | `run_regret_report()` | `2, 1, 100.0, 1` | cli-display | Per cent, of at least one block; and the exit status: 1 for failed, 2 for not made |

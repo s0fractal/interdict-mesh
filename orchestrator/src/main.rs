@@ -1020,6 +1020,16 @@ async fn persist_now<B: block_table::Blocklist>(
         .await
 }
 
+/// [`persist_now`] for a node that stops: the file is written again with the times as of now.
+async fn persist_last<B: block_table::Blocklist>(
+    store: &StateStore,
+    blocks: &SharedBlockTable<B>,
+    wait: Duration,
+) -> Result<(), String> {
+    blocks.lock().await.renew_times();
+    persist_now(store, blocks, wait).await
+}
+
 async fn push_telemetry(msg: &str) {
     let telemetry_socket = "/run/interdict_telemetry.sock";
     if let Ok(mut stream) = tokio::net::UnixStream::connect(telemetry_socket).await {
@@ -2837,7 +2847,7 @@ async fn main() -> Result<(), anyhow::Error> {
         }
     }
     // The last decisions since the previous tick (R26-04).
-    if let Err(e) = persist_now(&state_store, &blocks, Duration::from_secs(5)).await {
+    if let Err(e) = persist_last(&state_store, &blocks, Duration::from_secs(5)).await {
         log::error!(
             "[State] Shutdown without a confirmed final state write: {}",
             e
@@ -3195,6 +3205,44 @@ mod tests {
                 .iter()
                 .any(|c| c.target == "198.51.100.110"));
         }
+    }
+
+    /// The last write of a stopping node is made also where nothing changed since the one before:
+    /// the file says what each memory has left at the stop.
+    #[test]
+    fn a_stopping_node_writes_its_state_again_where_nothing_changed() {
+        let path = std::path::PathBuf::from(temp_log("last-write")).with_extension("json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let store = Arc::new(StateStore::new(path.clone()));
+        let blocks = Arc::new(tokio::sync::Mutex::new(BlockTable::with_lists(
+            AcceptLists,
+            TtlPolicy {
+                base: Duration::from_secs(60),
+                max: Duration::from_secs(600),
+            },
+            1,
+        )));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let wait = Duration::from_secs(5);
+            persist_last(&store, &blocks, wait).await.unwrap();
+            assert_eq!(store.submitted(), 0, "nothing to remember");
+            let day_ago = block_table::local_ms() - 23 * 3_600_000;
+            assert!(blocks.lock().await.first_sighting("ids", "1", day_ago));
+            persist_now(&store, &blocks, wait).await.unwrap();
+            let first = state_store::read_state(&path).unwrap().unwrap();
+            persist_now(&store, &blocks, wait).await.unwrap();
+            assert_eq!(store.submitted(), 1, "nothing changed");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            persist_last(&store, &blocks, wait).await.unwrap();
+            assert_eq!(store.submitted(), 2);
+            let last = state_store::read_state(&path).unwrap().unwrap();
+            assert_eq!(first.events, last.events);
+            assert!(first.saved_ms < last.saved_ms);
+        });
     }
 
     /// RC-2 (ROADMAP 0a): answers that wait for the disk share copies of the state. With the

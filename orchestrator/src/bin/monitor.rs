@@ -23,7 +23,7 @@ use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
-use common::audit_log::{rotated_segments, verify_chain, AuditReader, ChainVerifyError};
+use common::audit_log::{verify_chain, AuditReader, ChainVerifyError};
 use common::audit_record::{Kind, Record};
 use orchestrator::limits::{CORRECTION_HORIZON_MS, FLUSH_WINDOW_MS, MAX_ENDS, MAX_FLUSHES};
 
@@ -72,7 +72,7 @@ fn read_new_events(reader: &mut Option<Reader>, events: &mut Vec<AuditEvent>) ->
         {
             let log_str = String::from_utf8_lossy(&record.payload)
                 .chars()
-                .filter(|c| !c.is_control())
+                .filter(|c| common::text::visible(*c))
                 .collect::<String>()
                 .trim()
                 .to_string();
@@ -174,7 +174,7 @@ fn dump(path: &str) -> ! {
             Ok(Some(r)) => {
                 let text: String = String::from_utf8_lossy(&r.payload)
                     .chars()
-                    .filter(|c| !c.is_control())
+                    .filter(|c| common::text::visible(*c))
                     .collect();
                 let _ = writeln!(out, "{}\t{}\t{}", r.seq, r.timestamp_ms, text);
             }
@@ -228,7 +228,7 @@ fn summarize<'a>(records: impl Iterator<Item = &'a str>) -> Vec<(String, CauseSt
         s.blocks += 1;
         match dropped {
             Some(0) => s.dropped_nothing += 1,
-            Some(n) => s.packets += n,
+            Some(n) => s.packets = s.packets.saturating_add(n),
             None => s.unknown += 1,
         }
         s.seconds.push(seconds);
@@ -240,21 +240,16 @@ fn summarize<'a>(records: impl Iterator<Item = &'a str>) -> Vec<(String, CauseSt
 
 /// `monitor --outcomes [path]`: what the node's blocks did, by the decision behind them, over
 /// the whole retained audit chain. Evidence for reviewing detectors and TTLs, not a verdict.
+/// A log that is not there or whose chain is broken is said, never shown as fewer blocks.
 fn outcomes(path: &str) -> ! {
-    let mut files: Vec<std::path::PathBuf> = rotated_segments(Path::new(path))
-        .map(|segs| segs.into_iter().map(|(_, p)| p).collect())
-        .unwrap_or_default();
-    files.push(Path::new(path).to_path_buf());
-    let mut texts = Vec::new();
-    for file in &files {
-        let Ok(mut reader) = AuditReader::open(file) else {
-            continue;
-        };
-        while let Ok(Some(r)) = reader.next_record() {
-            texts.push(String::from_utf8_lossy(&r.payload).into_owned());
+    let records = match chain_records(path) {
+        Ok(records) => records,
+        Err(why) => {
+            eprintln!("no outcomes: {why}");
+            std::process::exit(1);
         }
-    }
-    let rows = summarize(texts.iter().map(String::as_str));
+    };
+    let rows = summarize(records.iter().map(|(_, text)| text.as_str()));
     println!(
         "{:>7} {:>9} {:>11} {:>9}  cause",
         "blocks", "idle %", "packets", "median s"
@@ -548,7 +543,7 @@ fn regret_counted<'a>(
                 }
                 match dropped {
                     Some(0) => s.idle += 1,
-                    Some(n) => s.packets += n,
+                    Some(n) => s.packets = s.packets.saturating_add(n),
                     None => s.unknown += 1,
                 }
                 let mut corrected = false;
@@ -947,15 +942,51 @@ fn regret_report(args: &[String]) -> ! {
     std::process::exit(code)
 }
 
+/// What the command line asks for.
+#[derive(Debug, PartialEq, Eq)]
+enum Mode<'a> {
+    Live,
+    Verify(&'a str),
+    Dump(&'a str),
+    Outcomes(&'a str),
+    Regret,
+    ShadowVerdicts,
+}
+
+/// `None`: no mode of the monitor. A mistyped option, or a path alone, opened the live view of
+/// this node's own log.
+fn mode<'a>(given: &[&'a str]) -> Option<Mode<'a>> {
+    Some(match given {
+        [] => Mode::Live,
+        ["--verify"] => Mode::Verify(DB_FILE),
+        ["--verify", path] => Mode::Verify(path),
+        ["--dump"] => Mode::Dump(DB_FILE),
+        ["--dump", path] => Mode::Dump(path),
+        ["--outcomes"] => Mode::Outcomes(DB_FILE),
+        ["--outcomes", path] => Mode::Outcomes(path),
+        ["--regret", ..] => Mode::Regret,
+        ["--shadow-verdicts", ..] => Mode::ShadowVerdicts,
+        _ => return None,
+    })
+}
+
 fn main() -> io::Result<()> {
     let args: Vec<String> = std::env::args().collect();
-    match args.get(1).map(String::as_str) {
-        Some("--verify") => verify(args.get(2).map(String::as_str).unwrap_or(DB_FILE)),
-        Some("--dump") => dump(args.get(2).map(String::as_str).unwrap_or(DB_FILE)),
-        Some("--outcomes") => outcomes(args.get(2).map(String::as_str).unwrap_or(DB_FILE)),
-        Some("--regret") => regret_report(&args),
-        Some("--shadow-verdicts") => shadow_verdicts(&args),
-        _ => {}
+    let given: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
+    match mode(&given) {
+        Some(Mode::Live) => {} // below
+        Some(Mode::Verify(path)) => verify(path),
+        Some(Mode::Dump(path)) => dump(path),
+        Some(Mode::Outcomes(path)) => outcomes(path),
+        Some(Mode::Regret) => regret_report(&args),
+        Some(Mode::ShadowVerdicts) => shadow_verdicts(&args),
+        None => {
+            eprintln!(
+                "usage: monitor [--verify | --dump | --outcomes | --regret | --shadow-verdicts [AUDIT_LOG]]; \
+                 without arguments, the live view of {DB_FILE}"
+            );
+            std::process::exit(2);
+        }
     }
 
     let mut reader: Option<Reader> = None;
@@ -1371,6 +1402,83 @@ mod tests {
             1,
             "the lift is in the window"
         );
+    }
+
+    #[test]
+    fn the_command_line_names_one_mode_or_none() {
+        for (given, want) in [
+            (&[][..], Some(Mode::Live)),
+            (&["--verify"], Some(Mode::Verify(DB_FILE))),
+            (&["--verify", "a.log"], Some(Mode::Verify("a.log"))),
+            (&["--dump"], Some(Mode::Dump(DB_FILE))),
+            (&["--dump", "a.log"], Some(Mode::Dump("a.log"))),
+            (&["--outcomes"], Some(Mode::Outcomes(DB_FILE))),
+            (&["--outcomes", "a.log"], Some(Mode::Outcomes("a.log"))),
+            (&["--regret"], Some(Mode::Regret)),
+            (&["--regret", "a.log", "--shadow-gate"], Some(Mode::Regret)),
+            (&["--shadow-verdicts", "a.log"], Some(Mode::ShadowVerdicts)),
+            (&["--verfiy"], None),
+            (&["a.log"], None),
+            (&["--dump", "a.log", "b.log"], None),
+        ] {
+            assert_eq!(mode(given), want, "{given:?}");
+        }
+    }
+
+    /// Every kind of record with numbers at their bounds, in any order: the reports are made, and
+    /// a sum that no counter can hold is the widest one, not a small one.
+    #[test]
+    fn a_log_of_extreme_numbers_is_reported_without_a_wrap() {
+        const NUMBERS: [&str; 12] = [
+            "0",
+            "1",
+            "600",
+            "9223372036854775807",
+            "9223372036854775808",
+            "18446744073709551615",
+            "18446744073709551616",
+            "18446744073709552",
+            "-1",
+            "",
+            "unknown",
+            "1e9",
+        ];
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut pick = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 16) as usize % n
+        };
+        for _ in 0..2_000 {
+            let mut records = Vec::new();
+            for _ in 0..12 {
+                let kind = Kind::ALL[pick(Kind::ALL.len())];
+                let family = if kind.by_family() { "_V4" } else { "" };
+                let mut text = format!("{}{family}", kind.name());
+                if pick(3) == 0 {
+                    text = "BLOCK_OUTCOME".into();
+                }
+                text += &format!("|IP:198.51.100.{}", pick(2));
+                for field in [
+                    "Dropped", "Seconds", "Applied", "Removed", "At", "TTL", "Claims",
+                ] {
+                    if pick(5) > 0 {
+                        text += &format!("|{field}:{}", NUMBERS[pick(NUMBERS.len())]);
+                    }
+                }
+                text += "|Cause:detector: suricata: scan";
+                records.push((NUMBERS[pick(6)].parse().unwrap(), text));
+            }
+            summarize(records.iter().map(|(_, r)| r.as_str()));
+            for (_, row) in regret(records.iter().map(|(at, r)| (*at, r.as_str()))) {
+                row.shadow_counts();
+            }
+        }
+        let widest = "BLOCK_OUTCOME|IP:198.51.100.1|Dropped:18446744073709551615|Seconds:1|Cause:detector: suricata: scan";
+        assert_eq!(summarize([widest; 2].into_iter())[0].1.packets, u64::MAX);
+        let rows = regret([(1_000, widest), (2_000, widest)].into_iter());
+        assert_eq!(rows[0].1.packets, u64::MAX);
     }
 
     /// The gate dates a correction by the event (`At:`) against the block's lifetime on the

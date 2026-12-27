@@ -179,3 +179,68 @@ fn monitor_cli_renders_outcomes_and_shadow_gate_report() {
         "{text_gate}"
     );
 }
+
+/// The command's exit status and what it printed; a view that does not end by itself is a failure.
+fn monitor(args: &[&str]) -> (Option<i32>, String, String) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_monitor"))
+        .args(args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    for _ in 0..200 {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    let _ = child.kill();
+    let out = child.wait_with_output().unwrap();
+    (
+        out.status.code(),
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    )
+}
+
+#[test]
+fn outcomes_of_a_log_that_is_missing_or_broken_are_refused_not_an_empty_table() {
+    let missing = path("outcomes-missing");
+    let _ = std::fs::remove_file(&missing);
+    let (code, table, why) = monitor(&["--outcomes", missing.to_str().unwrap()]);
+    assert_eq!((code, table.as_str()), (Some(1), ""), "{why}");
+    assert!(why.starts_with("no outcomes: "), "{why}");
+
+    // Two blocks, a byte of the second spoiled: the first alone is no answer.
+    let broken = path("outcomes-broken");
+    let mut log = AuditLog::open(&broken).unwrap();
+    for n in 1..3 {
+        log.append(
+            format!("BLOCK_OUTCOME|IP:198.51.100.{n}|Dropped:15|Seconds:60|Cause:operator: ban")
+                .as_bytes(),
+        )
+        .unwrap();
+    }
+    log.sync().unwrap();
+    drop(log);
+    let mut bytes = std::fs::read(&broken).unwrap();
+    let at = bytes.len() - 40;
+    bytes[at] ^= 1;
+    std::fs::write(&broken, bytes).unwrap();
+    let (code, table, why) = monitor(&["--outcomes", broken.to_str().unwrap()]);
+    assert_eq!((code, table.as_str()), (Some(1), ""), "{why}");
+}
+
+#[test]
+fn a_mistyped_option_or_a_path_alone_is_refused_not_the_live_view() {
+    for args in [
+        &["--verfy", "audit.log"][..],
+        &["audit.log"],
+        &["--verify", "audit.log", "other.log"],
+        &["--outcomes", "audit.log", "--json"],
+    ] {
+        let (code, out, why) = monitor(args);
+        assert_eq!((code, out.as_str()), (Some(2), ""), "{args:?}: {why}");
+        assert!(why.starts_with("usage: "), "{why}");
+    }
+}

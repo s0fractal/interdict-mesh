@@ -161,7 +161,7 @@ pub fn parse(payload: &str) -> Result<Signal, String> {
     // The reason ends up in logs, the audit trail and the dashboard: keep it printable and short.
     let reason: String = reason
         .chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| common::text::visible(*c))
         .take(200)
         .collect();
     Ok(Signal {
@@ -307,7 +307,7 @@ mod tests {
         assert_eq!(s.src, ip("203.0.113.6"));
         assert_eq!(s.dst, None);
 
-        let s = parse("suricata|203.0.113.5|-|a|b|c\u{7}").unwrap();
+        let s = parse("suricata|203.0.113.5|-|a|b|c\u{7}\u{202e}").unwrap();
         assert_eq!(
             s.reason, "a|b|c",
             "reason keeps pipes, drops control characters"

@@ -1515,7 +1515,7 @@
           "not": "that the last decisions are on disk when the node stops: without the confirmation the file may be the previous one",
           "quotes": {
             "file": "orchestrator/src/main.rs",
-            "code": "persist_now(&state_store, &blocks, Duration::from_secs(5))"
+            "code": "persist_last(&state_store, &blocks, Duration::from_secs(5))"
           },
           "refs": [
             "R26-04"

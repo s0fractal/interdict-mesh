@@ -59,7 +59,8 @@ pub fn parse(payload: &str) -> Result<AttackReport, String> {
 /// Reports currently in force, each until its detector clears it or `ttl` passes.
 pub struct AttackReports {
     ttl: Duration,
-    until: HashMap<(String, IpAddr), Instant>,
+    /// `None`: the end lies beyond what the clock can name, so only the detector clears it.
+    until: HashMap<(String, IpAddr), Option<Instant>>,
 }
 
 impl AttackReports {
@@ -73,14 +74,15 @@ impl AttackReports {
     pub fn apply(&mut self, report: &AttackReport, now: Instant) {
         let key = (report.source.clone(), report.victim);
         if report.active {
-            self.until.insert(key, now + self.ttl);
+            self.until.insert(key, now.checked_add(self.ttl));
         } else {
             self.until.remove(&key);
         }
     }
 
     pub fn active(&mut self, now: Instant) -> usize {
-        self.until.retain(|_, until| *until > now);
+        self.until
+            .retain(|_, until| until.is_none_or(|end| end > now));
         self.until.len()
     }
 }
@@ -137,10 +139,21 @@ mod tests {
         reports.apply(&parse("fastnetmon|10.0.0.1|incoming|0|unban").unwrap(), t0);
         assert_eq!(reports.active(t0), 1, "unban clears only its victim");
 
+        assert_eq!(reports.active(t0 + Duration::from_secs(599)), 1);
         assert_eq!(
-            reports.active(t0 + Duration::from_secs(601)),
+            reports.active(t0 + Duration::from_secs(600)),
             0,
             "a lost unban cannot pin the node"
         );
+    }
+
+    #[test]
+    fn a_time_beyond_the_clock_holds_a_report_until_it_is_cleared() {
+        let t0 = Instant::now();
+        let mut reports = AttackReports::new(Duration::from_secs(u64::MAX));
+        reports.apply(&parse("fastnetmon|10.0.0.1|incoming|1|ban").unwrap(), t0);
+        assert_eq!(reports.active(t0 + Duration::from_secs(1 << 32)), 1);
+        reports.apply(&parse("fastnetmon|10.0.0.1|incoming|0|unban").unwrap(), t0);
+        assert_eq!(reports.active(t0), 0);
     }
 }
