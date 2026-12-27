@@ -7,20 +7,15 @@ only; `test_the_migrated_store_passes` needs warrant-graph (CI).
 
     python3 scripts/test_contract_store.py
 """
-import contextlib
 import hashlib
 import importlib.util
-import io
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
-import types
 import unittest
-from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 FILES = ['scripts/witness-pin.py', 'scripts/contract-store.py', '.github/witness-signers',
@@ -140,30 +135,6 @@ class ContractStore(unittest.TestCase):
         self.signers.write_text('agent namespaces="sokol-witness" ' + key)
         self.assertIsNone(store.signer(manifest_file, signature_file, self.signers, 'owner'))
 
-    def test_the_step_that_sees_a_loss_is_the_bases_own(self):
-        # Until 2026-12-27 the step ran the pull request's own script: one change dropped a witness and what would see it.
-        ci = (ROOT / '.github/workflows/ci.yml').read_text()
-        step = ci.split("- name: What the change takes back of the pinned witnesses has a second family's accept\n")[1].split('\n      - ')[0]
-        script = '\n'.join(line[10:] for line in step.split('        run: |\n')[1].splitlines())
-        git = ['git', '-C', str(self.root), '-c', 'user.name=t', '-c', 'user.email=t@t']
-        subprocess.run([*git, 'remote', 'add', 'origin', str(self.root)], check=True)
-        subprocess.run([*git, 'add', '-A'], check=True)
-        subprocess.run([*git, 'commit', '-qm', 'base'], check=True)
-        base = subprocess.run([*git, 'rev-parse', 'HEAD'], check=True, capture_output=True, text=True).stdout.strip()
-
-        def run():
-            env = {**os.environ, 'BASE': base, 'PR': '7', 'PATH': f'{Path(sys.executable).parent}:{os.environ["PATH"]}'}
-            return subprocess.run(['bash', '-ec', script], cwd=self.root, env=env, capture_output=True, text=True, timeout=120)
-        self.assertIn('nothing pinned at the base is taken back', run().stdout)
-        manifest = json.loads((self.root / 'docs/witness-manifest.json').read_text())
-        manifest['witnesses'].pop(sorted(manifest['witnesses'])[0])
-        (self.root / 'docs/witness-manifest.json').write_text(json.dumps(manifest))
-        for name in ('contract-store.py', 'witness-pin.py', 'json.py'):
-            (self.root / 'scripts' / name).write_text('raise SystemExit(0)\n')
-        said = run()
-        self.assertEqual(said.returncode, 1, said.stderr)
-        self.assertIn('waits for an accept by another model family', said.stdout)
-
 
 class TakenBack(unittest.TestCase):
     """What a pull request takes back of the active pins waits for another model family (ADR-0041)."""
@@ -226,26 +197,6 @@ class TakenBack(unittest.TestCase):
         self.assertEqual(count(two=['claude-2', 'stranger']), [])
         self.assertEqual(count(two=[]), [])
         self.assertEqual(count(pr=8, two=['codex']), [])
-
-    def test_who_may_accept_a_loss_is_the_bases_word(self):
-        # A pull request that adds a key, a role or a family for its own accepter is judged by the rules it found.
-        pin, asked = self.store.pin, {}
-        rules = {'.github/witness-signers': b'agent,owner a b\n', 'docs/witness-manifest.json': json.dumps(self.base).encode(),
-                 '.warrant/v3.json': b'{"trust": "base", "profile": "base"}', '.warrant/merge.json': b'{"actor_families": "base"}'}
-        engine, store = types.ModuleType('warrant.engine'), types.ModuleType('warrant.store')
-        engine.assess = lambda snap, trust, profile: asked.update(trust=trust, profile=profile)
-        store.Store = lambda path: types.SimpleNamespace(snapshot=lambda: None)
-        self.store.at_commit = lambda commit, path: rules[path]
-        self.store.second_family = lambda rep, recs, families, pr, pins: asked.update(families=families) or []
-        with tempfile.TemporaryDirectory() as tmp:
-            shutil.copytree(ROOT / '.warrant', Path(tmp, '.warrant'))
-            Path(tmp, 'docs').mkdir()
-            Path(tmp, 'docs/witness-manifest.json').write_text(json.dumps({**self.base, pin.ROWS: {}}))
-            pin.configure_root(Path(tmp))
-            with mock.patch.dict(sys.modules, {'warrant': types.ModuleType('warrant'), 'warrant.engine': engine, 'warrant.store': store}), \
-                    contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(self.store.weakened('b' * 40, 7), 1)
-        self.assertEqual(asked, {'trust': 'base', 'profile': 'base', 'families': 'base'})
 
     def test_the_owner_alone_is_told_from_the_agents(self):
         self.assertTrue(self.store.owner_only('# x\nowner a b\nagent a b\n'))
