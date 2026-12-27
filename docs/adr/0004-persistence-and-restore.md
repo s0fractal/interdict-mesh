@@ -78,7 +78,8 @@
     Так само зникає те, що минуло, поки вузол стояв: старт його не бере й позначає таблицю
     зміненою, інакше наступний старт за годинником, що спізнюється, повернув би його
     (`what_a_restart_finds_over_leaves_the_state_file`, Codex до #213), і причина, що минула
-    між тактами (`a_reason_that_ran_out_before_a_tick_leaves_the_state_file`).
+    між тактами (`a_reason_that_ran_out_before_a_tick_leaves_the_state_file`) чи на такті, коли
+    блок тримають інші (`a_reason_over_at_a_tick_leaves_the_state_file_though_its_block_holds`).
   - **Ім'я джерела** зберігається з першого сигналу, навіть коли його причині немає місця: інакше
     після рестарту останнє вільне місце дістало б інше джерело
     (`a_source_first_heard_is_saved_though_its_reason_finds_no_room`, Codex до #213).

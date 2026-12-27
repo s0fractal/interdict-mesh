@@ -1064,6 +1064,9 @@
   "a_real_source_ttl_survives_reason_decoys": [
    "orchestrator/src/replay.rs:0fe2103b32974bbc7901f729041b79b868882a1e999b408a4ad8c9b37f8abcd7"
   ],
+  "a_reason_over_at_a_tick_leaves_the_state_file_though_its_block_holds": [
+   "orchestrator/src/block_table.rs:da0465e3b913aa210c460bc2148a9c74d70f816cc5e772f0f6ff7374a62f1e4d"
+  ],
   "a_reason_that_ran_out_before_a_tick_leaves_the_state_file": [
    "orchestrator/src/block_table.rs:16c092fc0c973fa60ccaa8206331d5139e7d1cc5f4fca83cc330b6c35ae49e6f"
   ],
@@ -1470,7 +1473,7 @@
    "orchestrator/src/replay.rs:5df5b3aee8acb5911e86d90083ea41ad439b305472ffde013345510cbb4baaf5"
   ],
   "no_change_to_what_is_saved_is_left_unmarked": [
-   "orchestrator/src/block_table.rs:349132197f3fc0988abf28d93378e037cb117e4b71d91367a1ac542c79653814"
+   "orchestrator/src/block_table.rs:e638e0087f81df6761a210ad4ad66ff00786dcc91fe716fbfa46c07d352a9d9b"
   ],
   "normal_lines_still_run_one_command_each": [
    "orchestrator/src/control.rs:b51c3fa34ba5e6ddfca622e59390fc5d517797a9c159f8d4150958cfd1a6bce2"
@@ -1671,7 +1674,7 @@
   "NODE-R3": "6bc493d4833e065f76afd7220c0b75626526bbe27304af80f14f87260c23749d",
   "NODE-R4": "a2bb25b940f3fb9312de911af734020951df834b853e0ed16e3223258ef999d1",
   "NODE-R5": "fdfae09b473f0678f8632af81a147798fa78e350ba738ced4825ee31c87b5ca3",
-  "NODE-R6": "4d25fc07e568a1cde963e5faab2c1c8f99f85a141fa771a90399e35a1b231798",
+  "NODE-R6": "01c0ddf7eeba5b71e0fd9095e8d5b62388707ea99445aa65e2cb99b4d68eb893",
   "OPERATOR-A1": "1e19e52ae92cdaec0b283d50e03a9180d57df44d3c287fbc69438059b0f5ee28",
   "OPERATOR-R1": "4fb5cf803122c3b74595133391c474136bba8bf1e07e8f8e1827062c7803c51f",
   "OPERATOR-T1": "a0cbc9cdaacce7dffd89bfc127b811ea4f2e9f216aadcbcf913d49d2d99425bd",
@@ -2077,6 +2080,7 @@
     "a_block_restored_twice_by_a_clock_far_behind_ends_within_its_length",
     "a_clock_that_starts_at_1970_gives_no_strike_or_event_back_its_spent_hours",
     "a_count_and_an_event_past_their_day_leave_the_state_file",
+    "a_reason_over_at_a_tick_leaves_the_state_file_though_its_block_holds",
     "a_reason_that_ran_out_before_a_tick_leaves_the_state_file",
     "a_repeat_with_no_room_for_its_reason_is_still_saved",
     "a_restart_at_any_moment_changes_no_later_answer",
@@ -2701,6 +2705,9 @@
   "a_real_source_ttl_survives_reason_decoys": [
    "orchestrator/src/replay.rs:978d1605b4b93ade5db25305d610d3a5416ac0512d8f3e4602d00e558b6320f4"
   ],
+  "a_reason_over_at_a_tick_leaves_the_state_file_though_its_block_holds": [
+   "orchestrator/src/block_table.rs:2886510ef1cdae82a170a05589b7b23352a6f6f4660fb2cc5f58c02aeb5f761a"
+  ],
   "a_reason_that_ran_out_before_a_tick_leaves_the_state_file": [
    "orchestrator/src/block_table.rs:f591abcf25b679ec112409c8e988aea373d29c3ae926af8841f7768e7144b22e"
   ],
@@ -3107,7 +3114,7 @@
    "orchestrator/src/replay.rs:65f38ae11e1d8e638323631bcf8ebbe7936ffa9fd75aaa0159fb4eae8eca3107"
   ],
   "no_change_to_what_is_saved_is_left_unmarked": [
-   "orchestrator/src/block_table.rs:47646445e01f57afbe1b1fe2e3e2cc24a2a5878ab7e2012dc29bd3537c43641b"
+   "orchestrator/src/block_table.rs:801cd0c411edcd9f1f2f949ddd4e24ba190d89e7280f6ade61bfae8c571dcb7a"
   ],
   "normal_lines_still_run_one_command_each": [
    "orchestrator/src/control.rs:a63c87233a8174b0d69b33c64c9448328a2fb18bbb048fbc947061cb1d811111"

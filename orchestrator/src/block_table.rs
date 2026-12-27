@@ -3144,6 +3144,7 @@ impl<B: Blocklist> BlockTable<B> {
             !list.is_empty()
         });
         self.support_reasons = reasons;
+        self.dirty |= !touched.is_empty();
         // Claims whose local end came are handled once, not on every later tick (R26-06). A peer's
         // frees its slot, even while it lives elsewhere. One whose own end came leaves the counts now,
         // whenever its turn comes to be forgotten.
@@ -9208,6 +9209,21 @@ mod tests {
         assert!(t.dirty(), "it ran out");
     }
 
+    /// The end of one reason of a block that other reasons keep is saved at the tick that finds it.
+    #[test]
+    fn a_reason_over_at_a_tick_leaves_the_state_file_though_its_block_holds() {
+        let mut t = table(1, 64);
+        assert!(signal(&mut t, "a", "short", "203.0.113.9", T0, Some(2)).is_some());
+        assert!(signal(&mut t, "a", "long", "203.0.113.9", T0, Some(600)).is_some());
+        t.tick(T0);
+        t.take_persisted(T0);
+        t.tick(T0 + S);
+        assert!(!t.dirty(), "both still run");
+        t.tick(T0 + 3 * S);
+        assert_eq!(t.support_reasons, 1);
+        assert!(t.dirty(), "one is over");
+    }
+
     /// A stopping node writes what it remembers for a time again, whichever kind it is; one that
     /// remembers nothing writes nothing.
     #[test]
@@ -10634,14 +10650,17 @@ mod source_mode_tests {
                 let mut peers: Vec<(usize, Claim)> = Vec::new();
                 let mut now = SM_T0;
                 for (n, op) in ops.iter().enumerate() {
+                    // Written before the time passes: what runs out meanwhile is still in the file.
+                    let mut before = node.t.take_persisted(now);
                     arrive(op, &mut now, &mut peers);
-                    let before = node.t.take_persisted(now);
                     if matches!(op, Op::Pass(_) | Op::Tick) {
                         node.t.tick(now);
                     }
                     node.step(op, now, &peers);
                     if !node.t.dirty() {
-                        prop_assert_eq!(before, node.t.take_persisted(now), "step {} {:?}", n, op);
+                        let after = node.t.take_persisted(now);
+                        before.saved_ms = after.saved_ms;
+                        prop_assert_eq!(before, after, "step {} {:?}", n, op);
                     }
                 }
             }
