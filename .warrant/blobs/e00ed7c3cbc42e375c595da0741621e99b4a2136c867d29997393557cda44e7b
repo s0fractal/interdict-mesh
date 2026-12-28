@@ -1,0 +1,155 @@
+# G1 under-lock state copy at full capacity
+
+D dc456e0853ffa401c4036ed48388c7e23f83960978609a797024154b4ac64f96
+T 57839560e1d5f4d826c19ba40b4a719af0145a86736b91c5ea03050cdc8a7950
+M dbf83ab85b1ef250ad3c1226a1a688e9ab3b33d0
+
+## Scope
+
+The performance clause concerns the copy itself. At orchestrator/src/main.rs:953-960 the caller holds the table guard across take_persisted_unsorted. At orchestrator/src/block_table.rs:3576-3584 the copy walks strike_order, checks each turn against the map and collects live counts in order. MAX_STRIKES is 65,536. The timer at lines 5618-5620 covers the copy. Writer sorting, encoding and disk I/O occur later.
+
+These are local release measurements on aarch64-apple-darwin, rustc nightly-2026-09-24 (6eeff9a52). Lima was unavailable. They measure Rust table work, without mutex contention, kernel operations or any claim about Linux service latency. T cites three runs each from #197 with overlapping ranges and reports no rerun after #213. ADR-0004 gives 147–148 ms for the new copy, T gives 151–153 ms. Both compare against 143–157 ms.
+
+## Fresh processes
+
+The benchmark function measure_memory_at_all_bounds is identical at pre (c85e97ea25313583ed65ac970fa970ddf85f4baf, #197 first parent) and table (M). Control is M with just the strikes expression at lines 3576-3584 replaced by Vec::new(). All three fill the strike table. Twelve blocks of three independent runs use all six orderings twice, shuffled with Python Random(57839560). No sample was dropped. MEASURE_SHARE unset, 100% throughout. Record take_persisted_unsorted time, without the writer.
+
+On Linux the equivalent benchmark command for each build is
+
+    cargo test --release --locked -p orchestrator --bin orchestrator -- --ignored --nocapture --exact block_table::tests::measure_memory_at_all_bounds
+
+On macOS I used a test crate with the corresponding block_table.rs and state_input.rs, shared state_store.rs, heap_count.rs with Counting as global allocator, and M's common. Omit Aya imports, kernel constructor and kernel map implementation. Use a placeholder KernelBlocklist and MapError variants for the test doubles, production clock, hex and settled helpers, MAX_SOURCES 16 and a placeholder source mode config. The benchmark uses FakeLists in the repository. The test and its fill, timer and snapshot code are unchanged for pre and M.
+
+Raw rows give block, build, file bytes, incremental live heap bytes for the copy and elapsed milliseconds.
+
+    0 table 244860097 278171648 137.567958
+    0 control 242819266 276074496 139.480292
+    0 pre 242819253 276074496 142.498083
+    1 table 244860097 278171648 143.724875
+    1 pre 242819253 276074496 138.244792
+    1 control 242819266 276074496 138.074
+    2 table 244860097 278171648 138.783875
+    2 pre 242819253 276074496 137.367417
+    2 control 242819266 276074496 139.346917
+    3 pre 242819253 276074496 135.147458
+    3 table 244860097 278171648 147.12075
+    3 control 242819266 276074496 145.094292
+    4 table 244860097 278171648 143.9475
+    4 control 242819266 276074496 142.529667
+    4 pre 242819253 276074496 139.712583
+    5 pre 242819253 276074496 144.076334
+    5 control 242819266 276074496 146.290875
+    5 table 244860097 278171648 143.184875
+    6 control 242819266 276074496 147.073042
+    6 pre 242819253 276074496 137.08475
+    6 table 244860097 278171648 143.308375
+    7 pre 242819253 276074496 139.071625
+    7 control 242819266 276074496 139.838209
+    7 table 244860097 278171648 145.569583
+    8 control 242819266 276074496 139.549584
+    8 pre 242819253 276074496 140.866666
+    8 table 244860097 278171648 145.68825
+    9 control 242819266 276074496 139.722083
+    9 table 244860097 278171648 145.201125
+    9 pre 242819253 276074496 139.787125
+    10 control 242819266 276074496 136.615792
+    10 table 244860097 278171648 146.751792
+    10 pre 242819253 276074496 143.59125
+    11 pre 242819253 276074496 135.114292
+    11 table 244860097 278171648 138.699666
+    11 control 242819266 276074496 136.081458
+
+M took longer than pre in 10/12 blocks. Median times were 143.836 ms and 139.392 ms respectively. The median within-block difference was +4.528 ms (+3.698 ms when M came first relative to pre, +5.523 when it came second). M also allocated 2,097,152 more live bytes per copy. M versus control was noisier at +2.322 ms median, 8/12 positive. Other changes since pre could contribute to the historical comparison.
+
+## Same table and binary
+
+To isolate the extra work in M, repeat inside measure_memory_at_all_bounds immediately before copy_before. Use two untimed full copies as warm-up. For each of 32 pairs on that same filled table, measure the original method twice. In the control only, temporarily take strike_order out before starting the timer, restoring it after timing. The map stays full. The control avoids the scan and its output vector. This is an experimental comparison only, since an empty order would discard the counts. Both copies are dropped outside the timed interval. Pair order is balanced and shuffled (Random(213)). Here is the inserted Rust block.
+
+        if std::env::var_os("PAIRS").is_some() {
+            assert_eq!(t.strikes.len(), MAX_STRIKES);
+            assert_eq!(t.strike_order.len(), MAX_STRIKES);
+            for _ in 0..2 { drop(std::hint::black_box(t.take_persisted_unsorted(at))); }
+            for (i,first) in [false, false, true, false, true, true, false, false, true, true, true, false, true, true, false, true, true, true, false, false, false, false, true, true, false, true, true, true, false, false, false, false].into_iter().enumerate() {
+                for full in [first,!first] {
+                    let held=if full {None} else {Some(std::mem::take(&mut t.strike_order))};
+                    let start=std::time::Instant::now();
+                    let copy=std::hint::black_box(t.take_persisted_unsorted(at));
+                    let ns=start.elapsed().as_nanos();
+                    assert_eq!(copy.strikes.len(),if full { MAX_STRIKES } else {0});
+                    if let Some(h)=held { t.strike_order=h; }
+                    println!("pair {i} {full} {ns}");
+                }
+            }
+            return;
+        }
+
+Run with PAIRS=1. Raw rows give pair, whether the order was present and elapsed nanoseconds.
+
+    pair 0 false 124422625
+    pair 0 true 122530625
+    pair 1 false 115560500
+    pair 1 true 117973167
+    pair 2 true 118152708
+    pair 2 false 114892167
+    pair 3 false 115377791
+    pair 3 true 118949625
+    pair 4 true 117704041
+    pair 4 false 115162042
+    pair 5 true 117382750
+    pair 5 false 114822750
+    pair 6 false 114464125
+    pair 6 true 117728083
+    pair 7 false 115375833
+    pair 7 true 117123916
+    pair 8 true 118103583
+    pair 8 false 114741334
+    pair 9 true 117619500
+    pair 9 false 115275375
+    pair 10 true 118122458
+    pair 10 false 114650458
+    pair 11 false 119446041
+    pair 11 true 121204292
+    pair 12 true 118411375
+    pair 12 false 115029709
+    pair 13 true 118019042
+    pair 13 false 115199792
+    pair 14 false 115446667
+    pair 14 true 117724500
+    pair 15 true 117485583
+    pair 15 false 115728959
+    pair 16 true 117691542
+    pair 16 false 118697917
+    pair 17 true 121464667
+    pair 17 false 114995625
+    pair 18 false 114912125
+    pair 18 true 117911167
+    pair 19 false 115384958
+    pair 19 true 117433750
+    pair 20 false 114805333
+    pair 20 true 117740875
+    pair 21 false 115049833
+    pair 21 true 117833834
+    pair 22 true 117386625
+    pair 22 false 115221334
+    pair 23 true 118636500
+    pair 23 false 115144708
+    pair 24 false 114991834
+    pair 24 true 123185917
+    pair 25 true 118631583
+    pair 25 false 115634458
+    pair 26 true 118250125
+    pair 26 false 115761458
+    pair 27 true 117874375
+    pair 27 false 115426875
+    pair 28 false 115991083
+    pair 28 true 117722750
+    pair 29 false 115701125
+    pair 29 true 118040541
+    pair 30 false 115319334
+    pair 30 true 118918917
+    pair 31 false 115666667
+    pair 31 true 118330416
+
+Including the strike scan and output increased the measured time in 30/32 pairs. The median paired difference was +2.612 ms (+2.690 ms full first, +2.538 ms control first).
+
+The earlier overlapping ranges do not establish the absence of measurable growth. A repeatable Linux comparison using a stated tolerance would help resolve the performance clause. The functional restart checks passed. This challenge concerns only the cost clause.
