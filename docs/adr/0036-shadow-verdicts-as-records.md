@@ -64,7 +64,8 @@ Read off a terminal, the table carries none of that.
   - the monitor fails, times out or prints more than `MAX_OUTPUT_BYTES`;
   - a field of its document does not read: an unknown verdict, a negative or non-integer count, a
     head that is not 64 hex digits, an extra member, another `format`;
-  - it names a source twice, or more than `MAX_SOURCES` (64) local sources;
+  - it names a source twice, or more than `MAX_SOURCES` (64) local sources. This is asked before the schema
+    is filed, so a refused run leaves a new store as it was;
   - another run holds the store past `LOCK_SECONDS`;
   - a lineage of the bridge's actor forks;
   - the store would not count the schema: it counts a schema only when a `schema/author` of its
@@ -107,7 +108,9 @@ Read off a terminal, the table carries none of that.
     a version must follow the lineage's leaf, not its root: a third version forked the lineage;
   - test_a_monitor_that_fails_or_prints_what_does_not_read_files_nothing;
   - test_a_store_that_would_not_count_the_schema_gets_nothing;
-  - test_a_key_the_store_does_not_bind_to_the_actor_files_nothing.
+  - test_a_key_the_store_does_not_bind_to_the_actor_files_nothing;
+  - test_a_refused_run_files_not_even_the_schema;
+  - test_a_version_by_another_actor_changes_nothing_the_bridge_says.
 - **Mutants** of the changed Rust lines (`scripts/mutants-diff.sh`): each is caught or excluded
   with its reason.
 - **Not yet checked:**
