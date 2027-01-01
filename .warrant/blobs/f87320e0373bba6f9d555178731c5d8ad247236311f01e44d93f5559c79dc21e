@@ -1,0 +1,22 @@
+## G6 still has a per-PR hold label
+
+At f10aea09989fc9c86beac26a61c65a5fb4cb2514, .warrant/merge.json line 14 sets hold_label to the literal string "no-label-holds". The pinned warrant-graph 3.0.0a17 gate checks membership in the PR labels in warrant/gate.py, pr_reasons (lines 755–756). That string is an ordinary label name. The field is optional.
+
+Run this from the checkout with the gate package pinned in .warrant/gate-requirements.txt. It reads Git objects and only changes the in-memory policy for the final control.
+
+```python
+from pathlib import Path
+from warrant import gate
+
+base = gate.Base(Path.cwd(), "f10aea09989fc9c86beac26a61c65a5fb4cb2514")
+pr = dict(number=213, state="open", draft=False, base="main", labels=[])
+assert gate.pr_reasons(base, pr) == []
+pr["labels"] = ["no-label-holds"]
+assert [c for c, _ in gate.pr_reasons(base, pr)] == ["PR_HOLD"]
+base.gate = gate.gate_config({k: v for k, v in base.gate.items() if k != "hold_label"})
+assert gate.pr_reasons(base, pr) == []
+```
+
+I also replayed gate.assess for #205, #207 and #213 at their respective merge first parents with the merged PR heads, GitHub check and workflow runs, open state, merge timestamps and present=True. The policy, profile, gate workflow and gate pin match the reviewed base. Each accepted head was eligible with no labels or an unrelated label. With only "no-label-holds" each was ineligible solely because of PR_HOLD. Omitting hold_label made each eligible with the same label. These are local counterfactuals. No GitHub labels were changed.
+
+The three bot merges after antigravity acceptance and the role checks support the other criteria. To satisfy the remaining criterion, omit hold_label and check that a labeled accepted head remains eligible.
