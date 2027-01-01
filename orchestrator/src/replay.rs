@@ -1647,6 +1647,32 @@ mod tests {
                 ms: u64,
                 tick: bool,
             },
+            /// The wall clock steps, back or forward; none is back to where it stood at the last
+            /// step, so that a later claim can be signed with the times of an earlier one.
+            Step {
+                ms: Option<i64>,
+            },
+        }
+
+        /// What the history's wall clock is ahead of the table's own (ADR-0017), and where it stood
+        /// at the last step.
+        #[derive(Clone, Copy)]
+        struct Wall {
+            ahead: i64,
+            stood: u64,
+        }
+
+        const START: u64 = 1_700_000_000_000;
+
+        impl Wall {
+            const SET: Self = Self {
+                ahead: 0,
+                stood: START,
+            };
+
+            fn at(self, now: u64) -> u64 {
+                now.checked_add_signed(self.ahead).unwrap()
+            }
         }
 
         fn op() -> BoxedStrategy<Op> {
@@ -1663,6 +1689,13 @@ mod tests {
                 1 => any::<bool>().prop_map(|all| Op::Flush { all }),
                 3 => prop_oneof![9 => 0..400_000u64, 1 => 0..50 * 3_600_000u64].prop_map(|ms| Op::Pass { ms, tick: true }),
                 3 => (0..1_500u64).prop_map(|ms| Op::Pass { ms, tick: false }),
+                2 => prop_oneof![
+                    2 => Just(None),
+                    2 => (-1_500..1_500i64).prop_map(Some),
+                    2 => (-900_000..900_000i64).prop_map(Some),
+                    1 => (-400 * 86_400_000..400 * 86_400_000i64).prop_map(Some),
+                ]
+                .prop_map(|ms| Op::Step { ms }),
             ]
             .boxed()
         }
@@ -1706,6 +1739,7 @@ mod tests {
             table: &mut BlockTable<MemoryLists>,
             protected: &mut HashSet<usize>,
             peers: &mut Vec<(usize, String)>,
+            wall: &mut Wall,
             op: &Op,
             now: u64,
         ) -> Option<String> {
@@ -1792,8 +1826,8 @@ mod tests {
                         issuer: 2,
                         kind: ClaimKind::Detector,
                         target: show(&net(*t)),
-                        issued_ms: now,
-                        expires_ms: ttl.map(|t| now + t * 1000),
+                        issued_ms: wall.at(now),
+                        expires_ms: ttl.map(|t| wall.at(now) + t * 1000),
                         reason: "peer".into(),
                     };
                     peers.push((*t, claim.id()));
@@ -1806,6 +1840,15 @@ mod tests {
                     let gone: Vec<(usize, String)> = gone;
                     let ids: Vec<_> = gone.into_iter().map(|(_, id)| id).collect();
                     table.retract(2, &ids, now);
+                    None
+                }
+                Op::Step { ms } => {
+                    wall.ahead = match ms {
+                        Some(ms) => wall.ahead + ms,
+                        None => wall.stood as i64 - now as i64,
+                    };
+                    wall.stood = wall.at(now);
+                    table.set_clock_offset(wall.ahead);
                     None
                 }
                 Op::Pass { tick, .. } => {
@@ -1837,7 +1880,14 @@ mod tests {
                 (Op::PeerRetract { t: 1 }, 0),
             ];
             for (now, (op, held)) in (1_700_000_000_000u64..).zip(ops) {
-                act(&mut table, &mut protected, &mut peers, &op, now);
+                act(
+                    &mut table,
+                    &mut protected,
+                    &mut peers,
+                    &mut Wall::SET.clone(),
+                    &op,
+                    now,
+                );
                 assert_eq!(table.digest_ids_of(2, now).len(), held, "after {op:?}");
             }
         }
@@ -1876,12 +1926,20 @@ mod tests {
                     event: 1,
                     t: 0,
                 });
-                let (mut now, mut lines) = (1_700_000_000_000u64, vec![start(60, 600)]);
+                let (mut now, mut lines) = (START, vec![start(60, 600)]);
+                let mut wall = Wall::SET;
                 for op in &ops {
                     if let Op::Pass { ms, .. } = op {
                         now += ms;
                     }
-                    lines.extend(act(&mut table, &mut protected, &mut peers, op, now));
+                    lines.extend(act(
+                        &mut table,
+                        &mut protected,
+                        &mut peers,
+                        &mut wall,
+                        op,
+                        now,
+                    ));
                 }
                 assert!(
                     lines.last().unwrap().contains("|Result:still_held|"),
@@ -1906,13 +1964,13 @@ mod tests {
                 let first = start(60, 600);
                 let policy = TtlPolicy { base: Duration::from_secs(60), max: Duration::from_secs(600) };
                 let mut table = BlockTable::with_lists(MemoryLists { nets: HashSet::new() }, policy, 1);
-                let (mut lines, mut now, mut decisions) = (vec![first], 1_700_000_000_000u64, 0);
-                let (mut protected, mut peers) = (HashSet::new(), Vec::new());
+                let (mut lines, mut now, mut decisions) = (vec![first], START, 0);
+                let (mut protected, mut peers, mut wall) = (HashSet::new(), Vec::new(), Wall::SET);
                 for op in ops.iter().flatten() {
                     if let Op::Pass { ms, .. } = op {
                         now += ms;
                     }
-                    let line = act(&mut table, &mut protected, &mut peers, op, now);
+                    let line = act(&mut table, &mut protected, &mut peers, &mut wall, op, now);
                     let refused = line.as_ref().is_some_and(|l| l.contains("|Protected:"));
                     lines.extend(line);
                     decisions += u64::from(!refused && matches!(op, Op::Signal { .. } | Op::Retract { .. }));

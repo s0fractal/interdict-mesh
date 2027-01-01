@@ -1,0 +1,15 @@
+# nodes=3 netem='none' host=aarch64 cpus=10 kernel=6.8.0-151-generic
+# full mesh after 33s: 3/3 nodes see 2 peers
+PASS C1 node 3 at +20 s is in the full mesh
+PASS C2 node 1's block reached node 3 in 0 s
+PASS C3 node 3 (+20 s) let the block expire 20 s before node 1
+PASS C4 node 3 at +60 s left node 1's mesh after 1 s
+PASS C5 node 3 still blocks its own detector's target; node 1 did not get it
+PASS C6 node 3 back at +0 rejoined node 1 after 4 s
+PASS C7 node 1 got node 3's block 0 s after the rejoin
+OBS  S4 node 2 stepped +3600 s holding a fresh 60 s block: it lasted 59 s more (real)
+OBS  S4 node 2 stepped -3600 s holding a fresh 60 s block: it lasted 58 s more (real)
+PASS C10 node 3 at +20 s: 0 of 7 digests of node 1 differed; node 1 took 203 of 203 blocks, node 3 holds 69, peers 1 then 1
+PASS C8 no node exited
+PASS C9 no tick over 500 ms
+PASS C11 9 clock steps in node 2's log; replayed with build c11-test: 32 reproduced, 0 mismatched, 0 without enough context, 0 refused by the protected set (not replayed), 0 audit gap marker(s)
