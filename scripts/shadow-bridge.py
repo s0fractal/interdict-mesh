@@ -92,6 +92,12 @@ def read_verdicts(text):
         if not (isinstance(s, dict) and set(s) == {"source", *COUNTS, "verdict"} and isinstance(s["source"], str)
                 and s["source"] and s["verdict"] in VERDICTS and all(count(s[k]) for k in COUNTS)):
             raise Refused(f"a source's verdict does not read: {s!r:.200}")
+    # Asked of the document, before anything is filed: a refused run leaves a new store without even the schema.
+    judged = [s["source"] for s in doc["sources"] if local(s["source"])]
+    if len(set(judged)) != len(judged):
+        raise Refused("monitor named a source twice")
+    if len(judged) > MAX_SOURCES:
+        raise Refused(f"{len(judged)} local sources, more than {MAX_SOURCES}: nothing is filed")
     return doc
 
 
@@ -121,10 +127,6 @@ def plan(doc, current, node, now):
     """[(version it follows or None, body)] to file: each local source of `doc`, and each source of `current`
     (source -> (leaf id, leaf body, leaf at)) that `doc` no longer holds."""
     judged = [s for s in doc["sources"] if local(s["source"])]
-    if len({s["source"] for s in judged}) != len(judged):
-        raise Refused("monitor named a source twice")
-    if len(judged) > MAX_SOURCES:
-        raise Refused(f"{len(judged)} local sources, more than {MAX_SOURCES}: nothing is filed")
     base = {"state": STATE, "policy": doc["policy"], "audit": doc["audit"], **({"node": node} if node is not None else {})}
     out = []
     for s in judged:

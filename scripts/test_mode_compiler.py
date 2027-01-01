@@ -169,6 +169,24 @@ class ModeCompiler(unittest.TestCase):
         self.assertIn("another policy", got["ids-policy"][1])
         self.assertIn("of node n2", got["ids-node"][1])
 
+    def test_only_the_named_actors_versions_are_its_verdicts(self):
+        # Anyone the store trusts may append to the bridge's lineage: a version by another actor neither
+        # switches a source to drop nor holds it at observe (the engine's LINEAGE_NOT_AUTHOR, which the compiler rests on).
+        def appended(source, at, verdict):
+            [self.leaf[source]] = self.file("mallory", [R.record("entity", "mallory", at, mc_body(source, verdict),
+                                                                 bridge.SCHEMA, lineage=self.leaf[source])])
+        self.verdict("suricata", MC_T0, "INSUFFICIENT_UTILITY")
+        self.settle()
+        for h in range(1, 8):
+            appended("suricata", MC_T0 + h * MC_HOUR, "ELIGIBLE")
+        now = MC_T0 + 7 * MC_HOUR + 60
+        self.assertEqual(self.modes_of(now), {"suricata": "observe"}, "an ELIGIBLE run of another's own making")
+        self.run_of("crowdsec", now, 7)
+        self.settle()
+        appended("crowdsec", now + 7 * MC_HOUR + 1, "INSUFFICIENT_UTILITY")
+        self.assertEqual(self.modes_of(now + 7 * MC_HOUR + 60), {"crowdsec": "drop", "suricata": "observe"},
+                         "nor does another's word end the bridge's own run")
+
     def test_a_reproduced_challenge_returns_a_source_to_observe_until_a_new_run_passes_the_brake(self):
         now = MC_T0 + 10 * MC_HOUR
         self.run_of("suricata", MC_T0, 10)

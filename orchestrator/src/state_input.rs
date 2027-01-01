@@ -234,6 +234,7 @@ pub fn parse<R: Read>(input: R) -> Result<Persisted, String> {
         support_sources: state.support_sources,
         withheld: state.withheld,
         strikes: state.strikes,
+        strike_turns: Vec::new(),
         saved_ms: state.saved_ms,
         past_shift_ms: state.past_shift_ms,
         mesh_floors: state.mesh_floors,

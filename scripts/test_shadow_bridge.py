@@ -17,6 +17,7 @@ import threading
 import unittest
 
 from warrant import keys as K
+from warrant import records as R
 from warrant.repo import Repo
 from warrant.store import Store
 
@@ -223,6 +224,30 @@ class ShadowBridge(unittest.TestCase):
         self.assertEqual([v["verdict"] for v in self.verdicts()["suricata"]], ["ELIGIBLE", "REGRET_EXCEEDED"],
                          "the waiting run read the version filed while it waited: no fork, nothing twice")
         self.assertEqual(self.run_bridge(changed), 0, "and later runs still file")
+
+    def test_a_refused_run_files_not_even_the_schema(self):
+        for doc in (sb_doc([sb_source("suricata"), sb_source("suricata")]),
+                    sb_doc([sb_source(f"d{i}") for i in range(bridge.MAX_SOURCES + 1)])):
+            self.assertEqual(self.run_bridge(doc), 1)
+            self.assertEqual(Repo(self.store).report()["_recs"], {}, "a refused run changes nothing in a new store")
+
+    def test_a_version_by_another_actor_changes_nothing_the_bridge_says(self):
+        # Who may add a version to a lineage is the engine's rule (LINEAGE_NOT_AUTHOR), and the bridge rests on it:
+        # a pin of warrant-graph without that rule fails here.
+        v3, other = self.store / ".warrant/v3.json", K.Key.generate()
+        doc = json.loads(v3.read_text())
+        doc["trust"]["keys"]["other"] = [other.public]
+        v3.write_text(json.dumps(doc))
+        poor = sb_doc([sb_source("suricata", "INSUFFICIENT_UTILITY", useful=0, regret=10)])
+        self.assertEqual(self.run_bridge(poor), 0)
+        [root] = Repo(self.store).report()["lineages"]
+        forged = {**sb_source("suricata"), "state": bridge.STATE, "policy": poor["policy"], "audit": poor["audit"], "node": "n1"}
+        Repo(self.store).file("other", other, [R.record("entity", "other", 0, forged, bridge.SCHEMA, lineage=root)])
+        for said, filed in ((poor, 0), (sb_doc([sb_source("suricata")]), 1)):
+            self.assertEqual(self.run_bridge(said), 0, self.printed)
+            self.assertEqual(json.loads(self.printed), {"filed": filed}, "compared with the bridge's own last word, not theirs")
+        rep = Repo(self.store).report()
+        self.assertEqual({rep["_recs"][v]["actor"] for v in rep["lineages"][root]["versions"]}, {"shadow-bridge"})
 
 
 if __name__ == "__main__":

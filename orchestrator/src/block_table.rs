@@ -614,6 +614,7 @@ impl Default for Persisted {
             support_sources: Vec::new(),
             withheld: Vec::new(),
             strikes: Vec::new(),
+            strike_turns: Vec::new(),
             saved_ms: None,
             past_shift_ms: 0,
             mesh_floors: Vec::new(),
@@ -635,6 +636,12 @@ impl Persisted {
         self.support.sort_unstable();
         self.support_sources.sort_unstable();
         self.withheld.sort_unstable();
+        if !self.strike_turns.is_empty() {
+            let turns = std::mem::take(&mut self.strike_turns);
+            let mut struck: Vec<_> = turns.into_iter().zip(self.strikes.drain(..)).collect();
+            struck.sort_unstable_by_key(|(turn, _)| *turn);
+            self.strikes.extend(struck.into_iter().map(|(_, s)| s));
+        }
     }
 }
 
@@ -723,6 +730,11 @@ pub struct Persisted {
     /// without it predates the field and counts none.
     #[serde(default)]
     pub strikes: Vec<(SavedNet, u32, u64)>,
+    /// The turn of each of `strikes` in a copy not yet sorted; not in the file, whose order says
+    /// it. The table's map is read as it lies: to follow the order itself costs a lookup a target,
+    /// under the table lock.
+    #[serde(skip)]
+    pub strike_turns: Vec<u64>,
     /// Wall-clock time of this write. A restore keeps no claim longer than it had left then,
     /// so a clock that is wrong at the restart cannot stretch it (ADR-0017). A file without it
     /// predates the field and is restored by its signed ends alone.
@@ -3562,6 +3574,14 @@ impl<B: Blocklist> BlockTable<B> {
                 .collect();
             support.push((target, reasons));
         }
+        let mut strikes = Vec::with_capacity(self.strikes.len());
+        let mut strike_turns = Vec::with_capacity(self.strikes.len());
+        for (net, s) in &self.strikes {
+            if age_ms(s.last, now_ms) <= ms(STRIKE_MEMORY) {
+                strikes.push((SavedNet(*net), s.count, written(s.last)));
+                strike_turns.push(s.turn);
+            }
+        }
         Persisted {
             schema: STATE_SCHEMA,
             claims,
@@ -3573,15 +3593,8 @@ impl<B: Blocklist> BlockTable<B> {
             sources: self.sources.iter().map(|(name, _)| name.clone()).collect(),
             support_sources,
             withheld: self.withheld.iter().map(show).collect(),
-            strikes: self
-                .strike_order
-                .iter()
-                .filter_map(|(net, turn)| {
-                    let s = self.strikes.get(net).filter(|s| s.turn == *turn)?;
-                    (age_ms(s.last, now_ms) <= ms(STRIKE_MEMORY))
-                        .then(|| (SavedNet(*net), s.count, written(s.last)))
-                })
-                .collect(),
+            strikes,
+            strike_turns,
             saved_ms: Some(wall_now),
             past_shift_ms,
             mesh_floors: Vec::new(),
@@ -3649,6 +3662,10 @@ impl<B: Blocklist> BlockTable<B> {
         // forgotten.
         for &(net, count, wall) in &state.strikes {
             let last = restored_past(wall);
+            if age_ms(last, now_ms) > ms(STRIKE_MEMORY) {
+                over = true;
+                continue;
+            }
             self.remember_strikes(net.0, count, last);
         }
         // ADR-0035: a saved source index names a saved source; it takes this table's index for
@@ -9127,6 +9144,22 @@ mod tests {
             assert!(left.strikes.is_empty() && left.events.is_empty());
             t.tick(T0 + day + 2);
             assert!(!t.dirty(), "once");
+        }
+    }
+
+    /// A count past its 24 h is not taken back by a restart either, and leaves the file; one within
+    /// them stays and makes no write (antigravity on 57839560e1d5).
+    #[test]
+    fn a_count_a_restart_finds_over_is_forgotten_and_leaves_the_state_file() {
+        let day = ms(STRIKE_MEMORY);
+        for (now, over) in [(T0 + day, false), (T0 + day + 1, true)] {
+            let mut t = table(1, 64);
+            t.strike(ip("203.0.113.8"), T0);
+            t.strike(ip("203.0.113.9"), T0 + S);
+            let mut r = table(1, 64);
+            r.restore(t.take_persisted(T0 + S), |_| true, now);
+            assert_eq!(r.strike_memory().0, if over { 1 } else { 2 }, "{now}");
+            assert_eq!(r.dirty(), over, "{now}");
         }
     }
 

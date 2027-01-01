@@ -10,10 +10,12 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from warrant import keys as K
 from warrant import records as R
@@ -41,6 +43,7 @@ SC_BRAKE = 3600
 SC_GOOD = "10.251.0.40/29"
 # The stand-in monitor: `--dump PATH` prints PATH.dump, `--verify PATH` exits with the code in PATH.verify.
 SC_FAKE_MONITOR = """#!/usr/bin/env python3
+import subprocess
 import sys
 from pathlib import Path
 flag, path = sys.argv[1], Path(sys.argv[2])
@@ -259,6 +262,19 @@ class SourceChallenge(unittest.TestCase):
         self.assertEqual(self.replay_as()[1]["replayed"], 1)
         [(_, body)] = self.replays_by("replayer1").items()
         self.assertEqual((body["verdict"], body["on"]), ("reproduces", target))
+
+    def test_a_record_that_holds_a_unicode_line_separator_is_one_line_of_the_chain(self):
+        with tempfile.TemporaryDirectory() as d:
+            audit = Path(d) / "audit.log"
+            texts = {0: "SIGNAL|Reason:a\u2028b", 1: "CLIENT_LOG|Message:a\u2029b", 2: "SIGNAL|Reason:plain"}
+            said = "".join(f"{s}\t{1_796_000_000_000 + s}\t{t}\n" for s, t in texts.items())
+            for out, want in ((said, texts), (said + "no line of a dump\n", None)):
+                run = lambda monitor, flag, path, out=out: subprocess.CompletedProcess([], 0, out.encode(), b"")  # noqa: E731
+                with mock.patch.object(challenge, "run", run):
+                    if want is None:
+                        self.assertRaises(challenge.Refused, challenge.read_chain, "monitor", str(audit))
+                    else:
+                        self.assertEqual(challenge.read_chain("monitor", str(audit)), want)
 
     def test_good_networks_and_challengers_are_bounded_and_must_read(self):
         self.verdict("stand-ids", self.t0)

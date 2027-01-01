@@ -119,7 +119,9 @@ def read_chain(monitor, audit):
     if len(d.stdout) > MAX_DUMP_BYTES:
         raise Refused(f"monitor --dump printed more than {MAX_DUMP_BYTES} bytes")
     chain = {}
-    for line in d.stdout.decode(errors="replace").splitlines():
+    for line in d.stdout.decode(errors="replace").split("\n"):        # monitor ends a line with \n alone: a record may hold U+2028
+        if not line:
+            continue
         m = DUMP_LINE.match(line)
         if not m or int(m.group(1)) in chain:
             raise Refused(f"a dump line that does not read: {line[:200]!r}")
