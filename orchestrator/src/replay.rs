@@ -661,6 +661,25 @@ mod tests {
         assert!(compared > 1_000, "only {compared} records were compared");
     }
 
+    /// A log may name the last times there are, and the same decision again after it was taken back: the
+    /// replay ends.
+    #[test]
+    fn a_log_that_blocks_again_at_the_last_time_is_replayed_to_its_end() {
+        let at = u64::MAX - 1;
+        let retract =
+            |n| format!("DETECTOR_RETRACT|IP:198.51.100.7|At:{at}|Event:ids/{n}|Result:lifted");
+        let block = |n| decision("198.51.100.7", "600s", "new", at, &format!("ids/{n}"));
+        let report = run(&[
+            start(600, 600),
+            block(1),
+            retract(1),
+            block(2),
+            retract(2),
+            block(3),
+        ]);
+        assert_eq!(report.reproduced + report.mismatch_count, 5);
+    }
+
     #[test]
     fn foreign_build_diagnostics_cannot_grow_with_each_run() {
         let lines = (0..65)

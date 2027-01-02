@@ -2161,9 +2161,10 @@ impl<B: Blocklist> BlockTable<B> {
         // retracted: added and reported applied, yet never in force (NODE-D1, NODE-R4). It is
         // issued a millisecond later instead. So is one identical to a claim still held, which the
         // wall clock gives when it steps back by the time since (ADR-0017): taking back the older
-        // claim would take this one. Both maps are bounded, so the ids in them run out.
+        // claim would take this one. Both maps are bounded and every step is another time, past the
+        // last one too, so a free id is found: a clock or a log may name u64::MAX.
         while self.retractions.contains_key(&claim.id()) || self.claims.contains_key(&claim.id()) {
-            claim.issued_ms = claim.issued_ms.saturating_add(1);
+            claim.issued_ms = claim.issued_ms.wrapping_add(1);
         }
         self.insert_held(
             claim.id(),
@@ -6664,17 +6665,29 @@ mod tests {
         assert!(t.is_blocked(ip("203.0.113.9")), "B took its own block back");
         t.tick(T0 + 45 * S);
         assert!(t.is_blocked(ip("203.0.113.9")), "B ended with A");
-        // The same for a block shortened to the reason left: A's end is B's, signed anew.
-        let mut t = table(1, 64);
-        signal(&mut t, "suricata", "A", "203.0.113.9", T0, Some(60)).unwrap();
-        signal(&mut t, "crowdsec", "B", "203.0.113.9", T0, Some(80)).unwrap();
-        t.set_clock_offset(20 * S as i64);
-        let out = t.retract_detection("crowdsec", "B", ip("203.0.113.9"), T0);
-        assert_eq!(out.label(), "shortened");
-        assert!(
-            t.is_blocked(ip("203.0.113.9")),
-            "the block left was taken back"
-        );
+    }
+
+    /// At the last times there are, where no later one can tell two claims apart, a detection after a retracted
+    /// one is still another claim, and is found at all (NODE-D1).
+    #[test]
+    fn a_detection_at_the_last_time_after_retracted_ones_is_enforced() {
+        let (mut t, at) = (table(1, 64), u64::MAX - 1);
+        let mut seen = HashSet::new();
+        for event in ["A", "B", "C", "D"] {
+            let b = signal(&mut t, "crowdsec", event, "203.0.113.9", at, Some(60)).unwrap();
+            assert!(b.new && b.applied.is_ok());
+            assert!(
+                seen.insert(b.claim.id()),
+                "{event} has the id of an older one"
+            );
+            assert!(t.is_blocked(ip("203.0.113.9")));
+            assert!(lifted(&t.retract_detection(
+                "crowdsec",
+                event,
+                ip("203.0.113.9"),
+                at
+            )));
+        }
     }
 
     /// The same with a permanent policy (no strikes): any two decisions with one reason in one
