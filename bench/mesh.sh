@@ -759,12 +759,15 @@ clock)
     [ $dead = 0 ] && pass "C8 no node exited" || flunk "C8 a node exited"
     tick=0; for i in $(seq 1 "$N"); do awk -v t="$(metric "$i" interdict_tick_seconds_max)" 'BEGIN { exit !(t == "" || t > 0.5) }' && tick=1; done
     [ $tick = 0 ] && pass "C9 no tick over 500 ms" || flunk "C9 a tick over 500 ms"
-    # C11 (REPLAY-R6): node 2's own log, every step of S4 and S6 in it, replays without a mismatch.
+    # C11 (REPLAY-R6): node 2's own log, every step of S4 and S6 in it, replays without a mismatch, and every decision asked of
+    # it is there: two in S4, six for each of S6's five steps. A record never written leaves no gap to see (Codex on #225).
     kill -TERM "${NODE_PID[2]}"; wait_for 20 '! [ -e "/proc/${NODE_PID[2]}" ] || [ "$(awk "{print \$3}" "/proc/${NODE_PID[2]}/stat")" = Z ]' >/dev/null || true
     steps=$(strings "$WORK/n2/audit.log" | grep -c 'CLOCK_STEP|' || true)
+    want=$((2 + 6 * 5))
     code=0; replayed=$("$BIN" --replay "$WORK/n2/audit.log" 2>&1) || code=$?
-    what="$steps clock steps in node 2's log; $(tail -1 <<<"$replayed")"
-    if [ $code = 0 ] && [ "$s6" = 1 ] && [ "$steps" -ge 8 ]; then pass "C11 $what"
+    got=$(sed -n 's/^replayed with .*: \([0-9][0-9]*\) reproduced, .*/\1/p' <<<"$replayed")
+    what="$steps clock steps in node 2's log, ${got:-no count} of $want decisions; $(tail -1 <<<"$replayed")"
+    if [ $code = 0 ] && [ "$s6" = 1 ] && [ "$steps" -ge 8 ] && [ "$got" = "$want" ]; then pass "C11 $what"
     else flunk "C11 (exit $code, S6 answers ok: $s6) $what"; grep '^MISMATCH\|^INSUFF' <<<"$replayed" || true; fi
     exit $fail
     ;;
