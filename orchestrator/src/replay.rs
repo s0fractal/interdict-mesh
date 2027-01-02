@@ -1648,14 +1648,14 @@ mod tests {
                 tick: bool,
             },
             /// The wall clock steps, back or forward; none is back to where it stood at the last
-            /// step, so that a later claim can be signed with the times of an earlier one.
+            /// step or signal, so that a later claim can be signed with the times of an earlier one.
             Step {
                 ms: Option<i64>,
             },
         }
 
         /// What the history's wall clock is ahead of the table's own (ADR-0017), and where it stood
-        /// at the last step.
+        /// at the last step or signal.
         #[derive(Clone, Copy)]
         struct Wall {
             ahead: i64,
@@ -1725,6 +1725,35 @@ mod tests {
                 .boxed()
         }
 
+        /// One event, and another of the same lifetime when the wall clock has stepped back to where
+        /// it stood at the first: the later claim would have the bytes of the one it outlasts. Then
+        /// what the node holds for the two: one of them again under a third id, or taken back.
+        fn same_times() -> BoxedStrategy<Vec<Op>> {
+            let place = (any::<bool>(), 0..TARGETS.len());
+            (place, 4..900u64, 250..1_000u64, any::<bool>(), 4..8u8)
+                .prop_map(|((source, t), ttl, part, tick, after)| {
+                    let signal = |event: u8| Op::Signal {
+                        source,
+                        event: Some(event),
+                        t,
+                        ttl: Some(ttl),
+                    };
+                    let last = match after {
+                        7 => signal(6),
+                        event => Op::Retract { source, event, t },
+                    };
+                    let ms = ttl * part;
+                    vec![
+                        signal(4),
+                        Op::Pass { ms, tick },
+                        Op::Step { ms: None },
+                        signal(5),
+                        last,
+                    ]
+                })
+                .boxed()
+        }
+
         fn name(source: bool) -> &'static str {
             if source {
                 "ids"
@@ -1764,6 +1793,7 @@ mod tests {
                     t,
                     ttl,
                 } => {
+                    wall.stood = wall.at(now);
                     let (net, id) = (net(*t), event.map(|e| e.to_string()));
                     let event = id.as_deref().map(|id| (name(*source), id));
                     let context = format!(
@@ -1960,7 +1990,7 @@ mod tests {
                 ..ProptestConfig::default()
             })]
             #[test]
-            fn an_honest_log_replays_without_a_mismatch(ops in prop::collection::vec(prop_oneof![7 => op().prop_map(|o| vec![o]), 1 => burst()], 1..40)) {
+            fn an_honest_log_replays_without_a_mismatch(ops in prop::collection::vec(prop_oneof![14 => op().prop_map(|o| vec![o]), 2 => burst(), 1 => same_times()], 1..40)) {
                 let first = start(60, 600);
                 let policy = TtlPolicy { base: Duration::from_secs(60), max: Duration::from_secs(600) };
                 let mut table = BlockTable::with_lists(MemoryLists { nets: HashSet::new() }, policy, 1);

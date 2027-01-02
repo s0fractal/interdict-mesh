@@ -2159,9 +2159,12 @@ impl<B: Blocklist> BlockTable<B> {
         // A claim's id is the hash of its bytes. A new decision byte-identical to one already
         // taken back (same target, reason and end, in the same millisecond) would be born
         // retracted: added and reported applied, yet never in force (NODE-D1, NODE-R4). It is
-        // issued a millisecond later instead; retraction records are bounded, so is this loop.
-        for _ in 0..=MAX_KNOWN_CLAIMS {
-            if !self.retractions.contains_key(&claim.id()) {
+        // issued a millisecond later instead. So is one identical to a claim still held, which the
+        // wall clock gives when it steps back by the time since (ADR-0017): taking back the older
+        // claim would take this one. Both maps are bounded, so is this loop.
+        for _ in 0..=self.retractions.len() + self.claims.len() {
+            let id = claim.id();
+            if !self.retractions.contains_key(&id) && !self.claims.contains_key(&id) {
                 break;
             }
             claim.issued_ms = claim.issued_ms.saturating_add(1);
@@ -6641,6 +6644,40 @@ mod tests {
         assert!(
             t.is_blocked(ip("203.0.113.9")),
             "an added detection left its target unblocked"
+        );
+    }
+
+    /// The wall clock stepped back by just the time since a claim was signed: a later claim with the same
+    /// lifetime would have that claim's bytes, and be taken back as the one it outlasts (NODE-D1, ADR-0017).
+    #[test]
+    fn a_claim_signed_at_the_wall_time_of_a_held_one_is_another_claim() {
+        let mut t = table(1, 64);
+        let a = signal(&mut t, "crowdsec", "A", "203.0.113.9", T0, Some(40)).unwrap();
+        t.set_clock_offset(-(10 * S as i64));
+        let b = signal(
+            &mut t,
+            "crowdsec",
+            "B",
+            "203.0.113.9",
+            T0 + 10 * S,
+            Some(40),
+        )
+        .unwrap();
+        assert!(b.new && b.applied.is_ok());
+        assert_ne!(b.claim.id(), a.claim.id(), "B has the id A is held under");
+        assert!(t.is_blocked(ip("203.0.113.9")), "B took its own block back");
+        t.tick(T0 + 45 * S);
+        assert!(t.is_blocked(ip("203.0.113.9")), "B ended with A");
+        // The same for a block shortened to the reason left: A's end is B's, signed anew.
+        let mut t = table(1, 64);
+        signal(&mut t, "suricata", "A", "203.0.113.9", T0, Some(60)).unwrap();
+        signal(&mut t, "crowdsec", "B", "203.0.113.9", T0, Some(80)).unwrap();
+        t.set_clock_offset(20 * S as i64);
+        let out = t.retract_detection("crowdsec", "B", ip("203.0.113.9"), T0);
+        assert_eq!(out.label(), "shortened");
+        assert!(
+            t.is_blocked(ip("203.0.113.9")),
+            "the block left was taken back"
         );
     }
 
