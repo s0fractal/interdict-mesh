@@ -2161,12 +2161,8 @@ impl<B: Blocklist> BlockTable<B> {
         // retracted: added and reported applied, yet never in force (NODE-D1, NODE-R4). It is
         // issued a millisecond later instead. So is one identical to a claim still held, which the
         // wall clock gives when it steps back by the time since (ADR-0017): taking back the older
-        // claim would take this one. Both maps are bounded, so is this loop.
-        for _ in 0..=self.retractions.len() + self.claims.len() {
-            let id = claim.id();
-            if !self.retractions.contains_key(&id) && !self.claims.contains_key(&id) {
-                break;
-            }
+        // claim would take this one. Both maps are bounded, so the ids in them run out.
+        while self.retractions.contains_key(&claim.id()) || self.claims.contains_key(&claim.id()) {
             claim.issued_ms = claim.issued_ms.saturating_add(1);
         }
         self.insert_held(
