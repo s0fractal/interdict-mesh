@@ -1074,7 +1074,7 @@
    "orchestrator/src/block_table.rs:19c6ba37e7a2af5563bd7e922abde389af710260372b0b2fb157c547fb380b8c"
   ],
   "a_reason_that_ran_out_takes_no_slot_from_a_live_one": [
-   "orchestrator/src/replay.rs:3e2c56b3c50133c3331f9b8bd34c0acc05f1b02f7fd3e05f024e285becd5d9ef"
+   "orchestrator/src/replay.rs:8d1d9aaa58088bf4a63f196ae970945b400ec4eba686c440a0861200c2c51e83"
   ],
   "a_recorded_unban_of_a_peers_block_is_replayed": [
    "orchestrator/src/replay.rs:1dafef4220f7e19093ba80cdbd9eda9a7969953f21abd51bd8d542c18683fd24"
@@ -1278,7 +1278,7 @@
    "orchestrator/src/block_table.rs:bd652fa02b012a09855fccbd779b2742b8d14fa5b90935e2e23900956cf09193"
   ],
   "an_honest_log_replays_without_a_mismatch": [
-   "orchestrator/src/replay.rs:e9eec233a995e04264efd9ed3550f26df141a425eb74a708c8a21347e188ec88"
+   "orchestrator/src/replay.rs:1e93f06b7b70275c0bdb89adbae054e92b73ce226de7607e05f647e4d56be33e"
   ],
   "an_overflowing_call_is_reaped_before_return_and_a_later_call_works": [
    "orchestrator/src/flowspec.rs:4717207b7c22107e6a5166a92ca3c1b652e7aff6e7d4e490b0c66d4a2aea63b7"
@@ -1691,7 +1691,7 @@
   "REPLAY-R3": "1f04c8b987da830b6afa13428b1656feef6739a183a09404f0df217d008220e9",
   "REPLAY-R4": "bb2d3f4652da56b0befb8519d7d801846f84dc2a64896daf4c4e81dcff227335",
   "REPLAY-R5": "788b4a929d447258b489af1b5630bf962549c1f86af71891f9596b45825d87c5",
-  "REPLAY-R6": "00d5051d5812af0340e644887b8c00d71638f4fa103f23b92f8556012c100144",
+  "REPLAY-R6": "9540f1765db2dc3c6d6dd0913d3b12ea884103ae623a1f3759962844838659a4",
   "SHUTDOWN-S1": "6a960099f5b3793873bf3bc984ca7a30a5bc2d2860eaaabfa2e4353e4e9e9572",
   "SHUTDOWN-S2": "d24fa7452ea4ae396a6d22aedea82b3df72530dabefb0df14245c19ac3c12047",
   "STATE-B1": "e3188cdc76877f41b8b4b473065f1e21226ab1ca0cac51ae576804b860bba21f",
@@ -2228,7 +2228,7 @@
    ]
   },
   "REPLAY-R6": {
-   "statement": "aaaf3674f29c76f9d7eb32a3d5036ddd9500f457dd2b2b10b552f7f35fb044d3",
+   "statement": "1c7ecf9ae0a03411f56834187f99298d03f8fe23800ebadd3a37668ab0b64009",
    "witnesses": [
     "a_dropping_reason_that_ran_out_does_not_make_the_next_one_drop",
     "a_peers_word_with_no_room_for_it_leaves_no_entry_behind",
@@ -2715,7 +2715,7 @@
    "orchestrator/src/block_table.rs:4b0c8507365be97afe3d51e3526446771f2ddadf1caac6904cde51278305c345"
   ],
   "a_reason_that_ran_out_takes_no_slot_from_a_live_one": [
-   "orchestrator/src/replay.rs:bb4d3be36f3d32f512f4c18c9847dbf341db143a150d4a1560ea811f27e3440d"
+   "orchestrator/src/replay.rs:8f0642c327464139648c0aea363e7704ce1516749965dc5ad2eafe37ba3a76d0"
   ],
   "a_recorded_unban_of_a_peers_block_is_replayed": [
    "orchestrator/src/replay.rs:8a6d13e121e13a27d638f3507a02e53bd6066cf3fbc7f4e746d98eda5b910ff1"
@@ -2919,7 +2919,7 @@
    "orchestrator/src/block_table.rs:abaea139c992b7d7658c04c1aa4cdcf6eafc9c427ec482c4c9a976a19018d08f"
   ],
   "an_honest_log_replays_without_a_mismatch": [
-   "orchestrator/src/replay.rs:7fa7f53bc69dcd5f94c2064827958ca0fa7d958cab9c52d475e81e4bd1419394"
+   "orchestrator/src/replay.rs:c6ca30c514be6d14825f721d281a38ba0364ace4c5b2470db112810c430c1a0a"
   ],
   "an_overflowing_call_is_reaped_before_return_and_a_later_call_works": [
    "orchestrator/src/flowspec.rs:2b7e39a74184dba4d05ddd0ae598007cad24a4183d6c081d5714218a900f1979"

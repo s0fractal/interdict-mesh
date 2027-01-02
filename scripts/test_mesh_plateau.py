@@ -94,4 +94,28 @@ class Plateau(unittest.TestCase):
                 self.assertIn(f'node 2 {what} not observed', result.stdout)
 
 
+class ClockLog(unittest.TestCase):
+    """C11 (REPLAY-R6) counts the decisions it asked of node 2: a record never written leaves no gap and no mismatch (Codex on #225)."""
+
+    def judged(self, summary, code=0):
+        judge = SOURCE[SOURCE.index('    steps=$(strings "'):]
+        judge = judge[:judge.index('\n    ;;')]
+        shell = ('set -euo pipefail\nfail=0\ns6=1\nWORK=.\nBIN=replay\npass() { echo "PASS $*"; }\nflunk() { echo "FAIL $*"; fail=1; }\n'
+            'strings() { for n in 1 2 3 4 5 6 7 8 9; do echo "CLOCK_STEP|By:900000ms|At:$n"; done; }\n'
+            f'replay() {{ printf "%s\\n" "VERIFIED PREFIX first_seq=0" "{summary}"; return {code}; }}\n' + judge)
+        return subprocess.run(['bash', '-c', shell], capture_output=True, text=True, timeout=10)
+
+    def test_every_decision_asked_is_replayed(self):
+        line = ('replayed with build b: {} reproduced, 0 mismatched, 0 without enough context, '
+                '0 refused by the protected set (not replayed), 0 audit gap marker(s)')
+        whole = self.judged(line.format(32))
+        self.assertEqual(whole.returncode, 0, whole.stdout + whole.stderr)
+        self.assertIn('PASS C11', whole.stdout)
+        for summary, code in ((line.format(27), 0), (line.format(33), 0), ('replayed nothing', 0), ('', 0), (line.format(32), 1)):
+            with self.subTest(summary=summary, code=code):
+                less = self.judged(summary, code)
+                self.assertEqual(less.returncode, 1, less.stdout + less.stderr)
+                self.assertIn('FAIL C11', less.stdout)
+
+
 if __name__ == '__main__': unittest.main()

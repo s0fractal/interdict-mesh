@@ -86,6 +86,10 @@
 #                   table). Node 1 must have answered OK applied to every one, node 3 must hold at
 #                   least 60 of them at the end and see node 1 alone before and after; a counter
 #                   that cannot be read, or falls, fails it.
+#                S6 (run before S5) node 2 steps -900, +900, -3600, +3600 s and back to +0, and around
+#                   each step takes an event, the same again, a second reason, both taken back, a new
+#                   block: C11 it answers each as it would without a step, and its audit log, at
+#                   least 8 steps in it, replays with no mismatch and nothing left out (REPLAY-R6).
 #              C8 no node exits; C9 no tick over 500 ms.
 #
 # observe:     a mixed mesh (ADR-0018): node 1 runs --enforce observe, nodes 2 and 3 drop.
@@ -703,6 +707,23 @@ clock)
     t=$(wait_for 150 'test "$(active 2)" = 0' || true)
     echo "OBS  S4 node 2 stepped -3600 s holding a fresh 60 s block: it lasted ${t:-over 150} s more (real)"
     echo "+0" >"$WORK/n2/clock"
+    # S6. What node 2 decides while its clock steps both ways: the same event again, a reason added to
+    # a running block, one taken back, a lift, a new block after it. C11 replays its log at the end.
+    say2() {   # say2 <line> <answer expected, or its start>
+        local out; out=$(printf 'ACK\n%s\n' "$1" | in_ns 2 nc -U -q1 "$WORK/n2/ipc.sock" | tail -1)
+        [[ "$out" == "$2"* ]] || { echo "OBS  S6 node 2 answered '$1' with '$out', not '$2'"; s6=0; }
+    }
+    s6=1; k=0
+    for step in -900 +900 -3600 +3600 +0; do
+        k=$((k + 1)); t6=198.18.10.$k
+        say2 "SIGNAL#a$k;ttl=40:clock|$t6|-|clock test" "OK applied"
+        echo "$step" >"$WORK/n2/clock"; sleep 2
+        say2 "SIGNAL#a$k;ttl=40:clock|$t6|-|clock test" "OK duplicate"
+        say2 "SIGNAL#b$k;ttl=90:clock|$t6|-|clock test" "OK applied"
+        say2 "RETRACT#b$k:clock|$t6" "OK shortened"
+        say2 "RETRACT#a$k:clock|$t6" "OK lifted"
+        say2 "SIGNAL#c$k:clock|$t6|-|clock test" "OK applied"
+    done
     # S5. Node 2 is cut off first: an idle peer's digests always agree, and node 3 counts
     # digests of all its peers together, so only without node 2 are they node 1's (Codex on #197).
     ip link set skv2-h down
@@ -738,6 +759,16 @@ clock)
     [ $dead = 0 ] && pass "C8 no node exited" || flunk "C8 a node exited"
     tick=0; for i in $(seq 1 "$N"); do awk -v t="$(metric "$i" interdict_tick_seconds_max)" 'BEGIN { exit !(t == "" || t > 0.5) }' && tick=1; done
     [ $tick = 0 ] && pass "C9 no tick over 500 ms" || flunk "C9 a tick over 500 ms"
+    # C11 (REPLAY-R6): node 2's own log, every step of S4 and S6 in it, replays without a mismatch, and every decision asked of
+    # it is there: two in S4, six for each of S6's five steps. A record never written leaves no gap to see (Codex on #225).
+    kill -TERM "${NODE_PID[2]}"; wait_for 20 '! [ -e "/proc/${NODE_PID[2]}" ] || [ "$(awk "{print \$3}" "/proc/${NODE_PID[2]}/stat")" = Z ]' >/dev/null || true
+    steps=$(strings "$WORK/n2/audit.log" | grep -c 'CLOCK_STEP|' || true)
+    want=$((2 + 6 * 5))
+    code=0; replayed=$("$BIN" --replay "$WORK/n2/audit.log" 2>&1) || code=$?
+    got=$(sed -n 's/^replayed with .*: \([0-9][0-9]*\) reproduced, .*/\1/p' <<<"$replayed")
+    what="$steps clock steps in node 2's log, ${got:-no count} of $want decisions; $(tail -1 <<<"$replayed")"
+    if [ $code = 0 ] && [ "$s6" = 1 ] && [ "$steps" -ge 8 ] && [ "$got" = "$want" ]; then pass "C11 $what"
+    else flunk "C11 (exit $code, S6 answers ok: $s6) $what"; grep '^MISMATCH\|^INSUFF' <<<"$replayed" || true; fi
     exit $fail
     ;;
 observe)

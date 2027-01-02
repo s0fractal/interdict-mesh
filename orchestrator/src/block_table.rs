@@ -2159,12 +2159,12 @@ impl<B: Blocklist> BlockTable<B> {
         // A claim's id is the hash of its bytes. A new decision byte-identical to one already
         // taken back (same target, reason and end, in the same millisecond) would be born
         // retracted: added and reported applied, yet never in force (NODE-D1, NODE-R4). It is
-        // issued a millisecond later instead; retraction records are bounded, so is this loop.
-        for _ in 0..=MAX_KNOWN_CLAIMS {
-            if !self.retractions.contains_key(&claim.id()) {
-                break;
-            }
-            claim.issued_ms = claim.issued_ms.saturating_add(1);
+        // issued a millisecond later instead. So is one identical to a claim still held, which the
+        // wall clock gives when it steps back by the time since (ADR-0017): taking back the older
+        // claim would take this one. Both maps are bounded and every step is another time, past the
+        // last one too, so a free id is found: a clock or a log may name u64::MAX.
+        while self.retractions.contains_key(&claim.id()) || self.claims.contains_key(&claim.id()) {
+            claim.issued_ms = claim.issued_ms.wrapping_add(1);
         }
         self.insert_held(
             claim.id(),
@@ -6642,6 +6642,52 @@ mod tests {
             t.is_blocked(ip("203.0.113.9")),
             "an added detection left its target unblocked"
         );
+    }
+
+    /// The wall clock stepped back by just the time since a claim was signed: a later claim with the same
+    /// lifetime would have that claim's bytes, and be taken back as the one it outlasts (NODE-D1, ADR-0017).
+    #[test]
+    fn a_claim_signed_at_the_wall_time_of_a_held_one_is_another_claim() {
+        let mut t = table(1, 64);
+        let a = signal(&mut t, "crowdsec", "A", "203.0.113.9", T0, Some(40)).unwrap();
+        t.set_clock_offset(-(10 * S as i64));
+        let b = signal(
+            &mut t,
+            "crowdsec",
+            "B",
+            "203.0.113.9",
+            T0 + 10 * S,
+            Some(40),
+        )
+        .unwrap();
+        assert!(b.new && b.applied.is_ok());
+        assert_ne!(b.claim.id(), a.claim.id(), "B has the id A is held under");
+        assert!(t.is_blocked(ip("203.0.113.9")), "B took its own block back");
+        t.tick(T0 + 45 * S);
+        assert!(t.is_blocked(ip("203.0.113.9")), "B ended with A");
+    }
+
+    /// At the last times there are, where no later one can tell two claims apart, a detection after a retracted
+    /// one is still another claim, and is found at all (NODE-D1).
+    #[test]
+    fn a_detection_at_the_last_time_after_retracted_ones_is_enforced() {
+        let (mut t, at) = (table(1, 64), u64::MAX - 1);
+        let mut seen = HashSet::new();
+        for event in ["A", "B", "C", "D"] {
+            let b = signal(&mut t, "crowdsec", event, "203.0.113.9", at, Some(60)).unwrap();
+            assert!(b.new && b.applied.is_ok());
+            assert!(
+                seen.insert(b.claim.id()),
+                "{event} has the id of an older one"
+            );
+            assert!(t.is_blocked(ip("203.0.113.9")));
+            assert!(lifted(&t.retract_detection(
+                "crowdsec",
+                event,
+                ip("203.0.113.9"),
+                at
+            )));
+        }
     }
 
     /// The same with a permanent policy (no strikes): any two decisions with one reason in one

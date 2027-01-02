@@ -661,6 +661,25 @@ mod tests {
         assert!(compared > 1_000, "only {compared} records were compared");
     }
 
+    /// A log may name the last times there are, and the same decision again after it was taken back: the
+    /// replay ends.
+    #[test]
+    fn a_log_that_blocks_again_at_the_last_time_is_replayed_to_its_end() {
+        let at = u64::MAX - 1;
+        let retract =
+            |n| format!("DETECTOR_RETRACT|IP:198.51.100.7|At:{at}|Event:ids/{n}|Result:lifted");
+        let block = |n| decision("198.51.100.7", "600s", "new", at, &format!("ids/{n}"));
+        let report = run(&[
+            start(600, 600),
+            block(1),
+            retract(1),
+            block(2),
+            retract(2),
+            block(3),
+        ]);
+        assert_eq!(report.reproduced + report.mismatch_count, 5);
+    }
+
     #[test]
     fn foreign_build_diagnostics_cannot_grow_with_each_run() {
         let lines = (0..65)
@@ -1647,6 +1666,32 @@ mod tests {
                 ms: u64,
                 tick: bool,
             },
+            /// The wall clock steps, back or forward; none is back to where it stood at the last
+            /// step or signal, so that a later claim can be signed with the times of an earlier one.
+            Step {
+                ms: Option<i64>,
+            },
+        }
+
+        /// What the history's wall clock is ahead of the table's own (ADR-0017), and where it stood
+        /// at the last step or signal.
+        #[derive(Clone, Copy)]
+        struct Wall {
+            ahead: i64,
+            stood: u64,
+        }
+
+        const START: u64 = 1_700_000_000_000;
+
+        impl Wall {
+            const SET: Self = Self {
+                ahead: 0,
+                stood: START,
+            };
+
+            fn at(self, now: u64) -> u64 {
+                now.checked_add_signed(self.ahead).unwrap()
+            }
         }
 
         fn op() -> BoxedStrategy<Op> {
@@ -1663,6 +1708,13 @@ mod tests {
                 1 => any::<bool>().prop_map(|all| Op::Flush { all }),
                 3 => prop_oneof![9 => 0..400_000u64, 1 => 0..50 * 3_600_000u64].prop_map(|ms| Op::Pass { ms, tick: true }),
                 3 => (0..1_500u64).prop_map(|ms| Op::Pass { ms, tick: false }),
+                2 => prop_oneof![
+                    2 => Just(None),
+                    2 => (-1_500..1_500i64).prop_map(Some),
+                    2 => (-900_000..900_000i64).prop_map(Some),
+                    1 => (-400 * 86_400_000..400 * 86_400_000i64).prop_map(Some),
+                ]
+                .prop_map(|ms| Op::Step { ms }),
             ]
             .boxed()
         }
@@ -1692,6 +1744,35 @@ mod tests {
                 .boxed()
         }
 
+        /// One event, and another of the same lifetime when the wall clock has stepped back to where
+        /// it stood at the first: the later claim would have the bytes of the one it outlasts. Then
+        /// what the node holds for the two: one of them again under a third id, or taken back.
+        fn same_times() -> BoxedStrategy<Vec<Op>> {
+            let place = (any::<bool>(), 0..TARGETS.len());
+            (place, 4..900u64, 250..1_000u64, any::<bool>(), 4..8u8)
+                .prop_map(|((source, t), ttl, part, tick, after)| {
+                    let signal = |event: u8| Op::Signal {
+                        source,
+                        event: Some(event),
+                        t,
+                        ttl: Some(ttl),
+                    };
+                    let last = match after {
+                        7 => signal(6),
+                        event => Op::Retract { source, event, t },
+                    };
+                    let ms = ttl * part;
+                    vec![
+                        signal(4),
+                        Op::Pass { ms, tick },
+                        Op::Step { ms: None },
+                        signal(5),
+                        last,
+                    ]
+                })
+                .boxed()
+        }
+
         fn name(source: bool) -> &'static str {
             if source {
                 "ids"
@@ -1706,6 +1787,7 @@ mod tests {
             table: &mut BlockTable<MemoryLists>,
             protected: &mut HashSet<usize>,
             peers: &mut Vec<(usize, String)>,
+            wall: &mut Wall,
             op: &Op,
             now: u64,
         ) -> Option<String> {
@@ -1730,6 +1812,7 @@ mod tests {
                     t,
                     ttl,
                 } => {
+                    wall.stood = wall.at(now);
                     let (net, id) = (net(*t), event.map(|e| e.to_string()));
                     let event = id.as_deref().map(|id| (name(*source), id));
                     let context = format!(
@@ -1792,8 +1875,8 @@ mod tests {
                         issuer: 2,
                         kind: ClaimKind::Detector,
                         target: show(&net(*t)),
-                        issued_ms: now,
-                        expires_ms: ttl.map(|t| now + t * 1000),
+                        issued_ms: wall.at(now),
+                        expires_ms: ttl.map(|t| wall.at(now) + t * 1000),
                         reason: "peer".into(),
                     };
                     peers.push((*t, claim.id()));
@@ -1806,6 +1889,15 @@ mod tests {
                     let gone: Vec<(usize, String)> = gone;
                     let ids: Vec<_> = gone.into_iter().map(|(_, id)| id).collect();
                     table.retract(2, &ids, now);
+                    None
+                }
+                Op::Step { ms } => {
+                    wall.ahead = match ms {
+                        Some(ms) => wall.ahead + ms,
+                        None => wall.stood as i64 - now as i64,
+                    };
+                    wall.stood = wall.at(now);
+                    table.set_clock_offset(wall.ahead);
                     None
                 }
                 Op::Pass { tick, .. } => {
@@ -1837,7 +1929,14 @@ mod tests {
                 (Op::PeerRetract { t: 1 }, 0),
             ];
             for (now, (op, held)) in (1_700_000_000_000u64..).zip(ops) {
-                act(&mut table, &mut protected, &mut peers, &op, now);
+                act(
+                    &mut table,
+                    &mut protected,
+                    &mut peers,
+                    &mut Wall::SET.clone(),
+                    &op,
+                    now,
+                );
                 assert_eq!(table.digest_ids_of(2, now).len(), held, "after {op:?}");
             }
         }
@@ -1876,12 +1975,20 @@ mod tests {
                     event: 1,
                     t: 0,
                 });
-                let (mut now, mut lines) = (1_700_000_000_000u64, vec![start(60, 600)]);
+                let (mut now, mut lines) = (START, vec![start(60, 600)]);
+                let mut wall = Wall::SET;
                 for op in &ops {
                     if let Op::Pass { ms, .. } = op {
                         now += ms;
                     }
-                    lines.extend(act(&mut table, &mut protected, &mut peers, op, now));
+                    lines.extend(act(
+                        &mut table,
+                        &mut protected,
+                        &mut peers,
+                        &mut wall,
+                        op,
+                        now,
+                    ));
                 }
                 assert!(
                     lines.last().unwrap().contains("|Result:still_held|"),
@@ -1902,17 +2009,17 @@ mod tests {
                 ..ProptestConfig::default()
             })]
             #[test]
-            fn an_honest_log_replays_without_a_mismatch(ops in prop::collection::vec(prop_oneof![7 => op().prop_map(|o| vec![o]), 1 => burst()], 1..40)) {
+            fn an_honest_log_replays_without_a_mismatch(ops in prop::collection::vec(prop_oneof![14 => op().prop_map(|o| vec![o]), 2 => burst(), 1 => same_times()], 1..40)) {
                 let first = start(60, 600);
                 let policy = TtlPolicy { base: Duration::from_secs(60), max: Duration::from_secs(600) };
                 let mut table = BlockTable::with_lists(MemoryLists { nets: HashSet::new() }, policy, 1);
-                let (mut lines, mut now, mut decisions) = (vec![first], 1_700_000_000_000u64, 0);
-                let (mut protected, mut peers) = (HashSet::new(), Vec::new());
+                let (mut lines, mut now, mut decisions) = (vec![first], START, 0);
+                let (mut protected, mut peers, mut wall) = (HashSet::new(), Vec::new(), Wall::SET);
                 for op in ops.iter().flatten() {
                     if let Op::Pass { ms, .. } = op {
                         now += ms;
                     }
-                    let line = act(&mut table, &mut protected, &mut peers, op, now);
+                    let line = act(&mut table, &mut protected, &mut peers, &mut wall, op, now);
                     let refused = line.as_ref().is_some_and(|l| l.contains("|Protected:"));
                     lines.extend(line);
                     decisions += u64::from(!refused && matches!(op, Op::Signal { .. } | Op::Retract { .. }));
